@@ -72,5 +72,3 @@ func InspectProject(root string) (ProjectInfo, error) {
 	}
 	return info, nil
 }
-
-

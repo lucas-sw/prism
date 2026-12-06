@@ -639,7 +639,7 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 	b.WriteString("func main() {\n")
 	fmt.Fprintf(&b, "\tcfgPath := flag.String(\"config\", \"proto/%s\", \"runtime config path\")\n", p.ProtoTOMLPath())
 	b.WriteString("\tselfcheck := flag.Bool(\"selfcheck\", false, \"send every declared command once and report\")\n")
-	b.WriteString("\tnoUI := flag.Bool(\"no-ui\", false, \"disable built-in UI\")\n")
+	b.WriteString("\tnoObserve := flag.Bool(\"no-observe\", false, \"disable the observe endpoint declared by [ui]\")\n")
 	if role == "client" && hasSelfCheck(p, role) {
 		b.WriteString("\tsim := flag.Bool(\"sim\", false, \"run a business simulation over every declared command\")\n")
 	}
@@ -652,7 +652,7 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 	if role == "client" {
 		b.WriteString("\tif *device != \"\" {\n\t\tcfg.Service.ClientID = *device\n\t}\n")
 	}
-	b.WriteString("\tif *noUI {\n\t\tcfg.UI.Addr = \"\"\n\t}\n\n")
+	b.WriteString("\tif *noObserve {\n\t\tcfg.UI.Enabled = false\n\t}\n\n")
 	egress := fmt.Sprintf("interaction.NewEgress(%s.Protocol{}, 5*time.Second, interaction.RetryPolicy{}, nil)", role)
 	if role == "client" {
 		fmt.Fprintf(&b, "\tprobe := %s.NewService(nil, %s)\n", role, egress)

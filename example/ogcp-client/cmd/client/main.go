@@ -23,7 +23,7 @@ import (
 func main() {
 	cfgPath := flag.String("config", "proto/ogcp.toml", "runtime config path")
 	selfcheck := flag.Bool("selfcheck", false, "send every declared command once and report")
-	noUI := flag.Bool("no-ui", false, "disable built-in UI")
+	noObserve := flag.Bool("no-observe", false, "disable the observe endpoint declared by [ui]")
 	sim := flag.Bool("sim", false, "run a business simulation over every declared command")
 	device := flag.String("device", "", "override service.device")
 	flag.Parse()
@@ -39,8 +39,8 @@ func main() {
 	if *device != "" {
 		cfg.Service.ClientID = *device
 	}
-	if *noUI {
-		cfg.UI.Addr = ""
+	if *noObserve {
+		cfg.UI.Enabled = false
 	}
 
 	probe := client.NewService(nil, interaction.NewEgress(client.Protocol{}, 5*time.Second, interaction.RetryPolicy{}, nil))

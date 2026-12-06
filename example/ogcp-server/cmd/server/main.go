@@ -24,7 +24,7 @@ import (
 func main() {
 	cfgPath := flag.String("config", "proto/ogcp.toml", "runtime config path")
 	selfcheck := flag.Bool("selfcheck", false, "send every declared command once and report")
-	noUI := flag.Bool("no-ui", false, "disable built-in UI")
+	noObserve := flag.Bool("no-observe", false, "disable the observe endpoint declared by [ui]")
 	flag.Parse()
 
 	logger := assembly.NewLogger(assembly.LogOptions{Level: slog.LevelInfo})
@@ -35,8 +35,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	if *noUI {
-		cfg.UI.Addr = ""
+	if *noObserve {
+		cfg.UI.Enabled = false
 	}
 
 	probe := server.NewService(interaction.NewEgress(server.Protocol{}, 5*time.Second, interaction.RetryPolicy{}, nil))

@@ -184,7 +184,7 @@ vim handler/session/handlers.go
 go run ./cmd/server -config=proto/myservice.toml
 ```
 
-打开 `http://127.0.0.1:9000`（若配置了 `[ui] addr`）看实时报文。
+配置了 `[ui] addr` 时，本进程只暴露只读端点 `GET /api/state`；要看面板请用 `prismtt serve -observe http://127.0.0.1:<ui.addr>/api/state`。
 
 ---
 
@@ -215,6 +215,7 @@ replace github.com/lucas-sw/prism => ../prism
 ### `unknown keys [prism.roles]`
 
 TOML 段名写错。生成期读 `[prism]`，运行时读 `[service]/[protocol]/[log]/[ui]`，两者都不能有拼写错误。
+`[ui]` 只认 `addr`（写完即 `enabled = true`）与显式 `enabled`；它不再内置面板，只开观测端点。
 
 ### `framing "xxx" not implemented`
 

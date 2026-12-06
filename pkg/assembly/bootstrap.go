@@ -10,7 +10,6 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/lucas-sw/prism/internal/ui"
 	pframe "github.com/lucas-sw/prism/pkg/frame"
 	"github.com/lucas-sw/prism/pkg/interaction"
 	pnet "github.com/lucas-sw/prism/pkg/net"
@@ -49,8 +48,12 @@ type Blueprint struct {
 var Steps = []string{"validate", "build-transport", "build-pipeline", "build-scheduler", "banner"}
 
 // Runtime 是装配结果；Build 结束时不存在任何连接。
+//
+// 框架本身不含任何观测面板：需要面板时由外部在本进程内调用 Subscribe，
+// 或用 Hook + ToObserve 把运行时状态交给独立进程（如 prismtt serve）。
 type Runtime struct {
-	ui *ui.Server
+	feed    *frameFeed
+	observe *observeServer
 
 	cfg       Config
 	protocol  Protocol
@@ -103,18 +106,15 @@ func Build(cfg Config, bp Blueprint) (*Runtime, error) {
 			}
 		}
 	}
-	hook := bp.Hook
-	if hook == nil {
-		hook = NewSlogHook(logger, periodic, oneway)
+	// 观测只有一种接法：Hook。业务订阅者（bp.Hook）排在最前，
+	// 之后是本进程内的订阅者（Runtime.Subscribe / 观测端点），最后是默认日志 Hook。
+	// feed 必须早于 pipeline/egress 构造，否则入站帧会绕过订阅者直达日志。
+	inner := bp.Hook
+	if inner == nil {
+		inner = NewSlogHook(logger, periodic, oneway)
 	}
-	uiState := ui.NewState(periodic)
-	if cfg.UI.Addr != "" {
-		hook = ui.Hook{Inner: hook, State: uiState}
-	}
-	groups := map[uint32]string{}
-	if g, ok := bp.Protocol.(interface{ Groups() map[uint32]string }); ok {
-		groups = g.Groups()
-	}
+	feed := newFrameFeed(inner)
+	hook := interaction.Hook(feed)
 
 	// ② build-transport：协议声明优先，运行时配置只做可选覆盖
 	framing := cfg.Protocol.Framing
@@ -161,26 +161,37 @@ func Build(cfg Config, bp Blueprint) (*Runtime, error) {
 		pipes:     pipes,
 		sched:     sched,
 		eg:        interaction.NewEgress(bp.Protocol, time.Duration(cfg.Protocol.Timeout)*time.Second, interaction.RetryPolicy{}, hook),
-		hook:      hook,
 		log:       logger,
 		bp:        bp,
 		reg:       session.NewPeerRegistry(),
 	}
-	if cfg.UI.Addr != "" {
-		r.ui = ui.NewServer(ui.Options{
-			App:     cfg.Service.Name,
-			Role:    cfg.Service.Role,
-			Addr:    cfg.Service.Addr,
-			Groups:  groups,
-			Meta:    meta,
-			Peers:   func() int { return r.reg.Len() },
-			Devices: func() []string { return r.reg.Devices() },
-		}, uiState, logger)
+	r.feed = feed
+	r.hook = hook
+	// 程序化构造的 Config 可能绕过 Parse 的校验；没有 addr 就不起端点。
+	if cfg.UI.Enabled && cfg.UI.Addr != "" {
+		r.observe = &observeServer{
+			status: func() ObserveStatus { return describe(r) },
+			state:  func() any { return describe(r) },
+			info:   func() RunInfo { return r.Run() },
+		}
+		// 观测端点自己消费同一份事件流，外部进程才能看到帧。
+		r.feed.add(r.observe)
 	}
 
 	// ⑤ banner（同时是 ready）
 	r.banner()
 	return r, nil
+}
+
+// describe 描述运行时的静态状态。
+func describe(r *Runtime) ObserveStatus {
+	return ObserveStatus{
+		App:     r.cfg.Service.Name,
+		Role:    r.cfg.Service.Role,
+		Addr:    r.cfg.Service.Addr,
+		PeerNum: r.reg.Len(),
+		Devices: r.reg.Devices(),
+	}
 }
 
 func (r *Runtime) banner() {
@@ -285,8 +296,8 @@ func (r *Runtime) Start(ctx context.Context) error {
 	default:
 		return fmt.Errorf("step start: unsupported role %q", r.cfg.Service.Role)
 	}
-	if r.cfg.UI.Addr != "" && r.ui != nil {
-		if err := r.ui.Start(r.cfg.UI.Addr); err != nil {
+	if r.observe != nil {
+		if err := r.observe.start(r.cfg.UI.Addr, r.log); err != nil {
 			return err
 		}
 	}
@@ -304,9 +315,8 @@ func (r *Runtime) onLogin(p *session.Peer, device string) {
 func (r *Runtime) onDisconnect(p *session.Peer) {
 	r.sched.Pause()
 	device := p.ClientID()
-	if r.ui != nil {
-		r.ui.DropClient(device)
-	}
+	// 面板类订阅者需要立刻知道设备离线；核心只暴露事件，不持有面板状态。
+	r.feed.emitLeave(device)
 	r.log.Info("offline", "client_id", device)
 	if device != "" && r.bp.OnOffline != nil {
 		r.bp.OnOffline(device)
@@ -315,8 +325,8 @@ func (r *Runtime) onDisconnect(p *session.Peer) {
 
 // Shutdown 有序关闭：停止接收 → 等待在途 → 停止调度 → 关闭连接。
 func (r *Runtime) Shutdown(ctx context.Context) error {
-	if r.ui != nil {
-		r.ui.Close(ctx)
+	if r.observe != nil {
+		r.observe.close(ctx)
 	}
 	if r.srv != nil {
 		_ = r.srv.StopAccept()

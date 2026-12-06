@@ -74,7 +74,7 @@ proto/<name>.toml
 │   ├── roles / reply_mask / framing
 │   ├── [prism.client] [prism.server]
 │   └── [[command]] × N
-└── [service] [protocol] [log] [ui]   运行时
+└── [service] [protocol] [log] [ui]   运行时（[ui] 仅观测端点）
 ```
 
 生成器忽略运行时段，运行时忽略 `[prism]`/`[[command]]`。
@@ -108,7 +108,7 @@ proto/<name>.toml
 2. L3 不 `proto.Unmarshal` 业务消息；seq 由 wire 扫描提取
 3. `Build` 严禁 Listen/Dial；网络副作用只在 `Start`
 4. 有序关闭：停接收 → 等在途 → 停调度 → 关连接
-5. 框架不反向依赖业务（`internal/ui` 属框架观测层）
+5. 框架不反向依赖业务；核心不含面板（`TestFrameworkHasNoPanel` 断言无 `internal/ui`、无 `httptest`）
 
 ## 离线边界
 
@@ -129,11 +129,24 @@ proto/<name>.toml
 
 ## 观测
 
-唯一钩子 `Hook`：
+框架核心**只做后端**，不含任何面板实现：
 
-- 默认实现输出结构化日志（周期命令走 `♥ pulse` 格式）
-- 内置面板 `internal/ui` 消费同一事件流
-- metrics / ratelimit 由业务自行实现
+| 能力 | 入口 | 说明 |
+| --- | --- | --- |
+| 帧事件 | `Blueprint.Hook` / `Runtime.Subscribe` / `Runtime.Hook` | 唯一事件流；默认实现输出结构化日志（周期命令走 `♥ pulse`） |
+| 运行声明 | `Runtime.Run()` → `RunInfo` | 角色、地址、`Meta`/`Groups`/`Periodic`，日志与面板复用同一份声明 |
+| 跨进程观测 | `Runtime.ToObserve()` | `[ui] addr` 生效后暴露只读 JSON：`/api/state`（状态）、`/api/events`（最近 500 帧）、`/api/meta`（命令声明） |
+| 离线事件 | `interaction.Event{Dir:"leave"}` | 设备下线时推一条合成帧，订阅者据此立即撤卡 |
+
+`[ui]` 只描述「是否暴露观测端点」：
+
+```toml
+[ui]
+addr = "127.0.0.1:19300"   # 写完 addr 即等于 enabled = true
+```
+
+面板（Web 页面、图表、心跳曲线）属于工具层，见 `prismtt`（`prismtt serve`）。
+metrics / ratelimit 由业务自行实现。
 
 ## 明确延后
 

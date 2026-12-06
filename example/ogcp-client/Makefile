@@ -7,11 +7,9 @@ CMD     := sim
 .PHONY: gen build bin run clean
 
 gen: $(BIN_DIR)/protoc-gen-prism
-	protoc -I proto \
-		--go_out=. --go_opt=module=$(MODULE) \
-		--descriptor_set_out=$(BIN_DIR)/ogcp.desc --include_imports \
-		proto/ogcp.proto
-	$(BIN_DIR)/protoc-gen-prism -descriptor=$(BIN_DIR)/ogcp.desc -config=proto/ogcp.toml -role=client -out=.
+	# 消息类型来自 ../ogcp-pb（共享模块），这里只需给生成器一份 descriptor。
+	protoc -I proto --descriptor_set_out=$(BIN_DIR)/ogcp.desc --include_imports proto/ogcp.proto
+	$(BIN_DIR)/protoc-gen-prism -descriptor=$(BIN_DIR)/ogcp.desc -config=proto/ogcp.toml -role=client -module=$(MODULE) -out=.
 
 $(BIN_DIR)/protoc-gen-prism:
 	@mkdir -p $(BIN_DIR)

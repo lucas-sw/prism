@@ -36,6 +36,9 @@ timeout = 5
 [log]
 level = "info"
 
+# 观测端点（纯后端）：只暴露只读的 /api/state，面板由 prismtt 工作台提供：
+#   prismtt serve -observe http://127.0.0.1:19301/api/state,... 
+# 不启动面板也能删掉整段；写完 addr 即等于 enabled = true。
 [ui]
 addr = "127.0.0.1:19301"
 

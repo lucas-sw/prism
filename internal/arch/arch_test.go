@@ -54,13 +54,6 @@ func TestLayerDependencies(t *testing.T) {
 			},
 		},
 		{
-			name: "internal/ui 不依赖装配与传输层",
-			pkg:  mod + "/internal/ui",
-			forbidden: []string{
-				mod + "/pkg/assembly", mod + "/pkg/net", mod + "/pkg/session",
-			},
-		},
-		{
 			name:      "L4 interaction 不依赖 L6",
 			pkg:       mod + "/pkg/interaction",
 			forbidden: []string{mod + "/pkg/assembly"},
@@ -108,11 +101,29 @@ func TestFrameworkDoesNotImportBusiness(t *testing.T) {
 	} {
 		deps := depsOf(t, pkg)
 		for dep := range deps {
-			if strings.HasPrefix(dep, mod+"/internal/ui") {
-				continue // internal/ui 属于框架观测层
-			}
 			if strings.HasPrefix(dep, mod+"/internal/") || strings.HasPrefix(dep, mod+"/cmd/") {
 				t.Fatalf("%s 反向依赖了业务/命令包 %s", pkg, dep)
+			}
+		}
+	}
+}
+
+// TestFrameworkHasNoPanel 红线：框架核心是纯后端，不携带任何观测前端或面板实现。
+// 面板（Web 页面、静态资源）由工具层（prismtt）负责；核心只暴露 Hook 与观测端点。
+func TestFrameworkHasNoPanel(t *testing.T) {
+	forbidden := map[string]bool{
+		mod + "/internal/ui": true,
+		"net/http/httptest":  true,
+	}
+	for _, pkg := range []string{
+		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
+		mod + "/pkg/interaction", mod + "/pkg/assembly", mod + "/cmd/prism",
+		mod + "/cmd/protoc-gen-prism",
+	} {
+		deps := depsOf(t, pkg)
+		for bad := range forbidden {
+			if deps[bad] {
+				t.Fatalf("%s 依赖了面板相关包 %s", pkg, bad)
 			}
 		}
 	}

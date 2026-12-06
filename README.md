@@ -6,27 +6,19 @@
 
 **声明式物联网通讯框架**
 
-一份 proto + 一份 TOML，生成协议胶水、可运行工程与实时观测面板。
+一份 proto + 一份 TOML，生成协议胶水与可运行工程。核心只做后端，观测面板在同组织的 `prismtt` 工作台里。
 
 你只写业务逻辑，框架负责其余全部。
 
-[English](README.md) · [简体中文](README.zh-CN.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [观测工作台](https://github.com/lucas-sw/prismtt)
 
 [![Go](https://img.shields.io/badge/Go-1.21+-00ADD8?logo=go&logoColor=white)](https://go.dev)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![CI](https://github.com/lucas-sw/prism/actions/workflows/ci.yml/badge.svg)](https://github.com/lucas-sw/prism/actions/workflows/ci.yml)
 [![Tests](https://img.shields.io/badge/tests-8%20packages%20passing-brightgreen)]()
 
-[安装](docs/INSTALL.md) · [快速开始](#快速开始) · [架构](#架构设计) · [示例](#示例ogcp) · [观测面板](#观测面板) · [设计取舍](#设计取舍)
+[安装](docs/INSTALL.md) · [快速开始](#快速开始) · [架构](#架构设计) · [示例](#示例ogcp) · [观测](#观测) · [设计取舍](#设计取舍)
 
-</div>
-
----
-
-<div align="center">
-<img src="docs/screenshot.png" width="880" alt="Prism 观测面板">
-<br>
-<sub>内置观测面板 · 请求与应答同行 · 实时 JSON 载荷 · 收发时间与 RTT · 心跳曲线</sub>
 </div>
 
 ---
@@ -71,7 +63,7 @@ func (h *Handlers) RemoteStartReq(c *interaction.Context, req *demo.RemoteStartR
 
 ```bash
 make build    # protoc + 生成 + 编译，一步完成
-make run      # 起来就能在面板里看到流量
+make run      # 起来后按 [ui] addr 暴露观测端点
 ```
 
 ---
@@ -168,7 +160,7 @@ socket ──► L1.Split          // 剥长度前缀，交出完整帧体
 </td></tr>
 <tr><td><b>观测即插拔</b></td><td>
 
-唯一钩子 `Hook`，面板、日志、业务指标都挂在它上面，不进核心。
+唯一钩子 `Hook`，面板、日志、业务指标都挂在它上面，不进核心；框架本身不带前端。
 
 </td></tr>
 </table>
@@ -193,7 +185,7 @@ cd example/ogcp-server && make build && make run
 cd example/ogcp-client && make build && ./cmd/sim/...   # 另开终端
 ```
 
-打开 <http://127.0.0.1:19300> 看实时报文。
+观测端点见 `[ui] addr`；面板用 `prismtt serve -observe http://127.0.0.1:19300/api/state` 打开。
 
 **从零新建一个协议项目**（约 3 步）：
 
@@ -258,19 +250,28 @@ func (h *Handlers) StartTransactionReq(c *interaction.Context, req *ogcp.StartTr
 
 ---
 
-## 观测面板
+## 观测
+
+框架核心是纯后端：不带 Web 页面、不带静态资源。它只提供三样东西：
 
 ```toml
 [ui]
-addr = "127.0.0.1:19300"
+addr = "127.0.0.1:19300"    # 可选：暴露只读观测端点
 ```
 
-- **请求 / 应答同行**：`0x40 ⇄ 0xC0`，JSON 内容、收发时间、RTT、状态点
-- **设备视图**：在线充电点卡片，各自心跳与帧数
-- **PULSE**：心跳 ECG 曲线、节拍刻度、抖动
-- **列宽可拖**，宽度本地记忆
+| 能力 | 入口 |
+| --- | --- |
+| 帧事件流 | `Runtime.Subscribe(hook)` / `Blueprint.Hook` |
+| 协议声明 | `Runtime.Run()`（角色、`Meta`、`Groups`、`Periodic`） |
+| 跨进程状态 | `GET /api/state`（`[ui] addr` 生效时） |
 
-面板只消费 `Hook`，`addr` 留空即完全关闭。
+面板是工具层的事：用同组织的 [prismtt](https://github.com/lucas-sw/prismtt)：
+
+```bash
+prismtt serve -observe http://127.0.0.1:19300/api/state
+```
+
+请求/应答同行、实时载荷、RTT、心跳曲线都在那里。`addr` 留空则完全关闭观测端点。
 
 ---
 
@@ -321,7 +322,7 @@ cd example/ogcp-client && ./.bin/ogcp-cp -cp CP-0002
 <tr><td><b>并发流水号</b></td><td>反射取 <code>msgId</code> 或手写 switch</td><td><code>seq_field</code> 声明 → 类型断言</td></tr>
 <tr><td><b>心跳</b></td><td>手写 ticker + 重连后重挂</td><td><code>periodic</code> + <code>OnReconnect</code></td></tr>
 <tr><td><b>断线重连</b></td><td>散落在业务里的重拨逻辑</td><td>配置一行 <code>reconnect</code></td></tr>
-<tr><td><b>观测</b></td><td>自己加日志，格式各不相同</td><td>统一 <code>Hook</code> + 内置面板</td></tr>
+<tr><td><b>观测</b></td><td>自己加日志，格式各不相同</td><td>统一 <code>Hook</code> + <code>prismtt</code> 工作台</td></tr>
 <tr><td><b>协议错误</b></td><td>运行时才发现配对不上</td><td>生成期 8 项校验拦截</td></tr>
 </table>
 
@@ -352,7 +353,7 @@ cd example/ogcp-client && ./.bin/ogcp-cp -cp CP-0002
 
 - 生成协议胶水、装配、配置、业务骨架
 - 声明式路由 + 编译期校验
-- 内置只读观测面板
+- 纯后端观测（事件流 + 只读端点），面板交给 `prismtt`
 - 客户端断线退避重连
 
 </td></tr>
@@ -382,8 +383,7 @@ prism/
 │   ├── interaction/    L4 交互原语
 │   └── assembly/       L6 装配与配置
 ├── internal/
-│   ├── ui/             观测面板（含内嵌前端）
-│   └── arch/           分层依赖断言
+│   └── arch/           分层依赖断言（含「核心无面板」）
 ├── cmd/
 │   ├── prism/              CLI：doctor / version
 │   └── protoc-gen-prism/   代码生成器

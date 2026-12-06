@@ -148,7 +148,7 @@ type framedStub struct {
 
 func (f *framedStub) Framing() string { return f.framing }
 
-func TestUIStartStop(t *testing.T) {
+func TestObserveStartStop(t *testing.T) {
 	body := serverTOML + "\n[ui]\naddr = \"127.0.0.1:0\"\n"
 	cfg := mustParse(t, body)
 	rt, err := Build(cfg, Blueprint{Protocol: newStub(0x80, 0x00), Transport: pnet.NewInProcessTransport()})
@@ -160,8 +160,12 @@ func TestUIStartStop(t *testing.T) {
 	if err := rt.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if rt.ui == nil {
-		t.Fatal("ui should be running")
+	ob, err := rt.ToObserve()
+	if err != nil {
+		t.Fatalf("observe should be running: %v", err)
+	}
+	if ob.Addr == "" {
+		t.Fatal("observe addr should be set")
 	}
 	if err := rt.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)

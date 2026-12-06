@@ -39,10 +39,16 @@ type ProtocolConfig struct {
 	Commands int    `toml:"commands"` // 仅用于横幅展示
 }
 
-// LogConfig 是日志级别。
-// UIConfig 是内置观测面板配置；Addr 为空表示不启动。
+// UIConfig 是观测面板的接入配置。
+//
+// 框架核心不含面板实现，这里只描述「往哪推、由谁关」：
+//   - Addr 非空时本进程自己挂一个监听（见 Runtime.Subscribe）；
+//   - Addr 为空且 Enabled 为真时，只对外暴露订阅端点（见 Runtime.Hook），
+//     由外部进程（如 prismtt serve）驱动面板；
+//   - Enabled 为假或整段缺省时完全不产生观测副作用。
 type UIConfig struct {
-	Addr string `toml:"addr"`
+	Enabled bool   `toml:"enabled"`
+	Addr    string `toml:"addr"`
 }
 
 type LogConfig struct {
@@ -61,6 +67,7 @@ func Load(path string) (Config, error) {
 // Parse 严格解析：出现未知字段立即失败。
 // isProtocolDeclKey 判断该键是否属于协议声明（[protocol] 下的路由与生成期字段）。
 // 运行时会读取 [service]/[log]/[ui] 与 [protocol] 的运行参数，其余段一律忽略。
+// [ui] 只声明「是否对外暴露观测端点」（enabled / addr），面板实现不在框架内。
 func isProtocolDeclKey(key string) bool {
 	if key == "command" || strings.HasPrefix(key, "command.") ||
 		strings.HasPrefix(key, "command[") {
@@ -106,6 +113,9 @@ func Parse(data []byte) (Config, error) {
 	if err := c.Validate(); err != nil {
 		return Config{}, err
 	}
+	if err := c.validateUI(); err != nil {
+		return Config{}, err
+	}
 	if c.Service.Role == "client" {
 		if c.Service.Reconnect == "" {
 			c.Service.Reconnect = "1s"
@@ -117,6 +127,22 @@ func Parse(data []byte) (Config, error) {
 		c.Service.ReconnectEvery = d
 	}
 	return c, nil
+}
+
+// validateUI 在解析阶段统一补齐 ui.addr 的实际取值；
+// 写进了 ui.addr、但没写 ui.enabled 的旧配置（如已生成工程的 proto/*.toml）等效于 enabled = true。
+func (c *Config) validateUI() error {
+	if c.UI.Addr == "" {
+		if c.UI.Enabled {
+			return fmt.Errorf("prism/assembly: validate: ui.enabled requires ui.addr (set ui.addr, or drop ui.enabled to push frames to an external observer)")
+		}
+		return nil
+	}
+	if !strings.Contains(c.UI.Addr, ":") {
+		return fmt.Errorf("prism/assembly: validate: ui.addr must be host:port, got %q", c.UI.Addr)
+	}
+	c.UI.Enabled = true
+	return nil
 }
 
 func (c *Config) applyDefaults() {

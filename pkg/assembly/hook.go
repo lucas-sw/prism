@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,8 +20,9 @@ type slogHook struct {
 	periodic map[uint32]time.Duration
 	oneway   map[uint32]bool
 
-	mu    sync.Mutex
-	pulse map[uint32]*beatTrack
+	mu     sync.Mutex
+	pulse  map[uint32]*beatTrack
+	feedOn bool
 }
 
 type beatTrack struct {
@@ -31,7 +33,7 @@ type beatTrack struct {
 
 func (h *slogHook) OnFrame(e interaction.Event) {
 	// 只有「周期 + 有应答」才按心跳渲染；周期单向仍走普通帧日志。
-	if h.periodic != nil {
+	if h.periodic != nil && !h.feedOn {
 		if period, ok := h.periodic[e.Cmd]; ok && period > 0 && !h.oneway[e.Cmd] {
 			h.pulseLine(e, period)
 			return
@@ -126,4 +128,37 @@ func stddev(xs []float64) float64 {
 // periodic 为空时退化为普通 frame 日志。
 func NewSlogHook(log *slog.Logger, periodic map[uint32]time.Duration, oneway map[uint32]bool) interaction.Hook {
 	return &slogHook{log: log, periodic: periodic, oneway: oneway}
+}
+
+// NewHook 把业务订阅者接到框架默认日志 Hook 前面：
+//
+//   - inner 非空：事件先给 inner（观测、指标等），再给默认日志 Hook，整体仍是 "info" 级别的一行；
+//   - inner 为空且 level != info：只输出 level 级别的 frame 日志，逐帧 pulse 行不输出，避免空转。
+//
+// 典型用法：配置了 [ui] 时由装配层调用 NewHook(h, log, "info", ...)。
+func NewHook(inner interaction.Hook, log *slog.Logger, level string, periodic map[uint32]time.Duration, oneway map[uint32]bool) interaction.Hook {
+	if log == nil {
+		log = slog.Default()
+	}
+	base := &slogHook{
+		log:      log,
+		periodic: periodic,
+		oneway:   oneway,
+		feedOn:   inner != nil && strings.ToLower(level) != "info",
+	}
+	if inner == nil {
+		return base
+	}
+	return chainHook{inner: inner, next: base}
+}
+
+// chainHook 按序转发帧事件：订阅者在前，日志在后。
+type chainHook struct {
+	inner interaction.Hook
+	next  interaction.Hook
+}
+
+func (h chainHook) OnFrame(e interaction.Event) {
+	h.inner.OnFrame(e)
+	h.next.OnFrame(e)
 }
