@@ -1,0 +1,5 @@
+# 生成物与构建产物
+.bin/
+gen/
+internal/pb/
+prism_test/

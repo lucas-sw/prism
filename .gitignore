@@ -1,13 +1,33 @@
-# 构建产物
+# ---- 构建产物 ----
 .bin/
-/protoc-gen-prism
+*.exe
 *.test
+*.out
 /demo
+/protoc-gen-prism
 
-# 生成物（由 make prism 重建）
+# ---- 生成物（make gen / make prism 重建）----
 gen/
 internal/pb/
 prism_test/
+*.desc
 
-# 系统
+# ---- 依赖与缓存 ----
+vendor/
+go.work
+go.work.sum
+
+# ---- 编辑器 ----
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# ---- 系统 ----
 .DS_Store
+Thumbs.db
+
+# ---- 日志与临时文件 ----
+*.log
+*.tmp
