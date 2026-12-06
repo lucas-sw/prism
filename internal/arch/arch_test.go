@@ -128,3 +128,34 @@ func TestFrameworkHasNoPanel(t *testing.T) {
 		}
 	}
 }
+
+// TestCacheIsIsolated 红线：pkg/cache 是纯基础组件，不得依赖任何框架层。
+func TestCacheIsIsolated(t *testing.T) {
+	forbidden := []string{
+		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
+		mod + "/pkg/interaction", mod + "/pkg/assembly",
+		mod + "/internal/", mod + "/cmd/",
+		"google.golang.org/protobuf",
+	}
+	deps := depsOf(t, mod+"/pkg/cache")
+	for _, bad := range forbidden {
+		for dep := range deps {
+			if dep == bad || strings.HasPrefix(dep, bad) {
+				t.Fatalf("pkg/cache 依赖了 %s", dep)
+			}
+		}
+	}
+}
+
+// TestFrameworkDoesNotDependOnCache 红线：缓存是可选组件，框架层不得反向依赖。
+func TestFrameworkDoesNotDependOnCache(t *testing.T) {
+	for _, pkg := range []string{
+		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
+		mod + "/pkg/interaction", mod + "/pkg/assembly", mod + "/cmd/prism",
+	} {
+		deps := depsOf(t, pkg)
+		if deps[mod+"/pkg/cache"] {
+			t.Fatalf("%s 反向依赖了 pkg/cache", pkg)
+		}
+	}
+}

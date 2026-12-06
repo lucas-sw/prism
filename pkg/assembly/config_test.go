@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 const emptyConfig = `[service]
@@ -90,5 +91,90 @@ func TestExampleConfigsParse(t *testing.T) {
 		if cfg.Service.Role != c.role {
 			t.Fatalf("%s role = %q, want %q", c.file, cfg.Service.Role, c.role)
 		}
+	}
+}
+
+func TestCacheConfigDefaults(t *testing.T) {
+	// [cache] 整段缺省时合法，默认值被归一化
+	cfg, err := Parse([]byte(`[service]
+name = "svc"
+role = "server"
+addr = "127.0.0.1:1"
+`))
+	if err != nil {
+		t.Fatalf("缺省 [cache] 应合法: %v", err)
+	}
+	if cfg.Cache.Enabled {
+		t.Fatal("默认不应启用 cache")
+	}
+	if cfg.Cache.Shards != 32 {
+		t.Fatalf("默认 shards 应为 32，实际 %d", cfg.Cache.Shards)
+	}
+	if cfg.Cache.DefaultTTLDuration != 0 {
+		t.Fatalf("默认 TTL 应为 0，实际 %v", cfg.Cache.DefaultTTLDuration)
+	}
+}
+
+func TestCacheConfigValid(t *testing.T) {
+	cfg, err := Parse([]byte(`[service]
+name = "svc"
+role = "server"
+addr = "127.0.0.1:1"
+
+[cache]
+enabled = true
+shards = 8
+default_ttl = "5m"
+max_entries = 1000
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Cache.Enabled || cfg.Cache.Shards != 8 || cfg.Cache.MaxEntries != 1000 {
+		t.Fatalf("解析结果不符: %+v", cfg.Cache)
+	}
+	if cfg.Cache.DefaultTTLDuration != 5*time.Minute {
+		t.Fatalf("default_ttl 解析错误: %v", cfg.Cache.DefaultTTLDuration)
+	}
+}
+
+func TestCacheConfigInvalid(t *testing.T) {
+	base := `[service]
+name = "svc"
+role = "server"
+addr = "127.0.0.1:1"
+
+[cache]
+`
+	cases := []struct {
+		name  string
+		extra string
+	}{
+		{"非法 default_ttl", `default_ttl = "abc"` + "\n"},
+		{"负数 default_ttl", `default_ttl = "-1s"` + "\n"},
+		{"负数 shards", `shards = -1` + "\n"},
+		{"负数 max_entries", `max_entries = -5` + "\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := Parse([]byte(base + c.extra)); err == nil {
+				t.Fatalf("%s 应被拒绝", c.name)
+			}
+		})
+	}
+}
+
+func TestCacheConfigUnknownKey(t *testing.T) {
+	_, err := Parse([]byte(`[service]
+name = "svc"
+role = "server"
+addr = "127.0.0.1:1"
+
+[cache]
+enabled = true
+bogus = 1
+`))
+	if err == nil {
+		t.Fatal("未知键应被拒绝")
 	}
 }

@@ -277,3 +277,79 @@ func readFile(t *testing.T, path string) string {
 	}
 	return string(data)
 }
+
+// 未开启 [cache] 时不得生成 cache 目录，也不得引入 pkg/cache。
+func TestGenCacheDisabled(t *testing.T) {
+	desc, cfg, _ := fixture(t)
+	out := t.TempDir()
+	if err := RunGen(desc, cfg, "client", out, "example.com/fixture", false, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(out, "cache")); err == nil {
+		t.Fatal("未启用 cache 时不应生成 cache 目录")
+	}
+	main := readFile(t, filepath.Join(out, "cmd", "client", "main.go"))
+	if strings.Contains(main, "pkg/cache") || strings.Contains(main, "appcache") {
+		t.Fatal("未启用 cache 时 main 不应引入缓存")
+	}
+	h := readFile(t, filepath.Join(out, "handler", "telemetry", "handlers.go"))
+	if strings.Contains(h, "appcache") {
+		t.Fatal("未启用 cache 时 handler 不应引用缓存")
+	}
+}
+
+// 开启 [cache] 时必须生成 cache 层并注入 main 与 handler。
+func TestGenCacheEnabled(t *testing.T) {
+	desc, cfg, dir := fixture(t)
+	// 在 fixture 的 TOML 末尾追加 [cache]
+	base := readFile(t, cfg)
+	if err := os.WriteFile(cfg, []byte(base+"\n[cache]\nenabled = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = dir
+
+	out := t.TempDir()
+	if err := RunGen(desc, cfg, "client", out, "example.com/fixture", false, false); err != nil {
+		t.Fatal(err)
+	}
+
+	cacheFile := filepath.Join(out, "cache", "cache.go")
+	body := readFile(t, cacheFile)
+	for _, want := range []string{"type Store struct", "KV *pkgcache.Store", "func New(kv *pkgcache.Store) *Store"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("cache/cache.go 缺少 %q", want)
+		}
+	}
+
+	main := readFile(t, filepath.Join(out, "cmd", "client", "main.go"))
+	for _, want := range []string{
+		`pkgcache "github.com/lucas-sw/prism/pkg/cache"`,
+		`appcache "example.com/fixture/cache"`,
+		"pkgcache.New(",
+		"cacheStore := appcache.New(kv)",
+		"handlerTelemetry.New(logger, svc, cacheStore)",
+	} {
+		if !strings.Contains(main, want) {
+			t.Fatalf("main.go 缺少 %q", want)
+		}
+	}
+
+	h := readFile(t, filepath.Join(out, "handler", "telemetry", "handlers.go"))
+	for _, want := range []string{"Cache *appcache.Store", "cache *appcache.Store"} {
+		if !strings.Contains(h, want) {
+			t.Fatalf("handler 缺少 %q", want)
+		}
+	}
+
+	// 重复生成不得覆盖用户修改过的 cache/cache.go
+	custom := body + "\n// 业务自定义\n"
+	if err := os.WriteFile(cacheFile, []byte(custom), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunGen(desc, cfg, "client", out, "example.com/fixture", false, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, cacheFile); got != custom {
+		t.Fatal("重复生成覆盖了 cache/cache.go")
+	}
+}

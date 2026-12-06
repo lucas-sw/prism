@@ -56,7 +56,7 @@ type roleRuntime struct {
 
 // isRuntimeKey 判断该键是否属于运行时段（由 pkg/assembly 消费）。
 func isRuntimeKey(k string) bool {
-	for _, p := range []string{"service", "protocol", "log", "ui"} {
+	for _, p := range []string{"service", "protocol", "log", "ui", "cache"} {
 		if k == p || strings.HasPrefix(k, p+".") {
 			return true
 		}
@@ -95,9 +95,11 @@ type EnumValue struct {
 
 // Protocol 是一份协议的生成模型。
 type Protocol struct {
-	Source  string
-	Roles   []string
-	Framing string
+	// CacheEnabled 表示本次生成需要产出 cache 层并注入 handler。
+	CacheEnabled bool
+	Source       string
+	Roles        []string
+	Framing      string
 
 	PkgName string
 	PkgPath string
@@ -192,6 +194,13 @@ type routeTable struct {
 		ServerRole roleRuntime `toml:"server"`
 	} `toml:"prism"`
 	Command []routeConfig `toml:"command"`
+	// Cache 声明是否生成 cache 层；其余属性运行时从 cfg.Cache 读取。
+	Cache struct {
+		Enabled    bool   `toml:"enabled"`
+		Shards     int    `toml:"shards"`
+		DefaultTTL string `toml:"default_ttl"`
+		MaxEntries int    `toml:"max_entries"`
+	} `toml:"cache"`
 }
 
 type routeConfig struct {
@@ -268,12 +277,13 @@ func buildModel(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*Protocol
 			Timeout: r.Timeout, LogLevel: r.LogLevel, UIAddr: r.UIAddr,
 			Client: r.ClientRole, Server: r.ServerRole,
 		},
-		Enums:   enums,
-		Source:  fd.GetName(),
-		Roles:   cfg.Prism.Roles,
-		Framing: cfg.Prism.Framing,
-		PkgName: pkgName,
-		PkgPath: pkgPath,
+		CacheEnabled: cfg.Cache.Enabled,
+		Enums:        enums,
+		Source:       fd.GetName(),
+		Roles:        cfg.Prism.Roles,
+		Framing:      cfg.Prism.Framing,
+		PkgName:      pkgName,
+		PkgPath:      pkgPath,
 	}
 
 	seenReq := map[uint32]string{}

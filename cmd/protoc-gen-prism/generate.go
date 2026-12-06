@@ -336,12 +336,24 @@ func renderProtocol(p *Protocol, role string) string {
 func renderHandlers(p *Protocol, role string) string {
 	var b strings.Builder
 	b.WriteString(header(role))
+
+	var any bool
+	for _, g := range p.groups(role) {
+		if len(p.commandsFor(role, "in-request", g)) > 0 {
+			any = true
+			break
+		}
+	}
+	// 本端没有入站命令时不引入任何依赖，否则生成的包无法编译。
+	if !any {
+		b.WriteString("// 本端没有入站命令。\n")
+		return b.String()
+	}
 	b.WriteString("import (\n")
 	fmt.Fprintf(&b, "\t%q\n\n", p.PkgPath)
 	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/interaction\"\n")
 	b.WriteString(")\n\n")
 
-	var any bool
 	for _, g := range p.groups(role) {
 		cmds := p.commandsFor(role, "in-request", g)
 		if len(cmds) == 0 {
@@ -357,9 +369,6 @@ func renderHandlers(p *Protocol, role string) string {
 			fmt.Fprintf(&b, "\t%s(ctx *interaction.Context, req *%s) (*%s, error)\n", c.Name, goType(p, c.Name), goType(p, c.ResType))
 		}
 		b.WriteString("}\n\n")
-	}
-	if !any {
-		b.WriteString("// 本端没有入站命令。\n")
 	}
 	return b.String()
 }
@@ -564,6 +573,9 @@ func genProject(p *Protocol, role, outDir, module, protoDir string, verbose bool
 		"go.mod":   renderGoMod(module),
 		"Makefile": renderMakefile(role, module, protoDir),
 	}
+	if p.CacheEnabled {
+		skels[filepath.Join("cache", "cache.go")] = renderCachePackage()
+	}
 	for _, g := range p.groups(role) {
 		// 有入站处理或有周期任务的组都需要业务实现
 		if len(p.commandsFor(role, "in-request", g)) == 0 && len(p.periodicFor(role, g)) == 0 {
@@ -584,6 +596,9 @@ func genProject(p *Protocol, role, outDir, module, protoDir string, verbose bool
 			}
 			fmt.Printf("[prism]   %s %s\n", mark, name)
 		}
+	}
+	if p.CacheEnabled {
+		skels[filepath.Join("cache", "cache.go")] = renderCachePackage()
 	}
 	for _, name := range sortedKeys(skels) {
 		isNew, err := WriteSkeleton(filepath.Join(outDir, name), []byte(skels[name]))
@@ -612,6 +627,10 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 	b.WriteString("\t\"log/slog\"\n\t\"os\"\n\t\"os/signal\"\n\t\"syscall\"\n\t\"time\"\n\n")
 	fmt.Fprintf(&b, "\t%s %q\n", role, module+"/gen/"+protoDir+"/"+role)
 	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/assembly\"\n")
+	if p.CacheEnabled {
+		b.WriteString("\tpkgcache \"github.com/lucas-sw/prism/pkg/cache\"\n")
+		fmt.Fprintf(&b, "\tappcache %q\n", module+"/cache")
+	}
 
 	if role == "server" && hasSelfCheck(p, role) {
 		b.WriteString("\t\"github.com/lucas-sw/prism/pkg/session\"\n")
@@ -676,7 +695,17 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 		fmt.Fprintf(&b, "\tsvc := %s.NewService(rt.PeerConn, rt.Egress())\n\n", role)
 	}
 
-	// ③ handler 注入 svc 并注册
+	// ③ 可选 cache 层：在构造 handler 之前初始化
+	if p.CacheEnabled {
+		b.WriteString("\tkv := pkgcache.New(\n")
+		b.WriteString("\t\tpkgcache.WithShards(cfg.Cache.Shards),\n")
+		b.WriteString("\t\tpkgcache.WithTTL(cfg.Cache.DefaultTTLDuration),\n")
+		b.WriteString("\t\tpkgcache.WithMaxEntries(cfg.Cache.MaxEntries),\n")
+		b.WriteString("\t)\n")
+		b.WriteString("\tcacheStore := appcache.New(kv)\n\n")
+	}
+
+	// ④ handler 注入 svc（及 cache）并注册
 	handlerGroups := p.groups(role)
 	needHandler := func(g string) bool {
 		return len(p.commandsFor(role, "in-request", g)) > 0 || len(p.periodicFor(role, g)) > 0
@@ -685,7 +714,11 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 		if !needHandler(g) {
 			continue
 		}
-		fmt.Fprintf(&b, "\thandler%sImpl := handler%s.New(logger, svc)\n", goExported(g), goExported(g))
+		if p.CacheEnabled {
+			fmt.Fprintf(&b, "\thandler%sImpl := handler%s.New(logger, svc, cacheStore)\n", goExported(g), goExported(g))
+		} else {
+			fmt.Fprintf(&b, "\thandler%sImpl := handler%s.New(logger, svc)\n", goExported(g), goExported(g))
+		}
 		if role == "client" && len(p.periodicFor(role, g)) > 0 {
 			// 周期任务需要身份构造报文；身份来自配置，运行时可能被 -device 覆盖。
 			fmt.Fprintf(&b, "\thandler%sImpl.ClientID = cfg.Service.ClientID\n", goExported(g))
@@ -704,7 +737,7 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 		b.WriteString("\tif err := rt.RegisterHandlers(svc.Handlers()); err != nil {\n\t\tlogger.Error(\"register handlers\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n\n")
 	}
 
-	// ④ 周期任务
+	// ⑤ 周期任务
 	var tasks []string
 	for _, g := range handlerGroups {
 		if len(p.periodicFor(role, g)) == 0 {
@@ -800,14 +833,28 @@ func renderGroupHandlerPackage(p *Protocol, role, module, protoDir, group string
 	}
 	b.WriteString("\t\"log/slog\"\n\n")
 	fmt.Fprintf(&b, "\t%s %q\n", role, module+"/gen/"+protoDir+"/"+role)
+	if p.CacheEnabled {
+		fmt.Fprintf(&b, "\tappcache %q\n", module+"/cache")
+	}
 	fmt.Fprintf(&b, "\t%q\n", p.PkgPath)
 	if len(inbound) > 0 {
 		b.WriteString("\t\"github.com/lucas-sw/prism/pkg/interaction\"\n")
 	}
 	b.WriteString(")\n\n")
 
-	fmt.Fprintf(&b, "// Handlers 实现 %s 组接口。\ntype Handlers struct {\n\tLog *slog.Logger\n\tSvc %s.Service\n}\n\n", goExported(group), role)
-	fmt.Fprintf(&b, "// New 构造业务实现。\nfunc New(log *slog.Logger, svc %s.Service) *Handlers { return &Handlers{Log: log, Svc: svc} }\n", role)
+	fmt.Fprintf(&b, "// Handlers 实现 %s 组接口。\ntype Handlers struct {\n\tLog *slog.Logger\n\tSvc %s.Service\n", goExported(group), role)
+	if p.CacheEnabled {
+		b.WriteString("\t// Cache 是可选本地缓存，由生成的 main 注入。\n\tCache *appcache.Store\n")
+	}
+	if role == "client" && len(periodic) > 0 {
+		b.WriteString("\t// ClientID 由生成的 main 注入（来自 [service] client_id 或 -device）。\n\tClientID string\n")
+	}
+	b.WriteString("}\n\n")
+	if p.CacheEnabled {
+		fmt.Fprintf(&b, "// New 构造业务实现。\nfunc New(log *slog.Logger, svc %s.Service, cache *appcache.Store) *Handlers {\n\treturn &Handlers{Log: log, Svc: svc, Cache: cache}\n}\n", role)
+	} else {
+		fmt.Fprintf(&b, "// New 构造业务实现。\nfunc New(log *slog.Logger, svc %s.Service) *Handlers { return &Handlers{Log: log, Svc: svc} }\n", role)
+	}
 
 	if len(periodic) > 0 {
 		fmt.Fprintf(&b, "\n// 编译期断言：本组周期任务必须由本类型实现。\nvar _ %s.%sTasks = (*Handlers)(nil)\n", role, goExported(group))
@@ -884,6 +931,27 @@ run: bin
 
 clean:
 	rm -rf $(BIN) gen internal/pb
+`
+}
+
+// renderCachePackage 生成 cache 层骨架：业务可在此目录自由扩展强类型方法。
+// 文件已存在时按骨架策略跳过，绝不覆盖用户代码。
+func renderCachePackage() string {
+	return `package cache
+
+import (
+	pkgcache "github.com/lucas-sw/prism/pkg/cache"
+)
+
+// Store 是业务缓存层，底层由框架注入高性能 KV。
+// 用户可在此目录下自由扩展文件与强类型方法。
+type Store struct {
+	KV *pkgcache.Store
+}
+
+func New(kv *pkgcache.Store) *Store {
+	return &Store{KV: kv}
+}
 `
 }
 

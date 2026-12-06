@@ -19,6 +19,19 @@ type Config struct {
 	Protocol ProtocolConfig `toml:"protocol"`
 	Log      LogConfig      `toml:"log"`
 	UI       UIConfig       `toml:"ui"`
+	Cache    CacheConfig    `toml:"cache"`
+}
+
+// CacheConfig 描述可选内存缓存层的属性。
+// 框架运行时不直接使用缓存；该配置由生成器生成的 main.go 消费，
+// 用来初始化 pkg/cache 并注入 handler。
+type CacheConfig struct {
+	Enabled    bool   `toml:"enabled"`     // 是否启用 cache 层并注入 handler，默认 false
+	Shards     int    `toml:"shards"`      // 分片数，默认 32
+	DefaultTTL string `toml:"default_ttl"` // 默认过期时间（如 "5m"、"0"），空或 "0" 表示永不过期
+	MaxEntries int    `toml:"max_entries"` // 最大条目数上限，0 表示不限制
+
+	DefaultTTLDuration time.Duration `toml:"-"`
 }
 
 // ServiceConfig 描述服务身份与端点。
@@ -116,6 +129,9 @@ func Parse(data []byte) (Config, error) {
 	if err := c.validateUI(); err != nil {
 		return Config{}, err
 	}
+	if err := c.validateCache(); err != nil {
+		return Config{}, err
+	}
 	if c.Service.Role == "client" {
 		if c.Service.Reconnect == "" {
 			c.Service.Reconnect = "1s"
@@ -142,6 +158,28 @@ func (c *Config) validateUI() error {
 		return fmt.Errorf("prism/assembly: validate: ui.addr must be host:port, got %q", c.UI.Addr)
 	}
 	c.UI.Enabled = true
+	return nil
+}
+
+// validateCache 校验并归一化 [cache] 配置。
+// 整段缺省或 enabled=false 时完全合法，不产生任何副作用。
+func (c *Config) validateCache() error {
+	if c.Cache.Shards < 0 {
+		return fmt.Errorf("prism/assembly: validate: cache.shards must be >= 0, got %d", c.Cache.Shards)
+	}
+	if c.Cache.MaxEntries < 0 {
+		return fmt.Errorf("prism/assembly: validate: cache.max_entries must be >= 0, got %d", c.Cache.MaxEntries)
+	}
+	if c.Cache.Shards == 0 {
+		c.Cache.Shards = 32
+	}
+	if c.Cache.DefaultTTL != "" && c.Cache.DefaultTTL != "0" {
+		d, err := time.ParseDuration(c.Cache.DefaultTTL)
+		if err != nil || d < 0 {
+			return fmt.Errorf("prism/assembly: validate: cache.default_ttl must be a duration, got %q", c.Cache.DefaultTTL)
+		}
+		c.Cache.DefaultTTLDuration = d
+	}
 	return nil
 }
 
