@@ -1,394 +1,163 @@
 <div align="center">
 
-<img src="docs/logo.png" width="96" height="96" alt="Prism">
+<img src="docs/logo.png" width="88" height="88" alt="Prism">
 
 # Prism
 
-**声明式物联网通讯框架**
+**声明式二进制协议框架：一份 `.proto` + TOML 契约，生成 Go 双端协议胶水，并以「目录即服务」组装工程。**
 
-一份 proto + 一份 TOML，生成协议胶水与可运行工程。核心只做后端，观测面板在同组织的 `prismtt` 工作台里。
+[![CI](https://github.com/lucas-sw/prism/actions/workflows/ci.yml/badge.svg)](https://github.com/lucas-sw/prism/actions/workflows/ci.yml)
+[![Go](https://img.shields.io/github/go-mod/go-version/lucas-sw/prism)](https://github.com/lucas-sw/prism/blob/main/go.mod)
+[![License](https://img.shields.io/github/license/lucas-sw/prism)](LICENSE)
 
-你只写业务逻辑，框架负责其余全部。
-
-[English](README.md) · [简体中文](README.zh-CN.md) · [观测工作台](https://github.com/lucas-sw/prismtt)
-
-[![Go](https://img.shields.io/badge/Go-1.21+-00ADD8?logo=go&logoColor=white)](https://go.dev)
-[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-8%20packages%20passing-brightgreen)]()
-
-[安装](docs/INSTALL.md) · [CLI](docs/CLI.md) · [使用指南](docs/USAGE.md) · [快速开始](#快速开始) · [架构](#架构设计) · [示例](#示例ogcp) · [观测](#观测) · [设计取舍](#设计取舍)
+[简体中文](README.zh-CN.md) · [English](README.md) · [架构文档](docs/ARCHITECTURE.md)
 
 </div>
 
 ---
 
-## 30 秒安装
+## 定位：做什么 / 不做什么
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/lucas-sw/prism/main/scripts/install.sh | bash
-prism doctor    # 检查环境，缺什么给什么修复命令
-```
+**负责**：帧编解码与命令路由、请求应答配对（支持每命令流水号）、
+客户端拨号重连与服务端监听/身份绑定、协议胶水生成、工程脚手架，
+以及服务之间编译期强制的依赖隔离。
 
-需要 **Go 1.21+** 与 **protoc 3.21+**，无其他依赖。详见 [安装指南](docs/INSTALL.md)。
-
----
-
-## 一分钟看懂
-
-```toml
-# apps/demo/proto/demo.toml —— 协议契约：命令号 / 路由 / 分帧
-[prism]
-roles   = ["client", "server"]
-framing = "cmd16"
-
-[[command]]
-group     = "remote_cmd"
-initiator = "server"
-req_cmd   = 0x40                 # 任意命令号，无掩码约束
-req_msg   = "RemoteStartReq"
-resp_cmd  = 0xC0
-resp_msg  = "RemoteStartAns"
-seq_field = "request_id"         # 并发请求按流水号配对
-# periodic = "3s"                # 填上就是定时任务，框架自动推
-```
-
-```go
-// apps/demo/controller/controller.go —— 业务只写这里
-func (c *Controller) RemoteStartReq(ctx *interaction.Context, req *demo.RemoteStartReq) (*demo.RemoteStartAns, error) {
-    p.Log.Info("启动", "req_id", req.GetRequestId())
-    return &demo.RemoteStartAns{RequestId: req.GetRequestId(), Accepted: true}, nil
-}
-```
-
-```bash
-prism gen     # protoc + 协议胶水 + internal/gen 装配层
-prism check   # 5 条单向 DAG 隔离红线
-go build ./... && go run .
-```
-
----
-
-## 为什么
-
-写给设备端和服务端的协议胶水，通常是这样的循环：
-
-```
-改 proto → 手抄命令号 → 手写编解码 → 手写配对 → 手写重连 → 手写日志 → 出 bug → 回到第一步
-```
-
-Prism 把这一圈压成一次代码生成。你只需要声明**协议长什么样**，剩下的链路由框架生成：
-
-```toml
-[[command]]
-group     = "remote_cmd"
-initiator = "server"
-req_cmd   = 0x40
-req_msg   = "RemoteStartTransactionReq"
-resp_cmd  = 0xC0            # 任意指定，不必是掩码关系
-resp_msg  = "RemoteStartTransactionAns"
-seq_field = "request_id"    # 并发请求按业务流水号配对
-```
-
----
-
-## 架构设计
-
-### 分层
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│  L7  业务          apps/<svc>/{controller,service,utils}           │
-├──────────────────────────────────────────────────────────────────┤
-│  L6  装配          pkg/assembly   配置 → 实例，Build 不联网        │
-├──────────────────────────────────────────────────────────────────┤
-│  L5  生成          protoc-gen-prism   TOML + descriptor → 代码     │
-├──────────────────────────────────────────────────────────────────┤
-│  L4  交互          pkg/interaction  Context · 中间件 · Egress · Hook│
-├──────────────────────────────────────────────────────────────────┤
-│  L3  会话          pkg/session      配对表 · 身份 · 有序关闭        │
-├──────────────────────────────────────────────────────────────────┤
-│  L2  分帧          pkg/frame        零拷贝定位命令号                │
-├──────────────────────────────────────────────────────────────────┤
-│  L1  传输          pkg/net          字节流 ↔ 完整帧体               │
-└──────────────────────────────────────────────────────────────────┘
-        L(n) 只依赖 L(n-1)，由 archtest 编译期断言
-```
-
-### 一次收发的完整链路
-
-```
-                    ┌──────────── 出站 ────────────┐
-业务  ──►  Egress.Call(cmd, seq, payload)
-              │
-              ├─ Codec.Seq(cmd, req)        // 编译期生成，零反射
-              └─ L3.Call ──► 等 {replyCmd, seq}
-
-                    ┌──────────── 入站 ────────────┐
-socket ──► L1.Split          // 剥长度前缀，交出完整帧体
-        ──► L2.Locate        // 零拷贝取 cmd + payloadStart
-        ──► L3 分支
-              ├─ IsReply(cmd)?  ──► 唤醒等待者
-              └─ 否              ──► L4.Pipeline
-                                      ├─ Codec.Decode
-                                      ├─ middleware（单层，无洋葱）
-                                      ├─ handler
-                                      └─ Codec.Encode ──► 回包
-```
-
-### 关键决策
-
-<table>
-<tr><td width="180"><b>显式配对表</b></td><td>
-
-应答关系逐条声明，不使用 XOR 掩码——任意命令号组合都能表达。
-
-</td></tr>
-<tr><td><b>零反射</b></td><td>
-
-`Codec.Seq(cmd, msg)` 由生成器直接产出类型断言，不用 `reflect` 取 `msgId`。
-
-</td></tr>
-<tr><td><b>单层中间件</b></td><td>
-
-只有一层 `Middleware`，不做 raw/typed 双层洋葱——调用链一眼看穿。
-
-</td></tr>
-<tr><td><b>Build 不联网</b></td><td>
-
-`assembly.Build` 只做校验与装配，Listen/Dial 全在 `Start`；可测试、可预览。
-
-</td></tr>
-<tr><td><b>身份单一来源</b></td><td>
-
-`Peer.ClientID()` 是客户端唯一业务身份：服务端由登录 `bind` 写入，客户端由 `client_id` 配置注入。
-
-</td></tr>
-<tr><td><b>观测即插拔</b></td><td>
-
-唯一钩子 `Hook`，面板、日志、业务指标都挂在它上面，不进核心；框架本身不带前端。
-
-</td></tr>
-</table>
-
----
+**不负责**：服务发现、消息队列、业务编排、工作流引擎、通用协议网关。
+这些属于业务代码或独立基础设施。
 
 ## 快速开始
 
-环境准备见 [安装指南](docs/INSTALL.md)，或直接：
-
 ```bash
+# 1. 安装 CLI 与 protoc 插件
 curl -fsSL https://raw.githubusercontent.com/lucas-sw/prism/main/scripts/install.sh | bash
+# 或：go install github.com/lucas-sw/prism/cmd/prism@latest
+#     go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@latest
+# 详见 docs/INSTALL.md
 ```
-
-本地克隆体验示例（两个示例，全部由 `prism` 工具生成）：
 
 ```bash
-git clone git@github.com:lucas-sw/prism.git
-cd prism && make cli plugin        # 构建 prism CLI 与代码生成器
-
-# 单服务：登录 + 回显（真实 TCP 端到端测试）
-cd example/single-service && make test
-
-# 多服务：5 个物理隔离服务 + 跨服调用 + 故障自愈
-cd example/multi-service && make test
+# 2. 生成工程 → 加一个服务 → 生成 → 检查 → 运行
+prism init example.com/demo
+prism add echo --role=server --addr=127.0.0.1:19400
+prism gen
+prism check
+go run .
 ```
 
-**从零新建一个多服务工程**（全部由工具生成）：
+你只需要写「契约」和「控制器」这两处：
 
-```bash
-mkdir myservice && cd myservice
-prism init example.com/myservice
-prism add ceis --role=server --cache --addr=127.0.0.1:19100
-prism add ogcp --role=client --addr=127.0.0.1:19100
-prism gen                      # 生成 apps/*/proto 胶水 + 全局装配
-make build && go test ./...     # 编译并跑端到端
+```toml
+# apps/echo/proto/echo.toml —— 编译期契约
+[prism]
+roles   = ["server"]
+framing = "cmd16"
+name    = "echo"
+
+[[command]]
+group     = "telemetry"
+initiator = "client"
+req_cmd   = 0x10
+req_msg   = "EchoReq"
+resp_cmd  = 0x90
+resp_msg  = "EchoAns"
 ```
-
-生成后只需在 `apps/<svc>/{app.go,controller}` 写业务逻辑；目录结构、协议胶水与
-`internal/gen`（`p` 门面 + `app` 装配）全部由 `prism gen` 维护。
-
----
-
-## 一份 TOML 管生成，一份管运行
-
-```
-apps/ogcp/proto/ogcp.toml          ← 生成器读：角色、分帧、命令路由
-├── [prism]   roles / framing
-└── [[command]] × N
-
-prism.toml                          ← 运行时读：拓扑、端口、缓存、日志
-├── [log] level
-└── [services.<name>] listen / dial / reconnect / cache
-```
-
-编译期契约与运行期配置分离：改协议改前者，改部署改后者，`prism gen` 后再启动。
-
-| 声明 | 作用 |
-| --- | --- |
-| `req_cmd` / `resp_cmd` | 命令号与应答号（**显式配对，无掩码**）|
-| `no_reply = true` | 单向消息，不等应答 |
-| `bind_field` | 登录报文里的身份字段 |
-| `seq_field` | 并发配对用的业务流水号 |
-| `periodic = "3s"` | 自动生成定时任务（心跳等） |
-
-生成期会做 **7 项强校验**（消息存在、seq 类型一致、命令号唯一、分组白名单、应答完整性…），任何一条不满足直接失败。
-
----
-
-## 生成的产物
-
-```
-myservice/
-├── main.go                   仅调用 internal/gen/app.Run(ctx)
-├── prism.toml                运行期拓扑（端口/重连/缓存/日志）
-├── apps/ogcp/                目录即服务
-│   ├── app.go                极薄装配壳
-│   ├── proto/                ogcp.proto + ogcp.toml + 生成胶水
-│   ├── controller/           入站处理（按业务拆文件）
-│   ├── api/                  [按需] 跨服契约 type API interface
-│   ├── service/              [按需] 重业务引擎
-│   └── utils/                [按需] 本服工具
-└── internal/
-    ├── common/               consts / vars / errors / utils
-    └── gen/{p,app}           全局门面 + 全局装配（100% 机生）
-```
-
-业务只写 controller 方法：
 
 ```go
-// apps/ogcp/controller/order.go
-func (c *Controller) StartTransactionReq(ctx *interaction.Context, req *ogcp.StartTransactionReq) (*ogcp.StartTransactionAns, error) {
-    tx := c.Engine.NextTx(req.GetConnectorId(), req.GetMeterStartWh())
-    p.Log.Info("业务: 开始交易", "tx", tx.ID, "meterStart", req.GetMeterStartWh())
-    return &ogcp.StartTransactionAns{TransactionId: tx.ID}, nil
+// apps/echo/controller/controller.go —— 业务只需 4 行
+func (c *Controller) EchoReq(ctx *interaction.Context, req *echopb.EchoReq) (*echopb.EchoAns, error) {
+	return &echopb.EchoAns{Payload: req.GetPayload(), Length: uint32(len(req.GetPayload()))}, nil
 }
 ```
 
----
+运行期配置（端口、重连、缓存、日志级别）在根目录 `prism.toml`，
+生成代码不写死任何部署参数。
 
-## 观测
+## 一次收发的链路
 
-框架核心是纯后端：不带 Web 页面、不带静态资源。它只提供三样东西：
-
-```toml
-[ui]
-addr = "127.0.0.1:19300"    # 可选：暴露只读观测端点
+```text
+业务                      L4 交互                     L3 会话
+p.SvcPeer.Out.Telemetry() 生成的 codec + 流水号     按 (cmd, seq) 配对
+      │                         │                        │
+      └──► Egress.Call ─────────┴──► 写 ──► L2 分帧 ──► L1 传输 ──► TCP
+                                                                     │
+入站：L1 传输 ──► L2 定位命令号 ──► L3（应答唤醒） ──► L4 Pipeline
+                                                        │
+                                    解码 ──► Handler ──► 编码应答
 ```
 
-| 能力 | 入口 |
+codec、命令号常量与 Handler 接口都由 descriptor + TOML 生成，
+热路径上没有反射。
+
+## 核心工程模型：目录即服务
+
+```text
+demo/
+├── main.go                      app.MustRun(ctx)                    [首次生成]
+├── prism.toml                   拓扑 / 端口 / 重连 / 缓存 / 日志      [首次生成]
+├── apps/                        一个目录 = 一个自包含服务
+│   ├── echo/
+│   │   ├── app.go               极薄装配壳                           [首次生成]
+│   │   ├── proto/               echo.proto + echo.toml [手写]
+│   │   │                        echo.pb.go + echo_prism.go [生成]
+│   │   ├── controller/          入站处理，按业务拆文件                [手写]
+│   │   ├── api/                 [按需] 跨服契约                     [手写]
+│   │   ├── service/             [按需] 重业务引擎子包                [手写]
+│   │   └── utils/               [按需] 本服私有工具                  [手写]
+│   └── echo_backup/             派生实例：仅 app.go + controller/
+└── internal/
+    ├── common/                  consts / vars / errors / utils        [首次生成]
+    └── gen/                     100% 机生，可 rm -rf 后重建           [生成]
+        ├── p/prism.go           全局门面 p.Log / p.Svc<Name>
+        └── app/run.go           全局装配、启停时序与优雅退出
+```
+
+关键特性：
+
+- **纯净 `.proto`，声明式 TOML。** 不写自定义 proto option；命令号、方向、
+  身份绑定与周期任务都写在同目录 `<svc>.toml`。
+- **默认轻服务。** 脚手架只生成 `app.go` + `controller/` + `proto/`；
+  `api/`、`service/`、`utils/` 按需自建，不预生成空抽屉。
+- **派生实例。** `prism add iot-edge --role=client --proto=iot-core`
+  让一份协议同时产出双端：基础端包提供消息类型，派生端得到对侧专属胶水并重导出类型。
+- **单向依赖 DAG。** `prism check` 静态校验 5 条红线
+  （`main → internal/gen/app → apps/<svc> → internal/gen/p → apps/<svc>/{proto,api}`）。
+- **幂等生成。** `prism gen` 统一 `go/format`，内容一致不重写（保留 mtime），
+  且绝不覆盖 `main.go`、`prism.toml`、`apps/*/app.go`、`controller/*`、`internal/common/*`。
+- **可选基础设施是横向的。** L1–L5（`pkg/net`、`pkg/frame`、`pkg/session`、
+  `pkg/interaction`、生成器）不依赖 `pkg/cache`、`pkg/db`、`pkg/assembly`，
+  仅 L6 装配层与 L7 业务层按需使用。
+
+## 示例工程
+
+| 示例 | 展示内容 | 命令 |
+| --- | --- | --- |
+| [`example/single-service`](example/single-service/) | 最小 `echo` 服务：一份协议 + 一个控制器 | `make build` / `make check` / `make regen` |
+| [`example/multi-service`](example/multi-service/) | 重服务（`api/` + 多文件 `controller/` + `service/` 引擎 + `utils/`）、轻客户端、派生备实例 | `make build` / `make check` / `make regen` |
+
+两个示例的结构均由 CLI 生成，手写部分只有业务文件。
+
+## 文档导航
+
+| 文档 | 内容 |
 | --- | --- |
-| 帧事件流 | `Runtime.Subscribe(hook)` / `Blueprint.Hook` |
-| 协议声明 | `Runtime.Run()`（角色、`Meta`、`Groups`、`Periodic`） |
-| 跨进程状态 | `GET /api/state`（`[ui] addr` 生效时） |
+| [docs/INSTALL.md](docs/INSTALL.md) | 安装 `prism` / `protoc` / `protoc-gen-go` / `protoc-gen-prism` |
+| [docs/CLI.md](docs/CLI.md) | `init` / `add` / `gen` / `check` 与生成结构 |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | L1–L7 分层、依赖 DAG、可选基础设施定位 |
+| [docs/USAGE.md](docs/USAGE.md) | 一份协议产出双端；临时对接 X/Y 服务的做法 |
 
-面板是工具层的事，用同组织的 [prismtt](https://github.com/lucas-sw/prismtt)：
-
-```bash
-prismtt serve -observe http://127.0.0.1:19300/api/state
-```
-
-请求/应答同行、实时载荷、RTT、心跳曲线都在那里，`addr` 留空则完全关闭观测端点。
-
----
-
-## 示例
-
-仓库保留两个示例，**目录结构与生成代码全部由 `prism` 工具产出**，
-业务逻辑写在 `apps/<svc>/{controller,service,utils}`（工具首次生成骨架，之后不再覆盖）。
-
-### 单服务：`example/single-service`
-
-一个 `echo` 服务：登录 + 回显。展示最小可用工程与真实 TCP 端到端测试。
+## 开发与测试
 
 ```bash
-cd example/single-service
-make gen && make check && make test
+make cli          # 构建 .bin/prism
+make plugin       # 构建 .bin/protoc-gen-prism
+go test ./... -race
+go vet ./...
+make arch         # archtest：分层与隔离断言
 ```
 
-### 多服务：`example/multi-service`
-
-3 个物理隔离服务，展示完整重服务形态（`api/` + `controller/` + `service/` + `utils/`）
-与轻服务形态，并覆盖同协议派生实例、缓存、跨服调用与故障自愈：
-
-| 服务 | 角色 | 形态 | 职责 |
-| --- | --- | --- | --- |
-| `ceis` | server + cache | 重服务：`api/` + `controller/`(多文件) + `service/telemetry/` + `utils/` | 设备接入：上报落缓存、转发云端、跨服下发接口 |
-| `ogcp` | client | 轻服务：`app.go` + `proto/` + `controller/` | 云连接：转发、接收控制并经 `p.SvcCeis.API` 下发 |
-| `ogcp_backup` | client（派生） | 仅 `app.go` + `controller/`，复用 `apps/ogcp/proto` | 备云连接，连接与状态独立 |
-
-```bash
-cd example/multi-service
-make check    # 单向 DAG 红线
-make test     # 3 个端到端用例（-race，< 2s）
-make regen    # 二次生成幂等校验
-```
-
-端到端用例：主链路（上报/单向遥测/转发/云端控制下发）、
-**备云冷启动断网自愈**、**ceis 端口冲突致命退出**、**优雅退出**。
-
----
-
----
-
-
-## 设计取舍
-
-<table>
-<tr><td width="200"><b>做</b></td><td>
-
-- 生成协议胶水、装配、配置、业务骨架
-- 声明式路由 + 编译期校验
-- 纯后端观测（事件流 + 只读端点），面板交给 `prismtt`
-- 客户端断线退避重连
-
-</td></tr>
-<tr><td><b>不做</b></td><td>
-
-| 能力 | 原因 |
-| --- | --- |
-| `envelope` 分帧 | 需要 L1/L2 新实现，配出来直接报错 |
-| 帧头身份 / 请求号配对 | 需要扩展 L3 的 Matcher |
-| metrics / ratelimit / serialize | 属 L7，业务自行实现 |
-| 持久化离线补传 | 业务语义，未来作为独立扩展包 |
-| 生成 mock / sim | 示例项目里手写，核心不介入 |
-
-</td></tr>
-</table>
-
----
-
-## 目录
-
-```
-prism/
-├── pkg/
-│   ├── net/            L1 传输与分帧
-│   ├── frame/          L2 命令号定位
-│   ├── session/        L3 会话与配对
-│   ├── interaction/    L4 交互原语
-│   └── assembly/       L6 装配与配置
-├── archtest/              分层与组件隔离断言（仅测试）
-├── cmd/
-│   ├── prism/              CLI：doctor / version
-│   └── protoc-gen-prism/   代码生成器
-├── scripts/install.sh      一键安装
-├── example/single-service/  单服务示例（工具生成）
-├── example/multi-service/   多服务示例（工具生成）
-└── docs/ARCHITECTURE.md
-```
-
-## 命令
-
-```bash
-prism doctor   # 环境自检，缺失项给出修复命令
-prism doctor -install   # 自动补齐
-
-make plugin    # 构建生成器
-make build     # 编译框架
-make test      # go test ./... -race
-make arch      # 分层断言
-```
+仓库结构：`pkg/{net,frame,session,interaction,assembly,cache,db}`、
+`cmd/{prism,protoc-gen-prism}`、`archtest/`、`example/`、`docs/`。
 
 ## 许可
 
-MIT
+[MIT](LICENSE) © 2026 lucas-sw

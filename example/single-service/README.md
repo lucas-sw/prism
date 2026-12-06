@@ -17,7 +17,6 @@ single-service/
 ├── internal/
 │   ├── common/             consts / vars / errors / utils
 │   └── gen/                p 门面 + app 装配（100% 机生）
-└── e2e_test.go             真实 TCP 登录 + 回显
 ```
 
 ## 命令
@@ -26,6 +25,5 @@ single-service/
 make gen     # 生成协议胶水 + internal/gen
 make build
 make check   # 单向 DAG 红线
-make test    # 真实 TCP 端到端（-race）
 make regen   # 二次生成零 diff
 ```

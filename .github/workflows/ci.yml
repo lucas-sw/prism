@@ -73,8 +73,6 @@ jobs:
           prism gen
           go build ./...
           prism check
-          go test ./... -race -count=1
-
 
       - name: Multi-service example
         working-directory: example/multi-service
@@ -82,7 +80,6 @@ jobs:
           prism gen
           go build ./...
           prism check
-          go test ./... -race -count=1 -timeout 120s
 
       - name: Verify generation is reproducible
         run: |

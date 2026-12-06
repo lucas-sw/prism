@@ -51,7 +51,6 @@
 <project>/
 ├── main.go                     # 入口：仅调用 internal/gen/app.Run(ctx)
 ├── prism.toml                  # 拓扑、端口、重连、缓存、日志
-├── e2e_test.go                 # 真实 TCP 端到端验收
 │
 ├── apps/                       # 一个目录 = 一个自包含服务
 │   ├── <svc>/
@@ -133,6 +132,6 @@ reconnect = "100ms"   # "0" 关闭
 ```bash
 go test ./... -race          # 全仓
 go test ./archtest -v        # 分层/隔离红线
-cd example/single-service && make test && make check
-cd example/multi-service  && make test && make check && make regen
+cd example/single-service && make build && make check
+cd example/multi-service  && make build && make check && make regen
 ```

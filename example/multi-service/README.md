@@ -28,9 +28,6 @@ ceis 上报写入 p.SvcCeis.Cache；ogcp 经 p.SvcCeis.API 读缓存/下发
 ```bash
 make gen     # 生成协议胶水 + internal/gen
 make check   # 5 条隔离红线
-make test    # 3 个端到端用例（-race，< 2s）
 make regen   # 二次生成零 diff
 ```
 
-端到端用例：主链路（上报/单向遥测/转发/云端控制下发）、
-**备云冷启动断网自愈**、**ceis 端口冲突致命退出**、**优雅退出**。

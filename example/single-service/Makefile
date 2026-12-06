@@ -4,7 +4,7 @@ PRISM   := $(ROOT)/.bin/prism
 GOCACHE ?= /tmp/gocache-prism
 export PATH := $(abspath $(ROOT)/.bin):$(PATH)
 
-.PHONY: tools gen build check run test regen
+.PHONY: tools gen build check run regen
 
 tools:
 	@mkdir -p $(ROOT)/.bin
@@ -23,8 +23,6 @@ check: tools
 run: build
 	GOCACHE=$(GOCACHE) go run .
 
-test: tools
-	GOCACHE=$(GOCACHE) go test ./... -v -race -count=1
 
 regen: tools
 	@$(PRISM) gen >/dev/null

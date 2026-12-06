@@ -22,7 +22,6 @@ go run .
 <project>/
 ├── main.go                     [首次] app.MustRun(ctx)
 ├── prism.toml                  [首次] 拓扑 / 端口 / 重连 / 缓存 / 日志
-├── e2e_test.go                 [手写] 真实 TCP 端到端验收
 ├── apps/
 │   ├── <svc>/
 │   │   ├── app.go              [首次] 极薄装配壳（service + controller + 生命周期）
