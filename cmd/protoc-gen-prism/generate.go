@@ -811,6 +811,9 @@ func renderGroupHandlerPackage(p *Protocol, role, module, protoDir, group string
 
 	if len(periodic) > 0 {
 		fmt.Fprintf(&b, "\n// 编译期断言：本组周期任务必须由本类型实现。\nvar _ %s.%sTasks = (*Handlers)(nil)\n", role, goExported(group))
+		if role == "client" {
+			b.WriteString("\n// Init 周期任务的业务形态初始化，由生成的 main 在注册后调用。\nfunc (h *Handlers) Init() {}\n")
+		}
 	}
 
 	for _, c := range inbound {
@@ -843,27 +846,40 @@ func renderGoMod(module string) string {
 
 func renderMakefile(role, module, protoDir string) string {
 	return `MODULE  := ` + module + `
+PROTO   := ` + protoDir + `
 GOCACHE ?= /tmp/gocache-prism
 BIN     := .bin
 
-.PHONY: gen build run clean
+.PHONY: gen build bin run clean
 
+# 生成协议胶水与工程装配（proto/<name>.proto + proto/<name>.toml）
 gen: $(BIN)/protoc-gen-prism
 	protoc -I proto \
-		--go_out=. --go_opt=module=$(MODULE) \
-		--descriptor_set_out=$(BIN)/ceis.desc --include_imports \
-		proto/ceis.proto
-	$(BIN)/protoc-gen-prism -descriptor=$(BIN)/ceis.desc -config=proto/ceis.toml -role=` + role + ` -out=.
+		--descriptor_set_out=$(BIN)/$(PROTO).desc --include_imports \
+		proto/$(PROTO).proto
+	$(BIN)/protoc-gen-prism -descriptor=$(BIN)/$(PROTO).desc \
+		-config=proto/$(PROTO).toml -role=` + role + ` -out=. -module=$(MODULE)
 
 $(BIN)/protoc-gen-prism:
 	@mkdir -p $(BIN)
-	cd .. && GOCACHE=$(GOCACHE) go build -o $(CURDIR)/$(BIN)/protoc-gen-prism ./cmd/protoc-gen-prism
+	@if [ -f ../../Makefile ]; then \
+		(cd ../.. && GOCACHE=$(GOCACHE) go build -o $(CURDIR)/$(BIN)/protoc-gen-prism ./cmd/protoc-gen-prism); \
+	else \
+		GOCACHE=$(GOCACHE) go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@latest && \
+		cp "$$(go env GOPATH)/bin/protoc-gen-prism" $(BIN)/; \
+	fi
 
-build:
+# 类型检查
+build: gen
 	GOCACHE=$(GOCACHE) go build ./...
 
-run:
-	GOCACHE=$(GOCACHE) go run ./cmd/` + role + ` -config=configs/` + role + `.toml
+# 编译可执行文件
+bin: gen
+	@mkdir -p $(BIN)
+	GOCACHE=$(GOCACHE) go build -o $(BIN)/$(notdir $(MODULE)) ./cmd/` + role + `
+
+run: bin
+	./$(BIN)/$(notdir $(MODULE)) -config=proto/$(PROTO).toml
 
 clean:
 	rm -rf $(BIN) gen internal/pb

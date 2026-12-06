@@ -60,8 +60,14 @@ func (s *Scheduler) Add(t Task) error {
 	if _, dup := s.entries[t.Name()]; dup {
 		return ErrDuplicateTask
 	}
-	s.entries[t.Name()] = &entry{task: t, enabled: true, reset: make(chan struct{}, 1)}
+	e := &entry{task: t, enabled: true, reset: make(chan struct{}, 1)}
+	s.entries[t.Name()] = e
 	s.order = append(s.order, t.Name())
+	// 已在运行的调度器要为新任务补起协程，否则后注册的任务永远不会触发。
+	if s.running {
+		s.wg.Add(1)
+		go s.loop(t.Name(), s.stop)
+	}
 	return nil
 }
 

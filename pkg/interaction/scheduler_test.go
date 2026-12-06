@@ -210,3 +210,30 @@ func TestSchedulerConcurrentOps(t *testing.T) {
 	wg.Wait()
 	s.Stop()
 }
+
+// 运行中注册的任务必须立即生效，不能等到重启。
+func TestSchedulerAddAfterStartRuns(t *testing.T) {
+	s := interaction.NewScheduler()
+	first := &fakeTask{name: "a", interval: time.Hour, fn: func(*interaction.Context) error { return nil }}
+	if err := s.Add(first); err != nil {
+		t.Fatal(err)
+	}
+	s.Start()
+	defer s.Stop()
+
+	var n atomic.Int32
+	late := &fakeTask{name: "late", interval: 30 * time.Millisecond, fn: func(*interaction.Context) error {
+		n.Add(1)
+		return nil
+	}}
+	if err := s.Add(late); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) && n.Load() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n.Load() == 0 {
+		t.Fatal("运行中新增的任务未被调度")
+	}
+}

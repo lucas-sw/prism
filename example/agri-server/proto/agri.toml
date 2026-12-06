@@ -1,0 +1,93 @@
+# 智慧农业：大棚节点 ↔ 云平台
+[prism]
+roles   = ["client", "server"]
+framing = "cmd16"
+
+# ---- 运行时（云平台侧默认值） ----
+[service]
+name = "agri-cloud"
+role = "server"
+addr = "127.0.0.1:9400"
+
+[protocol]
+framing = "cmd16"
+timeout = 5
+
+[log]
+level = "info"
+
+[ui]
+addr = "127.0.0.1:9401"
+
+# ---------- 会话 ----------
+
+# 节点注册：node_id 即连接身份
+[[command]]
+group      = "session"
+initiator  = "client"
+req_cmd    = 0x01
+req_msg    = "RegisterReq"
+resp_cmd   = 0x81
+resp_msg   = "RegisterAns"
+bind_field = "node_id"
+
+# 心跳：每 10 秒，等回应
+[[command]]
+group     = "session"
+initiator = "client"
+req_cmd   = 0x02
+req_msg   = "HeartbeatReq"
+resp_cmd  = 0x82
+resp_msg  = "HeartbeatAns"
+periodic  = "10s"
+
+# ---------- 遥测 ----------
+
+# 环境采样：每 5 秒，带回执（云端据此下发灌溉/通风指令）
+[[command]]
+group     = "telemetry"
+initiator = "client"
+req_cmd   = 0x10
+req_msg   = "SampleReq"
+resp_cmd  = 0x90
+resp_msg  = "SampleAns"
+periodic  = "5s"
+
+# 告警：事件驱动，单向
+[[command]]
+group     = "telemetry"
+initiator = "client"
+req_cmd   = 0x11
+req_msg   = "AlarmReq"
+no_reply  = true
+
+# 节点状态：每 30 秒，单向
+[[command]]
+group     = "telemetry"
+initiator = "client"
+req_cmd   = 0x12
+req_msg   = "NodeStatusReq"
+no_reply  = true
+periodic  = "30s"
+
+# ---------- 远控 ----------
+
+# 执行器开关：云端下发，按 request_id 配对
+[[command]]
+group     = "remote_cmd"
+initiator = "server"
+req_cmd   = 0x20
+req_msg   = "ActuatorReq"
+resp_cmd  = 0xA0
+resp_msg  = "ActuatorAns"
+seq_field = "request_id"
+
+# 采集快照：云端主动取数
+[[command]]
+group     = "remote_cmd"
+initiator  = "server"
+req_cmd   = 0x21
+req_msg   = "SnapshotReq"
+resp_cmd  = 0xA1
+resp_msg  = "SnapshotAns"
+seq_field = "request_id"
