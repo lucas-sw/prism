@@ -100,6 +100,7 @@ func main() {
 		os.Exit(1)
 	}
 	logger.Info("login ok", "client_id", cfg.Service.ClientID)
+	rt.Scheduler().Resume() // 登录完成，开启周期任务
 
 	if *selfcheck {
 		if !report("SELFCHECK client", client.SelfCheck(ctx, svc)) {

@@ -284,7 +284,7 @@ func renderProtocol(p *Protocol, role string) string {
 		if c.Seq == "" {
 			continue
 		}
-		fmt.Fprintf(&b, "\tcase Cmd%s:\n\t\tif m, ok := msg.(*%s); ok {\n\t\t\treturn uint64(m.%s)\n\t\t}\n", c.Name, goType(p, c.Name), goField(c.Seq))
+		fmt.Fprintf(&b, "\tcase Cmd%s:\n\t\tif m, ok := msg.(*%s); ok {\n\t\t\treturn uint64(m.%s)\n\t\t}\n", c.Name, goType(p, c.Name), goExported(c.Seq))
 	}
 	b.WriteString("\t}\n\treturn 0\n}\n")
 
@@ -348,7 +348,7 @@ func renderHandlers(p *Protocol, role string) string {
 			continue
 		}
 		any = true
-		fmt.Fprintf(&b, "// %sHandler 是 %s 组的入站处理接口。\ntype %sHandler interface {\n", goName(g), g, goName(g))
+		fmt.Fprintf(&b, "// %sHandler 是 %s 组的入站处理接口。\ntype %sHandler interface {\n", goExported(g), g, goExported(g))
 		for _, c := range cmds {
 			if c.NoReply {
 				fmt.Fprintf(&b, "\t%s(ctx *interaction.Context, req *%s) error\n", c.Name, goType(p, c.Name))
@@ -385,7 +385,7 @@ func renderService(p *Protocol, role string) string {
 	if bindCmd != nil {
 		fmt.Fprintf(&b, "// LoginCmd 是声明了 bind 的登录命令。\nconst LoginCmd uint32 = Cmd%s\n\n", bindCmd.Name)
 		fmt.Fprintf(&b, "// BindKey 从登录请求提取连接身份。\nfunc BindKey(m proto.Message) string {\n\tr, ok := m.(*%s)\n\tif !ok {\n\t\treturn \"\"\n\t}\n\treturn r.%s\n}\n\n",
-			goType(p, bindCmd.Name), goField(bindCmd.Bind))
+			goType(p, bindCmd.Name), goExported(bindCmd.Bind))
 	}
 
 	outGroups := groupsWith(p, role, "out-initiate")
@@ -394,10 +394,10 @@ func renderService(p *Protocol, role string) string {
 	// Service 接口
 	b.WriteString("// Service 是生成的本地服务接口（L7 只依赖它）。\ntype Service interface {\n")
 	for _, g := range outGroups {
-		fmt.Fprintf(&b, "\t// %s 返回 %s 组的出站能力。\n\t%s() %sAPI\n", goName(g), g, goName(g), goName(g))
+		fmt.Fprintf(&b, "\t// %s 返回 %s 组的出站能力。\n\t%s() %sAPI\n", goExported(g), g, goExported(g), goExported(g))
 	}
 	for _, g := range inGroups {
-		fmt.Fprintf(&b, "\t// Register%sHandler 挂载 %s 组的业务实现。\n\tRegister%sHandler(%sHandler)\n", goName(g), g, goName(g), goName(g))
+		fmt.Fprintf(&b, "\t// Register%sHandler 挂载 %s 组的业务实现。\n\tRegister%sHandler(%sHandler)\n", goExported(g), g, goExported(g), goExported(g))
 	}
 	b.WriteString("\t// Handlers 返回已注册的入站处理表。\n\tHandlers() map[uint32]interaction.Handler\n")
 	if role == "server" && len(outGroups) > 0 {
@@ -426,7 +426,7 @@ func renderService(p *Protocol, role string) string {
 
 	// 出站组接口 + 实现
 	for _, g := range outGroups {
-		gn := goName(g)
+		gn := goExported(g)
 		cmds := p.commandsFor(role, "out-initiate", g)
 
 		fmt.Fprintf(&b, "// %sAPI 是 %s 组的出站接口。\ntype %sAPI interface {\n", gn, g, gn)
@@ -483,7 +483,7 @@ func renderService(p *Protocol, role string) string {
 
 	// 入站注册
 	for _, g := range inGroups {
-		gn := goName(g)
+		gn := goExported(g)
 		cmds := p.commandsFor(role, "in-request", g)
 		fmt.Fprintf(&b, "func (s *service) Register%sHandler(h %sHandler) {\n", gn, gn)
 		for _, c := range cmds {
@@ -509,6 +509,19 @@ func groupsWith(p *Protocol, role, direction string) []string {
 	return out
 }
 
+// goExported 把 snake_case 转为 PascalCase，用于生成导出名。
+func goExported(s string) string {
+	parts := strings.Split(s, "_")
+	out := parts[:0]
+	for _, p := range parts {
+		if p == "" {
+			continue
+		}
+		out = append(out, strings.ToUpper(p[:1])+p[1:])
+	}
+	return strings.Join(out, "")
+}
+
 func unexport(s string) string {
 	if s == "" {
 		return s
@@ -530,28 +543,6 @@ func findBindCommand(p *Protocol, role string) *Command {
 // 骨架
 // ---------------------------------------------------------------------------
 
-func goField(name string) string {
-	parts := strings.Split(name, "_")
-	for i, p := range parts {
-		if p == "" {
-			continue
-		}
-		parts[i] = strings.ToUpper(p[:1]) + p[1:]
-	}
-	return strings.Join(parts, "")
-}
-
-func goName(group string) string {
-	parts := strings.Split(group, "_")
-	for i, s := range parts {
-		if s == "" {
-			continue
-		}
-		parts[i] = strings.ToUpper(s[:1]) + s[1:]
-	}
-	return strings.Join(parts, "")
-}
-
 // ---------------------------------------------------------------------------
 // 可运行工程：main / handler / config / go.mod / Makefile
 // ---------------------------------------------------------------------------
@@ -563,14 +554,6 @@ func projectModule(p *Protocol) string {
 		}
 	}
 	return path.Base(p.PkgPath)
-}
-
-func groupAPI(g string) string {
-	parts := strings.Split(g, "_")
-	for i, p := range parts {
-		parts[i] = strings.ToUpper(p[:1]) + p[1:]
-	}
-	return strings.Join(parts, "")
 }
 
 func genProject(p *Protocol, role, outDir, module, protoDir string, verbose bool) error {
@@ -640,7 +623,7 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 		if len(p.commandsFor(role, "in-request", g)) == 0 && len(p.periodicFor(role, g)) == 0 {
 			continue
 		}
-		fmt.Fprintf(&b, "\thandler%s %q\n", groupAPI(g), module+"/handler/"+g)
+		fmt.Fprintf(&b, "\thandler%s %q\n", goExported(g), module+"/handler/"+g)
 	}
 	if role == "client" {
 		fmt.Fprintf(&b, "\t%q\n", p.PkgPath)
@@ -679,7 +662,7 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 	if role == "client" && bind != nil {
 		b.WriteString("\t\tOnReconnect: func(ctx context.Context, peer *session.Peer) {\n")
 		fmt.Fprintf(&b, "\t\t\tif _, err := svc.%s().%s(ctx, &%s.%s{%s: cfg.Service.ClientID}); err != nil {\n",
-			groupAPI(bind.Group), bind.GoName, p.PkgName, bind.GoName, goField(bind.Bind))
+			goExported(bind.Group), bind.GoName, p.PkgName, bind.GoName, goExported(bind.Bind))
 		b.WriteString("\t\t\t\tlogger.Error(\"relogin\", \"err\", err)\n\t\t\t\treturn\n\t\t\t}\n")
 		b.WriteString("\t\t\tlogger.Info(\"relogin ok\", \"client_id\", cfg.Service.ClientID)\n\t\t},\n")
 	}
@@ -700,7 +683,7 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 	}
 	for _, g := range handlerGroups {
 		if needHandler(g) {
-			fmt.Fprintf(&b, "\thandler%sImpl := handler%s.New(logger, svc)\n", groupAPI(g), groupAPI(g))
+			fmt.Fprintf(&b, "\thandler%sImpl := handler%s.New(logger, svc)\n", goExported(g), goExported(g))
 		}
 	}
 	for _, g := range handlerGroups {
@@ -708,9 +691,9 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 			continue
 		}
 		// 先挂到 Service 上（生成的分组接口只暴露 Register*Handler），再交给 Runtime。
-		fmt.Fprintf(&b, "\tsvc.Register%sHandler(handler%sImpl)\n", groupAPI(g), groupAPI(g))
+		fmt.Fprintf(&b, "\tsvc.Register%sHandler(handler%sImpl)\n", goExported(g), goExported(g))
 	}
-	if len(p.commandsFor2(role)) > 0 {
+	if len(p.inboundCommands(role)) > 0 {
 		b.WriteString("\tif err := rt.RegisterHandlers(svc.Handlers()); err != nil {\n\t\tlogger.Error(\"register handlers\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n\n")
 	}
 
@@ -720,7 +703,7 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 		if len(p.periodicFor(role, g)) == 0 {
 			continue
 		}
-		tasks = append(tasks, fmt.Sprintf("rt.RegisterTasks(%s.Register%sTasks(svc, handler%sImpl)...)", role, groupAPI(g), groupAPI(g)))
+		tasks = append(tasks, fmt.Sprintf("rt.RegisterTasks(%s.Register%sTasks(svc, handler%sImpl)...)", role, goExported(g), goExported(g)))
 	}
 	if len(tasks) > 0 {
 		for _, t := range tasks {
@@ -737,7 +720,7 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 	// ⑥ 登录（重连时由框架回调重新登录，不重建 svc）
 	if role == "client" && bind != nil {
 		fmt.Fprintf(&b, "\tif _, err := svc.%s().%s(ctx, &%s.%s{%s: cfg.Service.ClientID}); err != nil {\n",
-			groupAPI(bind.Group), bind.GoName, p.PkgName, bind.GoName, goField(bind.Bind))
+			goExported(bind.Group), bind.GoName, p.PkgName, bind.GoName, goExported(bind.Bind))
 		b.WriteString("\t\tlogger.Error(\"login\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n")
 		b.WriteString("\tlogger.Info(\"login ok\", \"client_id\", cfg.Service.ClientID)\n")
 		b.WriteString("\trt.Scheduler().Resume() // 登录完成，开启周期任务\n\n")
@@ -763,8 +746,8 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 	return b.String()
 }
 
-// commandsFor2 报告本端是否存在入站请求命令。
-func (p *Protocol) commandsFor2(role string) []Command {
+// inboundCommands 返回本端全部入站请求命令。
+func (p *Protocol) inboundCommands(role string) []Command {
 	var out []Command
 	for _, g := range p.groups(role) {
 		out = append(out, p.commandsFor(role, "in-request", g)...)
@@ -816,11 +799,11 @@ func renderGroupHandlerPackage(p *Protocol, role, module, protoDir, group string
 	}
 	b.WriteString(")\n\n")
 
-	fmt.Fprintf(&b, "// Handlers 实现 %s 组接口。\ntype Handlers struct {\n\tLog *slog.Logger\n\tSvc %s.Service\n}\n\n", groupAPI(group), role)
+	fmt.Fprintf(&b, "// Handlers 实现 %s 组接口。\ntype Handlers struct {\n\tLog *slog.Logger\n\tSvc %s.Service\n}\n\n", goExported(group), role)
 	fmt.Fprintf(&b, "// New 构造业务实现。\nfunc New(log *slog.Logger, svc %s.Service) *Handlers { return &Handlers{Log: log, Svc: svc} }\n", role)
 
 	if len(periodic) > 0 {
-		fmt.Fprintf(&b, "\n// 编译期断言：本组周期任务必须由本类型实现。\nvar _ %s.%sTasks = (*Handlers)(nil)\n", role, groupAPI(group))
+		fmt.Fprintf(&b, "\n// 编译期断言：本组周期任务必须由本类型实现。\nvar _ %s.%sTasks = (*Handlers)(nil)\n", role, goExported(group))
 	}
 
 	for _, c := range inbound {
@@ -899,7 +882,7 @@ func renderTasks(p *Protocol, role string) string {
 
 	for _, entry := range byGroup {
 		g, cmds := entry.group, entry.cmds
-		gn := goName(g)
+		gn := goExported(g)
 
 		fmt.Fprintf(&b, "// %sTasks 是 %s 组的周期任务实现，由业务在 handler/%s 中提供。\n", gn, g, g)
 		fmt.Fprintf(&b, "type %sTasks interface {\n", gn)
@@ -1017,9 +1000,9 @@ func renderSelfCheck(p *Protocol, role string) string {
 		b.WriteString("// SelfCheck 逐条发送本端可发起的命令。\nfunc SelfCheck(ctx context.Context, svc Service) []Check {\n\tvar out []Check\n")
 	}
 	for _, c := range cmds {
-		call := fmt.Sprintf("svc.%s().%s(ctx, &%s.%s{})", groupAPI(c.Group), c.GoName, p.PkgName, c.GoName)
+		call := fmt.Sprintf("svc.%s().%s(ctx, &%s.%s{})", goExported(c.Group), c.GoName, p.PkgName, c.GoName)
 		if role == "server" {
-			call = fmt.Sprintf("target.%s().%s(ctx, &%s.%s{})", groupAPI(c.Group), c.GoName, p.PkgName, c.GoName)
+			call = fmt.Sprintf("target.%s().%s(ctx, &%s.%s{})", goExported(c.Group), c.GoName, p.PkgName, c.GoName)
 		}
 		if c.NoReply {
 			fmt.Fprintf(&b, "\tout = append(out, Check{0x%02X, %q, %s})\n", c.Code, c.GoName, call)
