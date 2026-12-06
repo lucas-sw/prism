@@ -5,6 +5,7 @@
 *.out
 /demo
 /protoc-gen-prism
+/prism
 
 # ---- 生成物（make gen / make prism 重建）----
 gen/

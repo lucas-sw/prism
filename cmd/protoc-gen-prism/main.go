@@ -13,6 +13,9 @@ func main() {
 	out := flag.String("out", ".", "project root (generated into <root>/gen/...)")
 	assets := flag.Bool("assets", true, "write prism_test/schema.json and default flow")
 	module := flag.String("module", "", "Go module path of the project (default: inferred from go_package)")
+	apiOnly := flag.Bool("api-only", false, "only emit protocol glue merged into -api-file (directory-as-service layout)")
+	apiPkg := flag.String("api-package", "", "package name for the merged api file, e.g. ceisapi")
+	apiFile := flag.String("api-file", "prism.pb.go", "merged api file name when -api-only is set")
 	verbose := flag.Bool("v", false, "print every file action")
 	flag.Parse()
 
@@ -20,7 +23,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: protoc-gen-prism -descriptor <file.pb> [-config <ceis.toml>] [-role client|server] [-out gen] [-v]")
 		os.Exit(2)
 	}
-	if err := RunGen(*descriptor, *config, *role, *out, *module, *assets, *verbose); err != nil {
+	if err := RunGenWith(GenOptions{
+		DescriptorPath: *descriptor,
+		ConfigPath:     *config,
+		OnlyRole:       *role,
+		OutDir:         *out,
+		Module:         *module,
+		APIOnly:        *apiOnly,
+		APIPackage:     *apiPkg,
+		APIFile:        *apiFile,
+		Assets:         *assets,
+		Verbose:        *verbose,
+	}); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

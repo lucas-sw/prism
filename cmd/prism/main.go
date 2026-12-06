@@ -1,7 +1,3 @@
-// prism 是框架的命令行工具：环境自检、生成编排。
-//
-//	prism doctor   检查并报告工具链状态
-//	prism version  打印版本
 package main
 
 import (
@@ -10,39 +6,140 @@ import (
 	"os"
 )
 
-var version = "dev"
+const version = "0.1.0"
 
-func main() {
-	if len(os.Args) < 2 {
+func main() { os.Exit(run(os.Args[1:])) }
+
+func run(args []string) int {
+	if len(args) == 0 {
 		usage()
-		os.Exit(2)
+		return 2
 	}
-	switch os.Args[1] {
+	switch args[0] {
+	case "init":
+		return cmdInit(args[1:])
+	case "add":
+		return cmdAdd(args[1:])
+	case "gen":
+		return cmdGen(args[1:])
+	case "check":
+		return cmdCheck(args[1:])
 	case "doctor":
-		fs := flag.NewFlagSet("doctor", flag.ExitOnError)
-		fix := fs.Bool("install", false, "自动安装缺失的 protoc-gen-go")
-		_ = fs.Parse(os.Args[2:])
-		os.Exit(runDoctor(*fix))
-	case "version":
+		return cmdDoctor(args[1:])
+	case "version", "-v", "--version":
 		fmt.Println("prism", version)
-	case "-h", "--help", "help":
+		return 0
+	case "help", "-h", "--help":
 		usage()
+		return 0
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", os.Args[1])
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", args[0])
 		usage()
-		os.Exit(2)
+		return 2
 	}
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `prism — 声明式物联网通讯框架
+	fmt.Fprint(os.Stderr, `prism — 目录即服务的多服务编排器
 
 用法:
-  prism doctor [-install]   检查工具链；-install 自动补齐 protoc-gen-go
-  prism version             打印版本
+  prism init <module>                     初始化工程骨架
+  prism add <name> --role=server|client    新增协议/服务目录
+                [--cache] [--addr=host:port]
+  prism gen                               生成协议代码并装配全部服务
+  prism check                             校验服务隔离红线
+  prism doctor [-install]                 检查工具链（protoc / protoc-gen-go / protoc-gen-prism）
+  prism version                           打印版本
 
-说明:
-  代码生成器为 protoc-gen-prism，装好后由 protoc 调用：
-    go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@latest
+目录约定:
+  proto/<svc>/<svc>.proto   消息定义
+  proto/<svc>/<svc>.toml    编译期契约（role / routes / cache）
+  prism.toml                运行期配置（日志、各服务地址、缓存）
 `)
+}
+
+// cmdInit 初始化工程骨架。
+func cmdInit(args []string) int {
+	if len(args) < 1 {
+		fmt.Fprintln(os.Stderr, "用法: prism init <module>")
+		return 2
+	}
+	if err := scaffoldInit(".", args[0]); err != nil {
+		fmt.Fprintln(os.Stderr, "init 失败:", err)
+		return 1
+	}
+	return 0
+}
+
+// cmdAdd 新增协议目录。
+func cmdAdd(args []string) int {
+	if len(args) < 1 {
+		fmt.Fprintln(os.Stderr, "用法: prism add <name> --role=server|client")
+		return 2
+	}
+	name := args[0]
+	fs := flag.NewFlagSet("add", flag.ContinueOnError)
+	role := fs.String("role", "server", "server|client")
+	cache := fs.Bool("cache", false, "启用该服务的本地缓存")
+	addr := fs.String("addr", "", "监听地址或拨号地址（留空按角色生成默认值）")
+	if err := fs.Parse(args[1:]); err != nil {
+		return 2
+	}
+	if *role != "server" && *role != "client" {
+		fmt.Fprintf(os.Stderr, "role 必须是 server 或 client，得到 %q\n", *role)
+		return 2
+	}
+	if err := scaffoldAdd(".", name, *role, *cache, *addr); err != nil {
+		fmt.Fprintln(os.Stderr, "add 失败:", err)
+		return 1
+	}
+	return 0
+}
+
+// cmdGen 执行完整生成。
+func cmdGen(args []string) int {
+	fs := flag.NewFlagSet("gen", flag.ContinueOnError)
+	root := fs.String("root", ".", "工程根目录")
+	verbose := fs.Bool("v", false, "打印详细过程")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if err := generate(*root, *verbose); err != nil {
+		fmt.Fprintln(os.Stderr, "gen 失败:", err)
+		return 1
+	}
+	return 0
+}
+
+// cmdDoctor 检查工具链是否就绪。
+func cmdDoctor(args []string) int {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	install := fs.Bool("install", false, "自动安装缺失的 protoc-gen-go / protoc-gen-prism")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	return runDoctor(*install)
+}
+
+// cmdCheck 校验服务隔离红线。
+func cmdCheck(args []string) int {
+	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	root := fs.String("root", ".", "工程根目录")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	violations, err := checkIsolation(*root)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "check 失败:", err)
+		return 1
+	}
+	if len(violations) > 0 {
+		for _, v := range violations {
+			fmt.Fprintln(os.Stderr, "✗", v)
+		}
+		fmt.Fprintf(os.Stderr, "\n共 %d 处违反隔离红线\n", len(violations))
+		return 1
+	}
+	fmt.Println("✓ 服务隔离检查通过")
+	return 0
 }

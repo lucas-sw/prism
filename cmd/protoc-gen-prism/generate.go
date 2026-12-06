@@ -11,10 +11,44 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 )
 
-// RunGen 读取描述符集 + 路由表，为每个角色生成代码与骨架。
+// GenOptions 控制一次生成的全部参数。
+type GenOptions struct {
+	DescriptorPath string
+	ConfigPath     string
+	OnlyRole       string
+	OutDir         string
+	Module         string
+
+	// APIOnly 只生成协议胶水，合并为单个 <APIFile>，供「目录即服务」架构使用。
+	APIOnly bool
+	// APIPackage 是合并后文件的 package 名，如 "ceisapi"。
+	APIPackage string
+	// APIFile 是合并后的文件名，默认 prism.pb.go。
+	APIFile string
+
+	Assets  bool
+	Verbose bool
+}
+
+// RunGen 兼容旧签名：完整工程生成。
+func RunGen(descriptorPath, configPath, onlyRole, outDir, moduleOverride string, assets, verbose bool) error {
+	return RunGenWith(GenOptions{
+		DescriptorPath: descriptorPath,
+		ConfigPath:     configPath,
+		OnlyRole:       onlyRole,
+		OutDir:         outDir,
+		Module:         moduleOverride,
+		Assets:         assets,
+		Verbose:        verbose,
+	})
+}
+
+// RunGenWith 按 GenOptions 生成代码。
 //
 // configPath 为空时按惯例推导：<proto 目录>/<proto 名>.toml。
-func RunGen(descriptorPath, configPath, onlyRole, outDir, moduleOverride string, assets, verbose bool) error {
+func RunGenWith(opts GenOptions) error {
+	descriptorPath, configPath, onlyRole, outDir := opts.DescriptorPath, opts.ConfigPath, opts.OnlyRole, opts.OutDir
+	moduleOverride, assets, verbose := opts.Module, opts.Assets, opts.Verbose
 	data, err := os.ReadFile(descriptorPath)
 	if err != nil {
 		return fmt.Errorf("prism/gen: descriptor: %w", err)
@@ -61,6 +95,9 @@ func RunGen(descriptorPath, configPath, onlyRole, outDir, moduleOverride string,
 	if module == "" {
 		module = projectModule(p)
 	}
+	if opts.APIOnly {
+		return genAPIOnly(p, roles, outDir, opts, verbose)
+	}
 	for _, role := range roles {
 		if err := genRole(p, role, filepath.Join(outDir, "gen", protoDir, role), verbose); err != nil {
 			return fmt.Errorf("%s/%s: %w", p.Source, role, err)
@@ -76,6 +113,34 @@ func RunGen(descriptorPath, configPath, onlyRole, outDir, moduleOverride string,
 		if verbose {
 			fmt.Println("[prism] assets: prism_test/schema.json, prism_test/*.default.flow.json")
 		}
+	}
+	return nil
+}
+
+// genAPIOnly 只生成协议胶水并合并成单个文件，供目录即服务架构使用。
+func genAPIOnly(p *Protocol, roles []string, outDir string, opts GenOptions, verbose bool) error {
+	if len(roles) != 1 {
+		return fmt.Errorf("prism/gen: api-only 模式需要唯一 role，实际 %v", roles)
+	}
+	role := roles[0]
+	files, _, err := renderRole(p, role)
+	if err != nil {
+		return err
+	}
+	pkg := opts.APIPackage
+	if pkg == "" {
+		pkg = p.PkgName + "api"
+	}
+	name := opts.APIFile
+	if name == "" {
+		name = "prism.pb.go"
+	}
+	content := mergeRoleFiles(files, pkg, role, p.PkgPath, p.PkgName)
+	if _, err := WriteGenerated(filepath.Join(outDir, name), []byte(content)); err != nil {
+		return err
+	}
+	if verbose {
+		fmt.Printf("[prism] %s api -> %s/%s\n", role, outDir, name)
 	}
 	return nil
 }

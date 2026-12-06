@@ -1,0 +1,297 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+// renderAppRun 生成 internal/app/run.go：唯一同时 import p 与 service/* 的装配器。
+func renderAppRun(proj *Project) string {
+	services := sortedServices(proj)
+	var b strings.Builder
+	b.WriteString(generatedMark)
+	b.WriteString("\n\npackage app\n\nimport (\n")
+	b.WriteString("\t\"context\"\n\t\"errors\"\n\t\"fmt\"\n\t\"log/slog\"\n\t\"os\"\n\t\"os/signal\"\n\t\"sync\"\n\t\"syscall\"\n\t\"time\"\n\n")
+	b.WriteString("\t\"github.com/BurntSushi/toml\"\n")
+	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/assembly\"\n")
+	if hasCache(proj) {
+		b.WriteString("\t\"github.com/lucas-sw/prism/pkg/cache\"\n")
+	}
+	fmt.Fprintf(&b, "\n\t%q\n", proj.Module+"/internal/p")
+	for _, pr := range proj.Protos {
+		fmt.Fprintf(&b, "\t%s %q\n", pr.APIPkg, proj.Module+"/internal/api/"+pr.Name)
+	}
+	for _, s := range services {
+		fmt.Fprintf(&b, "\tsvc%s %q\n", goExported(s.Name), proj.Module+"/internal/service/"+s.Name)
+	}
+	b.WriteString(")\n\n")
+
+	b.WriteString(`// Option 允许 main.go 注入自定义行为。
+type Option func(*runOptions)
+
+type runOptions struct {
+	logger     *slog.Logger
+	configPath string
+}
+
+// WithLogger 注入自定义日志器。
+func WithLogger(l *slog.Logger) Option { return func(o *runOptions) { o.logger = l } }
+
+// WithConfigPath 指定运行期配置文件路径。
+func WithConfigPath(p string) Option { return func(o *runOptions) { o.configPath = p } }
+
+// fileConfig 是 prism.toml 的解析结构。
+type fileConfig struct {
+	Log      struct{ Level string ` + "`toml:\"level\"`" + ` }                 ` + "`toml:\"log\"`" + `
+	Services map[string]serviceConfig ` + "`toml:\"services\"`" + `
+}
+
+type serviceConfig struct {
+	Listen      string ` + "`toml:\"listen\"`" + `
+	Dial        string ` + "`toml:\"dial\"`" + `
+	ClientID    string ` + "`toml:\"client_id\"`" + `
+	Reconnect   string ` + "`toml:\"reconnect\"`" + `
+	Timeout     int    ` + "`toml:\"timeout\"`" + `
+	Cache       string ` + "`toml:\"cache\"`" + `
+	CacheMax    int    ` + "`toml:\"cache_max\"`" + `
+	CacheShards int    ` + "`toml:\"cache_shards\"`" + `
+}
+
+// loadConfig 读取 prism.toml。
+func loadConfig(path string) (fileConfig, error) {
+	var cfg fileConfig
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return cfg, fmt.Errorf("read %s: %w", path, err)
+	}
+	if _, err := toml.Decode(string(data), &cfg); err != nil {
+		return cfg, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// buildConfig 由文件配置生成单服务的运行期配置。
+func buildConfig(cfg fileConfig, name, role string) assembly.Config {
+	sc := cfg.Services[name]
+	addr := sc.Listen
+	if role == "client" {
+		addr = sc.Dial
+	}
+	timeout := sc.Timeout
+	if timeout <= 0 {
+		timeout = 5
+	}
+	reconnect := sc.Reconnect
+	if reconnect == "" {
+		reconnect = "1s"
+	}
+	return assembly.Config{
+		Service: assembly.ServiceConfig{
+			Name: name, Role: role, Addr: addr, ClientID: sc.ClientID, Reconnect: reconnect,
+		},
+		Protocol: assembly.ProtocolConfig{Framing: "cmd16", Timeout: timeout},
+		Log:      assembly.LogConfig{Level: cfg.Log.Level},
+	}
+}
+
+// Run 按 5 步装配全部服务，直到 ctx 取消或致命错误。
+func Run(ctx context.Context, opts ...Option) error {
+	o := runOptions{configPath: "prism.toml"}
+	for _, fn := range opts {
+		fn(&o)
+	}
+	logger := o.logger
+	if logger == nil {
+		logger = assembly.NewLogger(assembly.LogOptions{Level: slog.LevelInfo})
+	}
+
+	// ① 加载配置
+	cfg, err := loadConfig(o.configPath)
+	if err != nil {
+		return err
+	}
+	if cfg.Log.Level != "" {
+		logger = assembly.NewLogger(assembly.LogOptions{Level: parseLevel(cfg.Log.Level)})
+	}
+
+	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+
+	// ② 构建运行时与业务实例（此时不监听、不拨号）
+	var (
+		handles = p.Options{Log: logger}
+		runs    []serviceRun
+	)
+`)
+
+	for _, s := range services {
+		renderServiceAssembly(&b, proj, s)
+	}
+
+	b.WriteString(`
+	// ③ 冻结全局门面
+	if err := p.Init(handles); err != nil {
+		return fmt.Errorf("p init: %w", err)
+	}
+	defer func() { _ = p.Close() }()
+
+	// ④ OnStart + 注册入站处理
+	for _, r := range runs {
+		if err := r.onStart(ctx); err != nil {
+			return fmt.Errorf("%s OnStart: %w", r.name, err)
+		}
+		if err := r.runtime.RegisterHandlers(r.handlers); err != nil {
+			return fmt.Errorf("%s register handlers: %w", r.name, err)
+		}
+	}
+
+	// ⑤ 并发启动；server 失败致命，client 自愈
+	var (
+		wg     sync.WaitGroup
+		fatal  = make(chan error, len(runs))
+	)
+	for _, r := range runs {
+		r := r
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := r.runtime.Start(ctx); err != nil {
+				if r.fatal {
+					fatal <- fmt.Errorf("%s start: %w", r.name, err)
+					cancel()
+					return
+				}
+				logger.Warn("client start failed, will retry", "service", r.name, "err", err)
+			}
+		}()
+	}
+
+	var runErr error
+	select {
+	case <-ctx.Done():
+	case runErr = <-fatal:
+		cancel()
+	}
+
+	// 停止：先关运行时，再 OnStop，最后 p.Close（defer）
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer shutdownCancel()
+	for _, r := range runs {
+		_ = r.runtime.Shutdown(shutdownCtx)
+	}
+	wg.Wait()
+	for _, r := range runs {
+		if err := r.onStop(shutdownCtx); err != nil {
+			logger.Warn("OnStop failed", "service", r.name, "err", err)
+		}
+	}
+	if runErr != nil {
+		return runErr
+	}
+	return nil
+}
+
+// MustRun 是 main 的极简入口，失败直接退出。
+func MustRun(opts ...Option) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := Run(ctx, opts...); err != nil && !errors.Is(err, context.Canceled) {
+		fmt.Fprintln(os.Stderr, "prism:", err)
+		os.Exit(1)
+	}
+}
+
+// serviceRun 是单个服务的装配产物。
+type serviceRun struct {
+	name    string
+	runtime *assembly.Runtime
+	handlers map[uint32]interaction.Handler
+	onStart func(context.Context) error
+	onStop  func(context.Context) error
+	fatal   bool
+}
+
+// parseCacheTTL 解析缓存默认过期时间，空值或 0 表示永不过期。
+func parseCacheTTL(v string) time.Duration {
+	if v == "" || v == "0" {
+		return 0
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		return 0
+	}
+	return d
+}
+
+func parseLevel(v string) slog.Level {
+	switch v {
+	case "debug":
+		return slog.LevelDebug
+	case "warn":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	}
+	return slog.LevelInfo
+}
+`)
+	// 补 interaction import（serviceRun 用到）
+	content := b.String()
+	content = strings.Replace(content,
+		"\t\"github.com/lucas-sw/prism/pkg/cache\"\n",
+		"\t\"github.com/lucas-sw/prism/pkg/cache\"\n\t\"github.com/lucas-sw/prism/pkg/interaction\"\n", 1)
+	if !hasCache(proj) {
+		content = strings.Replace(content,
+			"\t\"github.com/lucas-sw/prism/pkg/assembly\"\n",
+			"\t\"github.com/lucas-sw/prism/pkg/assembly\"\n\t\"github.com/lucas-sw/prism/pkg/interaction\"\n", 1)
+	}
+	return content
+}
+
+// renderServiceAssembly 为单个服务生成构建代码。
+func renderServiceAssembly(b *strings.Builder, proj *Project, s Service) {
+	spec, _ := proj.ProtoByName(s.Proto)
+	varName := "r" + goExported(s.Name)
+	apiRef := spec.APIPkg
+	newSvc := apiRef + ".NewServerService"
+	connExpr := varName + "RT.PeerConn"
+	loginFields := fmt.Sprintf("\t\tLoginCmd:  %s.LoginCmd,\n\t\tLoginKey:  %s.BindKey,\n", apiRef, apiRef)
+	if s.Role == "client" {
+		newSvc = apiRef + ".NewClientService"
+		connExpr = varName + "RT.ClientConn(), " + varName + "RT.Egress()"
+		loginFields = ""
+	}
+	outArgs := connExpr
+	if s.Role == "server" {
+		outArgs = varName + "RT.PeerConn, " + varName + "RT.Egress()"
+	}
+
+	fmt.Fprintf(b, "\n\t// --- %s (%s) ---\n", s.Name, s.Role)
+	fmt.Fprintf(b, "\t%sRT, err := assembly.Build(buildConfig(cfg, %q, %q), assembly.Blueprint{\n", varName, s.Name, s.Role)
+	fmt.Fprintf(b, "\t\tProtocol:  %s.Protocol{},\n\t\tSetupPeer: %s.RegisterSeq,\n", apiRef, apiRef)
+	b.WriteString(loginFields)
+	fmt.Fprintf(b, "\t\tLogger:    logger,\n\t})\n")
+	fmt.Fprintf(b, "\tif err != nil {\n\t\treturn fmt.Errorf(\"build %s: %%w\", err)\n\t}\n", s.Name)
+	fmt.Fprintf(b, "\t%sOut := %s(%s)\n", varName, newSvc, outArgs)
+	fmt.Fprintf(b, "\t%sInst := svc%s.New(%sOut)\n", varName, goExported(s.Name), varName)
+
+	if s.Cache {
+		fmt.Fprintf(b, "\t%sCache := cache.New(\n", varName)
+		fmt.Fprintf(b, "\t\tcache.WithShards(cfg.Services[%q].CacheShards),\n", s.Name)
+		fmt.Fprintf(b, "\t\tcache.WithMaxEntries(cfg.Services[%q].CacheMax),\n", s.Name)
+		fmt.Fprintf(b, "\t\tcache.WithTTL(parseCacheTTL(cfg.Services[%q].Cache)),\n", s.Name)
+		b.WriteString("\t)\n")
+		fmt.Fprintf(b, "\thandles.%s = &p.%s{Out: %sOut, Cache: %sCache, API: %sInst}\n", goExported(s.Name), s.HandleType(), varName, varName, varName)
+	} else {
+		fmt.Fprintf(b, "\thandles.%s = &p.%s{Out: %sOut, API: %sInst}\n", goExported(s.Name), s.HandleType(), varName, varName)
+	}
+
+	fatal := "false"
+	if s.Role == "server" {
+		fatal = "true"
+	}
+	fmt.Fprintf(b, "\truns = append(runs, serviceRun{\n\t\tname: %q, runtime: %sRT, handlers: %sInst.Handlers(),\n", s.Name, varName, varName)
+	b.WriteString("\t\tonStart: func(c context.Context) error { return " + varName + "Inst.OnStart(c) },\n")
+	b.WriteString("\t\tonStop: func(c context.Context) error { return " + varName + "Inst.OnStop(c) },\n")
+	fmt.Fprintf(b, "\t\tfatal: %s,\n\t})\n", fatal)
+}

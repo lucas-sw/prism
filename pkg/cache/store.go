@@ -268,3 +268,6 @@ func (s *Store) Len() int {
 	}
 	return total
 }
+
+// Cache 是 Store 的别名，语义上表示「一个缓存实例」。
+type Cache = Store
