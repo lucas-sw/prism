@@ -13,9 +13,9 @@ import (
 	"time"
 
 	server "example.com/ogcp-server/gen/ogcp/server"
-	"example.com/prism/pkg/assembly"
-	"example.com/prism/pkg/interaction"
-	"example.com/prism/pkg/session"
+	"github.com/lucas-sw/prism/pkg/assembly"
+	"github.com/lucas-sw/prism/pkg/interaction"
+	"github.com/lucas-sw/prism/pkg/session"
 	handlerOrder "example.com/ogcp-server/handler/order"
 	handlerSession "example.com/ogcp-server/handler/session"
 	handlerTelemetry "example.com/ogcp-server/handler/telemetry"

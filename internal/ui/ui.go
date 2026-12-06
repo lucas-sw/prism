@@ -16,7 +16,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	"example.com/prism/pkg/interaction"
+	"github.com/lucas-sw/prism/pkg/interaction"
 )
 
 // Prism UI：随 Runtime 启动的只读观测面板。

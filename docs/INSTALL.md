@@ -4,7 +4,7 @@ Prism 由两部分组成：
 
 | 组件 | 作用 | 安装方式 |
 | --- | --- | --- |
-| **库** `example.com/prism` | 框架本体，被业务项目引用 | `go.mod` 加 require |
+| **库** `github.com/lucas-sw/prism` | 框架本体，被业务项目引用 | `go.mod` 加 require |
 | **生成器** `protoc-gen-prism` | 读 TOML + proto，生成代码 | `go install` |
 
 只需要 Go 和 protoc，没有 Node、没有 Docker、没有外部服务。
@@ -70,7 +70,7 @@ go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.31.0
 ### 4. 安装 protoc-gen-prism
 
 ```bash
-go install example.com/prism/cmd/protoc-gen-prism@latest
+go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@latest
 ```
 
 > 本地开发（未发布到 Go proxy 时）：
@@ -122,16 +122,16 @@ Prism **不需要**全局安装到项目里。业务项目通过 `go.mod` 引用
 
 ```bash
 cd your-project
-go get example.com/prism@latest
+go get github.com/lucas-sw/prism@latest
 ```
 
 或者本地开发时用 `replace` 指向克隆目录：
 
 ```go
 // go.mod
-require example.com/prism v0.0.0
+require github.com/lucas-sw/prism v0.0.0
 
-replace example.com/prism => ../prism
+replace github.com/lucas-sw/prism => ../prism
 ```
 
 ---
@@ -193,7 +193,7 @@ go run ./cmd/server -config=proto/myservice.toml
 ### `protoc-gen-prism: command not found`
 
 ```bash
-go install example.com/prism/cmd/protoc-gen-prism@latest
+go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@latest
 export PATH=$PATH:$(go env GOPATH)/bin
 ```
 
@@ -204,12 +204,12 @@ protoc 找不到插件。确认：
 1. `protoc-gen-prism` 在 PATH 中（`which protoc-gen-prism`）
 2. 或显式指定：`protoc --plugin=protoc-gen-prism=$(which protoc-gen-prism) ...`
 
-### `go: module example.com/prism: unrecognized import path`
+### `go: module github.com/lucas-sw/prism: unrecognized import path`
 
 `@latest` 需要模块已发布到 Go proxy。未发布时用本地克隆 + `replace`：
 
 ```go
-replace example.com/prism => ../prism
+replace github.com/lucas-sw/prism => ../prism
 ```
 
 ### `unknown keys [prism.roles]`

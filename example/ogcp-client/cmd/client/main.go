@@ -13,11 +13,11 @@ import (
 	"time"
 
 	client "example.com/ogcp-client/gen/ogcp/client"
-	"example.com/prism/pkg/assembly"
-	"example.com/prism/pkg/interaction"
+	"github.com/lucas-sw/prism/pkg/assembly"
+	"github.com/lucas-sw/prism/pkg/interaction"
 	handlerRemoteCmd "example.com/ogcp-client/handler/remote_cmd"
 	"example.com/ogcp-client/internal/pb/ogcp"
-	"example.com/prism/pkg/session"
+	"github.com/lucas-sw/prism/pkg/session"
 )
 
 func main() {

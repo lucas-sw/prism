@@ -1,4 +1,4 @@
-module example.com/prism
+module github.com/lucas-sw/prism
 
 go 1.21
 

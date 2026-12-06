@@ -43,6 +43,6 @@ func usage() {
 
 说明:
   代码生成器为 protoc-gen-prism，装好后由 protoc 调用：
-    go install example.com/prism/cmd/protoc-gen-prism@latest
+    go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@latest
 `)
 }

@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"example.com/prism/pkg/interaction"
-	pnet "example.com/prism/pkg/net"
-	"example.com/prism/pkg/session"
+	"github.com/lucas-sw/prism/pkg/interaction"
+	pnet "github.com/lucas-sw/prism/pkg/net"
+	"github.com/lucas-sw/prism/pkg/session"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )

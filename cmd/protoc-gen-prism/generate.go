@@ -208,8 +208,8 @@ func renderProtocol(p *Protocol, role string) string {
 	b.WriteString("\t\"time\"\n\n")
 	b.WriteString("\t\"google.golang.org/protobuf/proto\"\n\n")
 	fmt.Fprintf(&b, "\t%q\n\n", p.PkgPath)
-	b.WriteString("\t\"example.com/prism/pkg/interaction\"\n")
-	b.WriteString("\t\"example.com/prism/pkg/session\"\n")
+	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/interaction\"\n")
+	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/session\"\n")
 	b.WriteString(")\n\n")
 
 
@@ -341,7 +341,7 @@ func renderHandlers(p *Protocol, role string) string {
 	b.WriteString(header(role))
 	b.WriteString("import (\n")
 	fmt.Fprintf(&b, "\t%q\n\n", p.PkgPath)
-	b.WriteString("\t\"example.com/prism/pkg/interaction\"\n")
+	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/interaction\"\n")
 	b.WriteString(")\n\n")
 
 	var any bool
@@ -382,7 +382,7 @@ func renderService(p *Protocol, role string) string {
 	if bindCmd != nil {
 		b.WriteString("\t\"google.golang.org/protobuf/proto\"\n\n")
 	}
-	b.WriteString("\t\"example.com/prism/pkg/interaction\"\n")
+	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/interaction\"\n")
 	b.WriteString(")\n\n")
 
 	if bindCmd != nil {
@@ -535,7 +535,7 @@ func renderSkeleton(role, group string, c Command, p *Protocol) string {
 	b.WriteString(skeletonHeader(role))
 	b.WriteString("import (\n")
 	fmt.Fprintf(&b, "\t%q\n\n", p.PkgPath)
-	b.WriteString("\t\"example.com/prism/pkg/interaction\"\n")
+	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/interaction\"\n")
 	b.WriteString(")\n\n")
 
 	gn := goName(group)
@@ -649,9 +649,9 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 	}
 	b.WriteString("\t\"log/slog\"\n\t\"os\"\n\t\"os/signal\"\n\t\"syscall\"\n\t\"time\"\n\n")
 	fmt.Fprintf(&b, "\t%s %q\n", role, module+"/gen/"+protoDir+"/"+role)
-	b.WriteString("\t\"example.com/prism/pkg/assembly\"\n\t\"example.com/prism/pkg/interaction\"\n")
+	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/assembly\"\n\t\"github.com/lucas-sw/prism/pkg/interaction\"\n")
 	if role == "server" && hasSelfCheck(p, role) {
-		b.WriteString("\t\"example.com/prism/pkg/session\"\n")
+		b.WriteString("\t\"github.com/lucas-sw/prism/pkg/session\"\n")
 	}
 	for _, g := range p.groups(role) {
 		if len(p.commandsFor(role, "in-request", g)) == 0 {
@@ -664,7 +664,7 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 		fmt.Fprintf(&b, "\t%q\n", p.PkgPath)
 	}
 	if role == "client" && bindCommand(p) != nil {
-		b.WriteString("\t\"example.com/prism/pkg/session\"\n")
+		b.WriteString("\t\"github.com/lucas-sw/prism/pkg/session\"\n")
 	}
 	b.WriteString(")\n\n")
 
@@ -805,7 +805,7 @@ func renderGroupHandlerPackage(p *Protocol, role, module, group string) string {
 	fmt.Fprintf(&b, "// Package %s 是 %s 组的业务实现。\n", pkg, group)
 	fmt.Fprintf(&b, "package %s\n\nimport (\n\t\"log/slog\"\n\n", pkg)
 	fmt.Fprintf(&b, "\t%q\n", p.PkgPath)
-	b.WriteString("\t\"example.com/prism/pkg/interaction\"\n)\n\n")
+	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/interaction\"\n)\n\n")
 	fmt.Fprintf(&b, "// Handlers 实现 %s 组接口。\ntype Handlers struct {\n\tLog *slog.Logger\n}\n\n", groupAPI(group))
 	fmt.Fprintf(&b, "// New 构造业务实现。\nfunc New(log *slog.Logger) *Handlers { return &Handlers{Log: log} }\n")
 
@@ -877,7 +877,7 @@ func renderConfig(p *Protocol, role, module string) string {
 }
 
 func renderGoMod(module string) string {
-	return "module " + module + "\n\ngo 1.21\n\nrequire (\n\texample.com/prism v0.0.0\n\tgoogle.golang.org/protobuf v1.31.0\n)\n\nreplace example.com/prism => ../\n"
+	return "module " + module + "\n\ngo 1.21\n\nrequire (\n\tgithub.com/lucas-sw/prism v0.0.0\n\tgoogle.golang.org/protobuf v1.31.0\n)\n\nreplace github.com/lucas-sw/prism => ../\n"
 }
 
 func renderMakefile(role, module, protoDir string) string {
@@ -927,7 +927,7 @@ func renderTasks(p *Protocol, role string) string {
 
 	var b strings.Builder
 	b.WriteString(header(role))
-	b.WriteString("import (\n\t\"context\"\n\t\"sync\"\n\t\"time\"\n\n\t\"example.com/prism/pkg/interaction\"\n)\n\n")
+	b.WriteString("import (\n\t\"context\"\n\t\"sync\"\n\t\"time\"\n\n\t\"github.com/lucas-sw/prism/pkg/interaction\"\n)\n\n")
 	for _, c := range out {
 		fmt.Fprintf(&b, `// %[1]sTask 按 %[2]s 周期触发 %[3]s。
 type %[1]sTask struct {
@@ -1010,7 +1010,7 @@ func renderSelfCheck(p *Protocol, role string) string {
 	b.WriteString("import (\n\t\"context\"\n\n")
 	fmt.Fprintf(&b, "\t%q\n", p.PkgPath)
 	if role == "server" {
-		b.WriteString("\t\"example.com/prism/pkg/session\"\n")
+		b.WriteString("\t\"github.com/lucas-sw/prism/pkg/session\"\n")
 	}
 	b.WriteString(")\n\n")
 	b.WriteString("// Check 是一条命令的自检结果。\ntype Check struct {\n\tCmd uint32\n\tMsg string\n\tErr error\n}\n\n")

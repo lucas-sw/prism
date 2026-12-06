@@ -5,7 +5,7 @@ import (
 	"io"
 	"testing"
 
-	"example.com/prism/pkg/net"
+	"github.com/lucas-sw/prism/pkg/net"
 )
 
 func TestLengthPrefixRoundTrip(t *testing.T) {

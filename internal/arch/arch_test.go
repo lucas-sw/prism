@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const mod = "example.com/prism"
+const mod = "github.com/lucas-sw/prism"
 
 func depsOf(t *testing.T, pkg string) map[string]bool {
 	t.Helper()

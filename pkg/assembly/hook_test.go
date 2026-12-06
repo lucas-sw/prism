@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"example.com/prism/pkg/interaction"
+	"github.com/lucas-sw/prism/pkg/interaction"
 )
 
 var errBoom = errors.New("boom")

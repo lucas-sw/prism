@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"example.com/ogcp-server/internal/pb/ogcp"
-	"example.com/prism/pkg/interaction"
+	"github.com/lucas-sw/prism/pkg/interaction"
 )
 
 // Handlers 实现 SessionHandler。

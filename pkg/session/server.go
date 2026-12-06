@@ -6,8 +6,8 @@ import (
 
 	stdnet "net"
 
-	pframe "example.com/prism/pkg/frame"
-	pnet "example.com/prism/pkg/net"
+	pframe "github.com/lucas-sw/prism/pkg/frame"
+	pnet "github.com/lucas-sw/prism/pkg/net"
 )
 
 // Server 是监听方：维护连接与设备身份寻址表。

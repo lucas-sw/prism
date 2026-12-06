@@ -3,7 +3,7 @@ package session_test
 import (
 	"testing"
 
-	"example.com/prism/pkg/session"
+	"github.com/lucas-sw/prism/pkg/session"
 )
 
 func TestTableMatcherExplicit(t *testing.T) {

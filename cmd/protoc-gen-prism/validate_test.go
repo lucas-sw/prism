@@ -8,7 +8,7 @@ func protoWith(cmds ...Command) *Protocol {
 		Roles:     []string{"client", "server"},
 		
 		PkgName:   "testv1",
-		PkgPath:   "example.com/prism/internal/pb/testv1",
+		PkgPath:   "github.com/lucas-sw/prism/internal/pb/testv1",
 		Commands:  cmds,
 	}
 	for i := range p.Commands {

@@ -3,7 +3,7 @@ package frame_test
 import (
 	"testing"
 
-	"example.com/prism/pkg/frame"
+	"github.com/lucas-sw/prism/pkg/frame"
 )
 
 func TestCmdPrefixLocate(t *testing.T) {

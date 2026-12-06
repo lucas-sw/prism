@@ -10,11 +10,11 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"example.com/prism/internal/ui"
-	pframe "example.com/prism/pkg/frame"
-	"example.com/prism/pkg/interaction"
-	pnet "example.com/prism/pkg/net"
-	"example.com/prism/pkg/session"
+	"github.com/lucas-sw/prism/internal/ui"
+	pframe "github.com/lucas-sw/prism/pkg/frame"
+	"github.com/lucas-sw/prism/pkg/interaction"
+	pnet "github.com/lucas-sw/prism/pkg/net"
+	"github.com/lucas-sw/prism/pkg/session"
 )
 
 // Protocol 是生成的协议表：判应答 + 编解码 + 取 seq。

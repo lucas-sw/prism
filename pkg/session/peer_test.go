@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	pframe "example.com/prism/pkg/frame"
-	pnet "example.com/prism/pkg/net"
-	"example.com/prism/pkg/session"
+	pframe "github.com/lucas-sw/prism/pkg/frame"
+	pnet "github.com/lucas-sw/prism/pkg/net"
+	"github.com/lucas-sw/prism/pkg/session"
 )
 
 const addr = "mem://test"

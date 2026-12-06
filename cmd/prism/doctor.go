@@ -53,7 +53,7 @@ func checks() []check {
 		{
 			name:     "protoc-gen-prism",
 			required: true,
-			hint:     "go install example.com/prism/cmd/protoc-gen-prism@latest",
+			hint:     "go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@latest",
 			probe: func() (string, error) {
 				p, err := exec.LookPath("protoc-gen-prism")
 				if err != nil {
@@ -61,7 +61,7 @@ func checks() []check {
 				}
 				return p, nil
 			},
-			fix: []string{"go", "install", "example.com/prism/cmd/protoc-gen-prism@latest"},
+			fix: []string{"go", "install", "github.com/lucas-sw/prism/cmd/protoc-gen-prism@latest"},
 		},
 		{
 			name:     "GOPATH/bin 在 PATH 中",

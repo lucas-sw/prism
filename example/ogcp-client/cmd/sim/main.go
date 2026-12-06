@@ -15,9 +15,9 @@ import (
 	"example.com/ogcp-client/gen/ogcp/client"
 	handlerremote "example.com/ogcp-client/handler/remote_cmd"
 	"example.com/ogcp-client/internal/pb/ogcp"
-	"example.com/prism/pkg/assembly"
-	"example.com/prism/pkg/interaction"
-	"example.com/prism/pkg/session"
+	"github.com/lucas-sw/prism/pkg/assembly"
+	"github.com/lucas-sw/prism/pkg/interaction"
+	"github.com/lucas-sw/prism/pkg/session"
 )
 
 func main() {

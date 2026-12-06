@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"example.com/prism/pkg/interaction"
+	"github.com/lucas-sw/prism/pkg/interaction"
 )
 
 // slogHook 是框架提供的默认日志 Hook：每帧一行结构化日志。

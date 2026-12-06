@@ -5,7 +5,7 @@
 #   ./scripts/install.sh --check     仅检查，不安装
 set -euo pipefail
 
-REPO="example.com/prism"
+REPO="github.com/lucas-sw/prism"
 VERSION="${PRISM_VERSION:-latest}"
 CHECK_ONLY=0
 [[ "${1:-}" == "--check" ]] && CHECK_ONLY=1

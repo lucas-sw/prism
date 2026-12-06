@@ -9,7 +9,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
-	"example.com/prism/pkg/interaction"
+	"github.com/lucas-sw/prism/pkg/interaction"
 )
 
 type strCodec struct{}
