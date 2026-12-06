@@ -1,10 +1,14 @@
 <div align="center">
 
-<img src="docs/logo.svg" width="96" height="96" alt="Prism">
+<img src="docs/logo.png" width="96" height="96" alt="Prism">
 
 # Prism
 
-**声明式物联网通讯框架 · 一份 proto + 一份 TOML，生成整条协议链路**
+**声明式物联网通讯框架**
+
+一份 proto + 一份 TOML，生成协议胶水、可运行工程与实时观测面板。
+
+你只写业务逻辑，框架负责其余全部。
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
@@ -15,6 +19,48 @@
 [快速开始](#快速开始) · [架构](#架构设计) · [示例](#示例ogcp) · [观测面板](#观测面板) · [设计取舍](#设计取舍)
 
 </div>
+
+---
+
+<div align="center">
+<img src="docs/screenshot.png" width="880" alt="Prism 观测面板">
+<br>
+<sub>内置观测面板 · 请求与应答同行 · 实时 JSON 载荷 · 收发时间与 RTT · 心跳曲线</sub>
+</div>
+
+---
+
+## 一分钟看懂
+
+```toml
+# proto/demo.toml —— 唯一需要写的配置文件
+[prism]
+roles   = ["client", "server"]
+framing = "cmd16"
+
+[[command]]
+group     = "remote_cmd"
+initiator = "server"
+req_cmd   = 0x40                 # 任意命令号，无掩码约束
+req_msg   = "RemoteStartReq"
+resp_cmd  = 0xC0
+resp_msg  = "RemoteStartAns"
+seq_field = "request_id"         # 并发请求按流水号配对
+# periodic = "3s"                # 填上就是定时任务，框架自动推
+```
+
+```go
+// handler/order/handlers.go —— 唯一需要写的业务
+func (h *Handlers) RemoteStartReq(c *interaction.Context, req *demo.RemoteStartReq) (*demo.RemoteStartAns, error) {
+    h.Log.Info("启动", "req_id", req.RequestId)
+    return &demo.RemoteStartAns{RequestId: req.RequestId, Accepted: true}, nil
+}
+```
+
+```bash
+make build    # protoc + 生成 + 编译，一步完成
+make run      # 起来就能在面板里看到流量
+```
 
 ---
 
