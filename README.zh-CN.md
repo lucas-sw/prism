@@ -287,7 +287,7 @@ prismtt serve -observe http://127.0.0.1:19300/api/state
 
 ## 示例
 
-仓库保留两个示例，**目录结构与生成代码全部由 `prism` 工具产出**，
+仓库保留三个示例，**目录结构与生成代码全部由 `prism` 工具产出**，
 业务逻辑只写在 `apps/<svc>/app.go`（工具首次生成骨架，之后不再覆盖）。
 
 ### 单服务：`example/single-service`
@@ -320,6 +320,30 @@ make regen    # 二次生成幂等校验
 
 端到端用例：主链路（上报 → 缓存 → 转发 → 计数 → 云端控制下发）、
 **备云冷启动断网自愈**、**ceis 端口冲突致命退出**。
+
+### 业务规范示范：`example/iot-gateway`
+
+按《Prism 业务项目开发与验收规范》构建的 IoT 网关项目：4 个服务 + 真实 TCP 验收，
+展示请求应答、单向推送（`no_reply`）、跨服缓存/API、同协议派生实例与故障自愈。
+
+| 服务 | 角色 | 职责 |
+| --- | --- | --- |
+| `gateway` | server + cache | 设备接入：上报落缓存、转发云端、指标记账 |
+| `cloud` | client | 主云连接 |
+| `cloud_backup` | client（派生） | 备云连接，复用 `apps/cloud/proto` |
+| `metrics` | server + cache | 事件计数与设备数查询 |
+
+```bash
+cd example/iot-gateway
+make check    # 单向 DAG 红线
+make test     # 3 个端到端用例（-race，< 2s）
+make regen    # 二次生成幂等校验
+```
+
+端到端用例：主链路（上报/单向推送/转发/控制下发/指标查询）、
+**备云冷启动断网自愈**、**gateway 端口冲突致命退出**。
+
+---
 
 ---
 

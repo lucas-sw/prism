@@ -1,0 +1,29 @@
+// 云连接协议：登录云、上报转发、接收云端控制。
+syntax = "proto3";
+
+package cloud;
+
+option go_package = "example.com/iot-gateway/apps/cloud/proto;cloudpb";
+
+message LoginReq { string client_id = 1; }
+message LoginAns {
+  bool ok = 1;
+  uint32 heartbeat_s = 2;
+}
+
+message ForwardReq {
+  string client_id = 1;
+  string device_id = 2;
+  string payload = 3;
+}
+message ForwardAns { bool ok = 1; }
+
+message ControlReq {
+  uint32 request_id = 1;
+  string device_id = 2;
+  string cmd = 3;
+}
+message ControlAns {
+  uint32 request_id = 1;
+  bool ok = 2;
+}
