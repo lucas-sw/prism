@@ -19,6 +19,7 @@ import (
 	handlerSession "example.com/agri-client/handler/session"
 	handlerTelemetry "example.com/agri-client/handler/telemetry"
 	"example.com/agri-pb/agri"
+	appp "example.com/agri-client/p"
 )
 
 func main() {
@@ -65,11 +66,20 @@ func main() {
 
 	svc = client.NewService(rt.ClientConn(), rt.Egress())
 
-	handlerRemoteCmdImpl := handlerRemoteCmd.New(logger, svc)
-	handlerSessionImpl := handlerSession.New(logger, svc)
+	if err := appp.Init(appp.Options{
+		Log: logger,
+		Svc: svc,
+	}); err != nil {
+		logger.Error("p init", "err", err)
+		os.Exit(1)
+	}
+	defer appp.Close()
+
+	handlerRemoteCmdImpl := handlerRemoteCmd.New()
+	handlerSessionImpl := handlerSession.New()
 	handlerSessionImpl.ClientID = cfg.Service.ClientID
 	handlerSessionImpl.Init()
-	handlerTelemetryImpl := handlerTelemetry.New(logger, svc)
+	handlerTelemetryImpl := handlerTelemetry.New()
 	handlerTelemetryImpl.ClientID = cfg.Service.ClientID
 	handlerTelemetryImpl.Init()
 	svc.RegisterRemoteCmdHandler(handlerRemoteCmdImpl)

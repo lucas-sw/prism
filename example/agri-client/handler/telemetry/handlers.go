@@ -2,14 +2,13 @@
 package telemetry
 
 import (
+	appp "example.com/agri-client/p"
 	"context"
-	"log/slog"
 	"math"
 	"math/rand"
 	"sync"
 	"time"
 
-	client "example.com/agri-client/gen/agri/client"
 	"example.com/agri-pb/agri"
 )
 
@@ -104,8 +103,6 @@ func (s *Sensor) Reading() (tempC, humidity, soil float64, lux, co2, battery uin
 
 // Handlers 实现 Telemetry 组接口。
 type Handlers struct {
-	Log *slog.Logger
-	Svc client.Service
 
 	ClientID string
 	Sensor   *Sensor
@@ -115,9 +112,9 @@ type Handlers struct {
 }
 
 // New 构造业务实现。
-func New(log *slog.Logger, svc client.Service) *Handlers {
+func New() *Handlers {
 	return &Handlers{
-		Log: log, Svc: svc, Sensor: NewSensor(),
+		Sensor: NewSensor(),
 		lastAlarm: map[string]time.Time{},
 	}
 }
@@ -151,17 +148,17 @@ func (h *Handlers) BuildSampleReq(ctx context.Context) (*agri.SampleReq, error) 
 // OnSampleAns 采样回执：执行云端下发的调控建议。
 func (h *Handlers) OnSampleAns(ctx context.Context, ans *agri.SampleAns, err error) {
 	if err != nil {
-		h.Log.Warn("采样上报失败", "err", err)
+		appp.Log.Warn("采样上报失败", "err", err)
 		return
 	}
 	switch ans.GetAction() {
 	case "irrigate":
 		h.Sensor.Irrigate(ans.GetDurationS())
-		h.Log.Info("本地执行: 灌溉", "duration_s", ans.GetDurationS())
+		appp.Log.Info("本地执行: 灌溉", "duration_s", ans.GetDurationS())
 	case "ventilate":
-		h.Log.Info("本地执行: 通风", "duration_s", ans.GetDurationS())
+		appp.Log.Info("本地执行: 通风", "duration_s", ans.GetDurationS())
 	case "heat":
-		h.Log.Info("本地执行: 加温", "duration_s", ans.GetDurationS())
+		appp.Log.Info("本地执行: 加温", "duration_s", ans.GetDurationS())
 	}
 }
 
@@ -195,7 +192,7 @@ func (h *Handlers) Alarm(ctx context.Context, code, level string, value float32)
 	h.lastAlarm[code] = time.Now()
 	h.mu.Unlock()
 
-	return h.Svc.Telemetry().AlarmReq(ctx, &agri.AlarmReq{
+	return appp.Svc.Telemetry().AlarmReq(ctx, &agri.AlarmReq{
 		NodeId:      h.ClientID,
 		Code:        code,
 		Level:       level,

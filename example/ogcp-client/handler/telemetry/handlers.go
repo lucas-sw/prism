@@ -3,7 +3,6 @@ package telemetry
 
 import (
 	"context"
-	"log/slog"
 	"time"
 
 	client "example.com/ogcp-client/gen/ogcp/client"
@@ -12,8 +11,6 @@ import (
 
 // Handlers 实现 Telemetry 组接口。
 type Handlers struct {
-	Log *slog.Logger
-	Svc client.Service
 
 	// ClientID 与 Connectors 由业务注入，用于构造快照报文。
 	ClientID   string
@@ -21,7 +18,7 @@ type Handlers struct {
 }
 
 // New 构造业务实现。
-func New(log *slog.Logger, svc client.Service) *Handlers { return &Handlers{Log: log, Svc: svc} }
+func New() *Handlers { return &Handlers{} }
 
 // Init 给周期任务的业务形态字段填默认值，业务可按需覆盖。
 func (h *Handlers) Init() {

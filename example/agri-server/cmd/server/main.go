@@ -17,6 +17,7 @@ import (
 	"github.com/lucas-sw/prism/pkg/session"
 	handlerSession "example.com/agri-server/handler/session"
 	handlerTelemetry "example.com/agri-server/handler/telemetry"
+	appp "example.com/agri-server/p"
 )
 
 func main() {
@@ -51,8 +52,17 @@ func main() {
 
 	svc := server.NewService(rt.PeerConn, rt.Egress())
 
-	handlerSessionImpl := handlerSession.New(logger, svc)
-	handlerTelemetryImpl := handlerTelemetry.New(logger, svc)
+	if err := appp.Init(appp.Options{
+		Log: logger,
+		Svc: svc,
+	}); err != nil {
+		logger.Error("p init", "err", err)
+		os.Exit(1)
+	}
+	defer appp.Close()
+
+	handlerSessionImpl := handlerSession.New()
+	handlerTelemetryImpl := handlerTelemetry.New()
 	svc.RegisterSessionHandler(handlerSessionImpl)
 	svc.RegisterTelemetryHandler(handlerTelemetryImpl)
 	if err := rt.RegisterHandlers(svc.Handlers()); err != nil {

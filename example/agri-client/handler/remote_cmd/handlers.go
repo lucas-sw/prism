@@ -2,9 +2,8 @@
 package remote_cmd
 
 import (
-	"log/slog"
+	appp "example.com/agri-client/p"
 
-	client "example.com/agri-client/gen/agri/client"
 	"example.com/agri-client/handler/telemetry"
 	"example.com/agri-pb/agri"
 	"github.com/lucas-sw/prism/pkg/interaction"
@@ -12,16 +11,14 @@ import (
 
 // Handlers 实现 RemoteCmd 组接口。
 type Handlers struct {
-	Log     *slog.Logger
-	Svc     client.Service
 	Sensor  *telemetry.Sensor
 
 	actuators map[string]bool
 }
 
 // New 构造业务实现。
-func New(log *slog.Logger, svc client.Service) *Handlers {
-	return &Handlers{Log: log, Svc: svc, actuators: map[string]bool{}}
+func New() *Handlers {
+	return &Handlers{actuators: map[string]bool{}}
 }
 
 // ActuatorReq 云端下发执行器开关。
@@ -48,7 +45,7 @@ func (h *Handlers) ActuatorReq(c *interaction.Context, req *agri.ActuatorReq) (*
 	if req.GetOn() {
 		state = "on"
 	}
-	h.Log.Info("业务: 执行器指令", "actuator", name, "on", req.GetOn(), "duration_s", req.GetDurationS())
+	appp.Log.Info("业务: 执行器指令", "actuator", name, "on", req.GetOn(), "duration_s", req.GetDurationS())
 	return &agri.ActuatorAns{RequestId: req.GetRequestId(), Ok: true, State: state}, nil
 }
 

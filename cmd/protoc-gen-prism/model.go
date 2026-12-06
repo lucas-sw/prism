@@ -56,7 +56,7 @@ type roleRuntime struct {
 
 // isRuntimeKey 判断该键是否属于运行时段（由 pkg/assembly 消费）。
 func isRuntimeKey(k string) bool {
-	for _, p := range []string{"service", "protocol", "log", "ui", "cache"} {
+	for _, p := range []string{"service", "protocol", "log", "ui", "cache", "db"} {
 		if k == p || strings.HasPrefix(k, p+".") {
 			return true
 		}
@@ -201,6 +201,10 @@ type routeTable struct {
 		DefaultTTL string `toml:"default_ttl"`
 		MaxEntries int    `toml:"max_entries"`
 	} `toml:"cache"`
+	// DB 声明是否生成数据层。pkg/db 尚未落地，启用会在生成期被拒绝。
+	DB struct {
+		Enabled bool `toml:"enabled"`
+	} `toml:"db"`
 }
 
 type routeConfig struct {

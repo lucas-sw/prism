@@ -2,11 +2,10 @@
 package session
 
 import (
-	"log/slog"
+	appp "example.com/agri-server/p"
 	"sync"
 	"time"
 
-	server "example.com/agri-server/gen/agri/server"
 	"example.com/agri-pb/agri"
 	"github.com/lucas-sw/prism/pkg/interaction"
 )
@@ -25,16 +24,14 @@ type Node struct {
 
 // Handlers 实现 Session 组接口。
 type Handlers struct {
-	Log *slog.Logger
-	Svc server.Service
 
 	mu    sync.RWMutex
 	nodes map[string]*Node
 }
 
 // New 构造业务实现。
-func New(log *slog.Logger, svc server.Service) *Handlers {
-	return &Handlers{Log: log, Svc: svc, nodes: map[string]*Node{}}
+func New() *Handlers {
+	return &Handlers{nodes: map[string]*Node{}}
 }
 
 // RegisterReq 节点注册：node_id 由协议绑定为连接身份，这里只记录台账。
@@ -51,7 +48,7 @@ func (h *Handlers) RegisterReq(c *interaction.Context, req *agri.RegisterReq) (*
 	n.LastSeen = time.Now()
 	h.mu.Unlock()
 
-	h.Log.Info("业务: 节点接入", "node", req.NodeId, "site", req.Site,
+	appp.Log.Info("业务: 节点接入", "node", req.NodeId, "site", req.Site,
 		"model", req.Model, "fw", req.Firmware, "online", h.OnlineCount())
 	return &agri.RegisterAns{Accepted: true, SampleIntervalS: 5, ReportIntervalS: 30}, nil
 }

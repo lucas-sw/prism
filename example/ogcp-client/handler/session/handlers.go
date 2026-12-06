@@ -2,8 +2,8 @@
 package session
 
 import (
+	appp "example.com/ogcp-client/p"
 	"context"
-	"log/slog"
 
 	client "example.com/ogcp-client/gen/ogcp/client"
 	"example.com/ogcp-pb/ogcp"
@@ -11,15 +11,13 @@ import (
 
 // Handlers 实现 Session 组接口。
 type Handlers struct {
-	Log *slog.Logger
-	Svc client.Service
 
 	// ClientID 是本设备身份，注入后用于填充心跳报文。
 	ClientID string
 }
 
 // New 构造业务实现。
-func New(log *slog.Logger, svc client.Service) *Handlers { return &Handlers{Log: log, Svc: svc} }
+func New() *Handlers { return &Handlers{} }
 
 // Init 周期任务的业务形态初始化；本组无额外字段，保留以对齐生成调用。
 func (h *Handlers) Init() {}
@@ -39,6 +37,6 @@ func (h *Handlers) BuildHeartbeatReq(ctx context.Context) (*ogcp.HeartbeatReq, e
 // OnHeartbeatAns 在收到应答或失败后回调。
 func (h *Handlers) OnHeartbeatAns(ctx context.Context, ans *ogcp.HeartbeatAns, err error) {
 	if err != nil {
-		h.Log.Warn("心跳失败", "err", err)
+		appp.Log.Warn("心跳失败", "err", err)
 	}
 }

@@ -248,7 +248,7 @@ func TestGenMainAssemblyOrder(t *testing.T) {
 	order := []string{
 		"assembly.Build(cfg,",
 		"NewService(rt.ClientConn(), rt.Egress())",
-		"handlerTelemetry.New(logger, svc)",
+		"handlerTelemetry.New()",
 		"rt.RegisterHandlers(",
 		"rt.RegisterTasks(",
 		"rt.Start(ctx)",
@@ -327,17 +327,20 @@ func TestGenCacheEnabled(t *testing.T) {
 		`appcache "example.com/fixture/cache"`,
 		"pkgcache.New(",
 		"cacheStore := appcache.New(kv)",
-		"handlerTelemetry.New(logger, svc, cacheStore)",
+		"appp.Init(appp.Options{",
+		"Cache: cacheStore,",
+		"handlerTelemetry.New()",
 	} {
 		if !strings.Contains(main, want) {
 			t.Fatalf("main.go 缺少 %q", want)
 		}
 	}
 
-	h := readFile(t, filepath.Join(out, "handler", "telemetry", "handlers.go"))
-	for _, want := range []string{"Cache *appcache.Store", "cache *appcache.Store"} {
-		if !strings.Contains(h, want) {
-			t.Fatalf("handler 缺少 %q", want)
+	// 缓存经 p 层共享，handler 不再持有字段
+	zp := readFile(t, filepath.Join(out, "p", "z_p.go"))
+	for _, want := range []string{"Cache *appcache.Store", "Cache = opts.Cache"} {
+		if !strings.Contains(zp, want) {
+			t.Fatalf("p/z_p.go 缺少 %q", want)
 		}
 	}
 
@@ -351,5 +354,76 @@ func TestGenCacheEnabled(t *testing.T) {
 	}
 	if got := readFile(t, cacheFile); got != custom {
 		t.Fatal("重复生成覆盖了 cache/cache.go")
+	}
+}
+
+// p/ 层始终生成：Log 与 Svc 是域内全局基础对象。
+func TestGenPLayerAlwaysGenerated(t *testing.T) {
+	desc, cfg, _ := fixture(t)
+	out := t.TempDir()
+	if err := RunGen(desc, cfg, "client", out, "example.com/fixture", false, false); err != nil {
+		t.Fatal(err)
+	}
+	zp := readFile(t, filepath.Join(out, "p", "z_p.go"))
+	for _, want := range []string{
+		"package p", "Log *slog.Logger", "Svc client.Service",
+		"func Init(opts Options) error", "func Close() error",
+		"p: Log is required", "p: Svc is required", "p: already initialized",
+	} {
+		if !strings.Contains(zp, want) {
+			t.Fatalf("p/z_p.go 缺少 %q", want)
+		}
+	}
+	if strings.Contains(zp, "appcache") {
+		t.Fatal("未启用 cache 时 p 层不应引用 appcache")
+	}
+
+	user := readFile(t, filepath.Join(out, "p", "p.go"))
+	for _, want := range []string{"func initUser() error", "func closeUser() error"} {
+		if !strings.Contains(user, want) {
+			t.Fatalf("p/p.go 缺少 %q", want)
+		}
+	}
+}
+
+// main 必须先 Init p 层，再注册 handler，最后 Start。
+func TestGenPInitBeforeHandlers(t *testing.T) {
+	desc, cfg, _ := fixture(t)
+	out := t.TempDir()
+	if err := RunGen(desc, cfg, "client", out, "example.com/fixture", false, false); err != nil {
+		t.Fatal(err)
+	}
+	main := readFile(t, filepath.Join(out, "cmd", "client", "main.go"))
+	order := []string{"NewService(rt.ClientConn()", "appp.Init(appp.Options{", "handlerTelemetry.New()", "rt.Start(ctx)"}
+	last := -1
+	for _, want := range order {
+		idx := strings.Index(main, want)
+		if idx < 0 {
+			t.Fatalf("main.go 缺少 %q", want)
+		}
+		if idx < last {
+			t.Fatalf("%q 顺序错误", want)
+		}
+		last = idx
+	}
+}
+
+// p/p.go 是用户文件，重复生成不得覆盖。
+func TestGenPUserFileNotOverwritten(t *testing.T) {
+	desc, cfg, _ := fixture(t)
+	out := t.TempDir()
+	if err := RunGen(desc, cfg, "client", out, "example.com/fixture", false, false); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(out, "p", "p.go")
+	custom := readFile(t, path) + "\n// 用户自定义全局对象\n"
+	if err := os.WriteFile(path, []byte(custom), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunGen(desc, cfg, "client", out, "example.com/fixture", false, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, path); got != custom {
+		t.Fatal("重复生成覆盖了 p/p.go")
 	}
 }

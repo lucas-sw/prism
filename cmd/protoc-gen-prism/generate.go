@@ -568,10 +568,12 @@ func projectModule(p *Protocol) string {
 func genProject(p *Protocol, role, outDir, module, protoDir string, verbose bool) error {
 	files := map[string]string{
 		filepath.Join("cmd", role, "main.go"): renderMain(p, role, module, protoDir),
+		filepath.Join("p", "z_p.go"):          renderP(p, role, module, protoDir),
 	}
 	skels := map[string]string{
-		"go.mod":   renderGoMod(module),
-		"Makefile": renderMakefile(role, module, protoDir),
+		"go.mod":                   renderGoMod(module),
+		"Makefile":                 renderMakefile(role, module, protoDir),
+		filepath.Join("p", "p.go"): renderPUser(),
 	}
 	if p.CacheEnabled {
 		skels[filepath.Join("cache", "cache.go")] = renderCachePackage()
@@ -647,6 +649,7 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 	if role == "client" {
 		fmt.Fprintf(&b, "\t%q\n", p.PkgPath)
 	}
+	fmt.Fprintf(&b, "\tappp %q\n", module+"/p")
 	b.WriteString(")\n\n")
 
 	b.WriteString("func main() {\n")
@@ -705,7 +708,15 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 		b.WriteString("\tcacheStore := appcache.New(kv)\n\n")
 	}
 
-	// ④ handler 注入 svc（及 cache）并注册
+	// ④ 初始化域内全局层 p：必须在任何协程启动前完成
+	b.WriteString("\tif err := appp.Init(appp.Options{\n\t\tLog: logger,\n\t\tSvc: svc,\n")
+	if p.CacheEnabled {
+		b.WriteString("\t\tCache: cacheStore,\n")
+	}
+	b.WriteString("\t}); err != nil {\n\t\tlogger.Error(\"p init\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n")
+	b.WriteString("\tdefer appp.Close()\n\n")
+
+	// ⑤ handler 注册（构造函数零参数，域内直接用 p.Log / p.Svc）
 	handlerGroups := p.groups(role)
 	needHandler := func(g string) bool {
 		return len(p.commandsFor(role, "in-request", g)) > 0 || len(p.periodicFor(role, g)) > 0
@@ -714,11 +725,7 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 		if !needHandler(g) {
 			continue
 		}
-		if p.CacheEnabled {
-			fmt.Fprintf(&b, "\thandler%sImpl := handler%s.New(logger, svc, cacheStore)\n", goExported(g), goExported(g))
-		} else {
-			fmt.Fprintf(&b, "\thandler%sImpl := handler%s.New(logger, svc)\n", goExported(g), goExported(g))
-		}
+		fmt.Fprintf(&b, "\thandler%sImpl := handler%s.New()\n", goExported(g), goExported(g))
 		if role == "client" && len(p.periodicFor(role, g)) > 0 {
 			// 周期任务需要身份构造报文；身份来自配置，运行时可能被 -device 覆盖。
 			fmt.Fprintf(&b, "\thandler%sImpl.ClientID = cfg.Service.ClientID\n", goExported(g))
@@ -737,7 +744,7 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 		b.WriteString("\tif err := rt.RegisterHandlers(svc.Handlers()); err != nil {\n\t\tlogger.Error(\"register handlers\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n\n")
 	}
 
-	// ⑤ 周期任务
+	// ⑥ 周期任务
 	var tasks []string
 	for _, g := range handlerGroups {
 		if len(p.periodicFor(role, g)) == 0 {
@@ -827,34 +834,41 @@ func renderGroupHandlerPackage(p *Protocol, role, module, protoDir, group string
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "// Package %s 是 %s 组的业务实现。\n", pkg, group)
-	fmt.Fprintf(&b, "package %s\n\nimport (\n", pkg)
-	if len(periodic) > 0 {
-		b.WriteString("\t\"context\"\n")
-	}
-	b.WriteString("\t\"log/slog\"\n\n")
-	fmt.Fprintf(&b, "\t%s %q\n", role, module+"/gen/"+protoDir+"/"+role)
-	if p.CacheEnabled {
-		fmt.Fprintf(&b, "\tappcache %q\n", module+"/cache")
-	}
-	fmt.Fprintf(&b, "\t%q\n", p.PkgPath)
-	if len(inbound) > 0 {
-		b.WriteString("\t\"github.com/lucas-sw/prism/pkg/interaction\"\n")
-	}
-	b.WriteString(")\n\n")
+	fmt.Fprintf(&b, "package %s\n\n", pkg)
 
-	fmt.Fprintf(&b, "// Handlers 实现 %s 组接口。\ntype Handlers struct {\n\tLog *slog.Logger\n\tSvc %s.Service\n", goExported(group), role)
-	if p.CacheEnabled {
-		b.WriteString("\t// Cache 是可选本地缓存，由生成的 main 注入。\n\tCache *appcache.Store\n")
+	imports := []string{}
+	if len(periodic) > 0 {
+		imports = append(imports, "\t\"context\"")
 	}
+	if len(periodic) > 0 {
+		imports = append(imports, fmt.Sprintf("\t%s %q", role, module+"/gen/"+protoDir+"/"+role))
+	}
+	if len(inbound) > 0 || len(periodic) > 0 {
+		imports = append(imports, fmt.Sprintf("\t%q", p.PkgPath))
+	}
+	if len(inbound) > 0 {
+		imports = append(imports, "\t\"github.com/lucas-sw/prism/pkg/interaction\"")
+	}
+	if len(imports) > 0 {
+		b.WriteString("import (\n")
+		for i, im := range imports {
+			if i == 0 || strings.HasPrefix(im, "\t\"context\"") {
+				b.WriteString(im + "\n")
+				continue
+			}
+			b.WriteString(im + "\n")
+		}
+		b.WriteString(")\n\n")
+	}
+
+	fmt.Fprintf(&b, "// Handlers 实现 %s 组接口。\n", goExported(group))
+	fmt.Fprintf(&b, "// 域内全局对象通过 import %q 直接访问，无需在构造函数透传。\n", module+"/p")
+	b.WriteString("type Handlers struct {\n")
 	if role == "client" && len(periodic) > 0 {
 		b.WriteString("\t// ClientID 由生成的 main 注入（来自 [service] client_id 或 -device）。\n\tClientID string\n")
 	}
 	b.WriteString("}\n\n")
-	if p.CacheEnabled {
-		fmt.Fprintf(&b, "// New 构造业务实现。\nfunc New(log *slog.Logger, svc %s.Service, cache *appcache.Store) *Handlers {\n\treturn &Handlers{Log: log, Svc: svc, Cache: cache}\n}\n", role)
-	} else {
-		fmt.Fprintf(&b, "// New 构造业务实现。\nfunc New(log *slog.Logger, svc %s.Service) *Handlers { return &Handlers{Log: log, Svc: svc} }\n", role)
-	}
+	b.WriteString("// New 构造业务实现。\nfunc New() *Handlers { return &Handlers{} }\n")
 
 	if len(periodic) > 0 {
 		fmt.Fprintf(&b, "\n// 编译期断言：本组周期任务必须由本类型实现。\nvar _ %s.%sTasks = (*Handlers)(nil)\n", role, goExported(group))
@@ -951,6 +965,77 @@ type Store struct {
 
 func New(kv *pkgcache.Store) *Store {
 	return &Store{KV: kv}
+}
+`
+}
+
+// renderP 生成 p/z_p.go：服务域全局资源层（由生成器维护，每次覆盖）。
+//
+// 域内任意业务代码只需 import "<module>/p" 即可访问 Log/Svc（及按开关启用的 Cache/DB），
+// 无需层层透传。Init 必须在 rt.Start 之前由 main 唯一调用一次。
+func renderP(p *Protocol, role, module, protoDir string) string {
+	var b strings.Builder
+	b.WriteString(header("p"))
+	b.WriteString("import (\n\t\"errors\"\n\t\"log/slog\"\n\t\"sync\"\n\n")
+	fmt.Fprintf(&b, "\t%s %q\n", role, module+"/gen/"+protoDir+"/"+role)
+	if p.CacheEnabled {
+		fmt.Fprintf(&b, "\tappcache %q\n", module+"/cache")
+	}
+	b.WriteString(")\n\n")
+
+	b.WriteString("// 托管对象：Init 之后只读共享，域内可直接引用。\nvar (\n")
+	b.WriteString("\tLog *slog.Logger\n")
+	fmt.Fprintf(&b, "\tSvc %s.Service\n", role)
+	if p.CacheEnabled {
+		b.WriteString("\tCache *appcache.Store\n")
+	}
+	b.WriteString(")\n\n")
+
+	b.WriteString("var (\n\tinitOnce sync.Once\n\tinitErr  error\n)\n\n")
+
+	b.WriteString("// Options 是 Init 的装配入参，仅由 cmd/<role>/main.go 构造。\ntype Options struct {\n")
+	b.WriteString("\tLog *slog.Logger\n")
+	fmt.Fprintf(&b, "\tSvc %s.Service\n", role)
+	if p.CacheEnabled {
+		b.WriteString("\tCache *appcache.Store\n")
+	}
+	b.WriteString("}\n\n")
+
+	b.WriteString("// Init 在服务启动任何协程之前完成域内全局对象的唯一一次初始化。\n")
+	b.WriteString("// 重复调用返回错误，避免运行期被意外改写。\n")
+	b.WriteString("func Init(opts Options) error {\n")
+	b.WriteString("\tcalled := false\n")
+	b.WriteString("\tinitOnce.Do(func() {\n")
+	b.WriteString("\t\tcalled = true\n")
+	b.WriteString("\t\tif opts.Log == nil {\n\t\t\tinitErr = errors.New(\"p: Log is required\")\n\t\t\treturn\n\t\t}\n")
+	b.WriteString("\t\tif opts.Svc == nil {\n\t\t\tinitErr = errors.New(\"p: Svc is required\")\n\t\t\treturn\n\t\t}\n")
+	b.WriteString("\t\tLog = opts.Log\n\t\tSvc = opts.Svc\n")
+	if p.CacheEnabled {
+		b.WriteString("\t\tCache = opts.Cache\n")
+	}
+	b.WriteString("\t\tinitErr = initUser()\n")
+	b.WriteString("\t})\n")
+	b.WriteString("\tif !called {\n\t\treturn errors.New(\"p: already initialized\")\n\t}\n")
+	b.WriteString("\treturn initErr\n}\n\n")
+
+	b.WriteString("// Close 在服务优雅退出时调用，先释放用户自定义资源，再交由 main 关闭托管存储。\n")
+	b.WriteString("func Close() error {\n\treturn closeUser()\n}\n")
+	return b.String()
+}
+
+// renderPUser 生成 p/p.go 骨架：用户在此挂域内自定义全局对象，已存在不覆盖。
+func renderPUser() string {
+	return `package p
+
+// 在此声明当前服务域内的自定义全局对象（第三方客户端、业务配置等）。
+// 它们在本文件的两个钩子里初始化与释放，由生成的 Init/Close 自动调用。
+
+func initUser() error {
+	return nil
+}
+
+func closeUser() error {
+	return nil
 }
 `
 }

@@ -2,18 +2,15 @@
 package session
 
 import (
+	appp "example.com/agri-client/p"
 	"context"
-	"log/slog"
 	"time"
 
-	client "example.com/agri-client/gen/agri/client"
 	"example.com/agri-pb/agri"
 )
 
 // Handlers 实现 Session 组接口。
 type Handlers struct {
-	Log *slog.Logger
-	Svc client.Service
 
 	// ClientID 由生成的 main 注入（来自 [service] client_id 或 -device）。
 	ClientID string
@@ -22,8 +19,8 @@ type Handlers struct {
 }
 
 // New 构造业务实现。
-func New(log *slog.Logger, svc client.Service) *Handlers {
-	return &Handlers{Log: log, Svc: svc, startedAt: time.Now()}
+func New() *Handlers {
+	return &Handlers{startedAt: time.Now()}
 }
 
 // Init 周期任务初始化：本组只需记录启动时间。
@@ -43,8 +40,8 @@ func (h *Handlers) BuildHeartbeatReq(ctx context.Context) (*agri.HeartbeatReq, e
 // OnHeartbeatAns 心跳回执：记录云端时间。
 func (h *Handlers) OnHeartbeatAns(ctx context.Context, ans *agri.HeartbeatAns, err error) {
 	if err != nil {
-		h.Log.Warn("心跳失败", "err", err)
+		appp.Log.Warn("心跳失败", "err", err)
 		return
 	}
-	h.Log.Debug("心跳正常", "server_time", ans.GetServerTime().GetMillis())
+	appp.Log.Debug("心跳正常", "server_time", ans.GetServerTime().GetMillis())
 }

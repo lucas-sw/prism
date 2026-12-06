@@ -2,18 +2,16 @@
 package remote_cmd
 
 import (
-	"log/slog"
+	appp "example.com/ogcp-client/p"
 	"sync"
 	"sync/atomic"
 
-	client "example.com/ogcp-client/gen/ogcp/client"
 	"example.com/ogcp-pb/ogcp"
 	"github.com/lucas-sw/prism/pkg/interaction"
 )
 
 // Handlers 实现 RemoteCmdHandler。
 type Handlers struct {
-	Log *slog.Logger
 
 	mu     sync.Mutex
 	limitA uint32
@@ -21,7 +19,7 @@ type Handlers struct {
 }
 
 // New 构造业务实现。svc 用于业务主动下发（本例中未使用，保留以对齐框架签名）。
-func New(log *slog.Logger, _ client.Service) *Handlers { return &Handlers{Log: log, limitA: 32} }
+func New() *Handlers { return &Handlers{limitA: 32} }
 
 // LimitA 返回当前限流值（供模拟器使用）。
 func (h *Handlers) LimitA() uint32 {
@@ -39,7 +37,7 @@ func (h *Handlers) RemoteStartTransactionReq(c *interaction.Context, req *ogcp.R
 	h.mu.Unlock()
 
 	tx := h.txSeq.Add(1)
-	h.Log.Info("业务: 收到远程启动", "requestId", req.RequestId,
+	appp.Log.Info("业务: 收到远程启动", "requestId", req.RequestId,
 		"connector", req.ConnectorId, "idTag", req.IdTag, "limitA", limit, "tx", tx)
 	return &ogcp.RemoteStartTransactionAns{
 		RequestId: req.RequestId, Result: ogcp.RequestResult_REQUEST_ACCEPTED, TransactionId: tx,
@@ -47,7 +45,7 @@ func (h *Handlers) RemoteStartTransactionReq(c *interaction.Context, req *ogcp.R
 }
 
 func (h *Handlers) RemoteStopTransactionReq(c *interaction.Context, req *ogcp.RemoteStopTransactionReq) (*ogcp.RemoteStopTransactionAns, error) {
-	h.Log.Info("业务: 收到远程停止", "requestId", req.RequestId, "tx", req.TransactionId)
+	appp.Log.Info("业务: 收到远程停止", "requestId", req.RequestId, "tx", req.TransactionId)
 	return &ogcp.RemoteStopTransactionAns{RequestId: req.RequestId, Result: ogcp.RequestResult_REQUEST_ACCEPTED}, nil
 }
 
@@ -60,7 +58,7 @@ func (h *Handlers) SetChargingProfileReq(c *interaction.Context, req *ogcp.SetCh
 	h.limitA = p.GetLimitAmps()
 	h.mu.Unlock()
 
-	h.Log.Info("业务: 应用充电档案", "requestId", req.RequestId, "connector", req.ConnectorId,
+	appp.Log.Info("业务: 应用充电档案", "requestId", req.RequestId, "connector", req.ConnectorId,
 		"profileId", p.ProfileId, "stack", p.StackLevel, "limitA", p.LimitAmps)
 	return &ogcp.SetChargingProfileAns{RequestId: req.RequestId, Result: ogcp.RequestResult_REQUEST_ACCEPTED}, nil
 }
@@ -70,6 +68,6 @@ func (h *Handlers) ResetReq(c *interaction.Context, req *ogcp.ResetReq) (*ogcp.R
 	if req.Hard {
 		kind = "hard"
 	}
-	h.Log.Info("业务: 收到复位", "requestId", req.RequestId, "type", kind)
+	appp.Log.Info("业务: 收到复位", "requestId", req.RequestId, "type", kind)
 	return &ogcp.ResetAns{RequestId: req.RequestId, Result: ogcp.RequestResult_REQUEST_ACCEPTED}, nil
 }

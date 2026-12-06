@@ -2,6 +2,7 @@
 package main
 
 import (
+	appp "example.com/ogcp-client/p"
 	"context"
 	"flag"
 	"fmt"
@@ -64,11 +65,17 @@ func main() {
 	// ② Service：绑定动态连接，全生命周期只创建一次
 	svc = client.NewService(rt.ClientConn(), rt.Egress())
 
+	if err := appp.Init(appp.Options{Log: logger, Svc: svc}); err != nil {
+		logger.Error("p init", "err", err)
+		os.Exit(1)
+	}
+	defer appp.Close()
+
 	// ③ handler 注入 svc 与业务数据
-	remote := handlerremote.New(logger, svc)
-	handlerSession := handlersession.New(logger, svc)
+	remote := handlerremote.New()
+	handlerSession := handlersession.New()
 	handlerSession.ClientID = *cpID
-	handlerTelemetry := handlertelemetry.New(logger, svc)
+	handlerTelemetry := handlertelemetry.New()
 	handlerTelemetry.ClientID = *cpID
 	handlerTelemetry.Connectors = *connectors
 

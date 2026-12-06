@@ -3,7 +3,6 @@ package session
 
 import (
 	"context"
-	"log/slog"
 
 	client "example.com/ceis-client/gen/ceis/client"
 	"example.com/ceis-pb/ceis"
@@ -11,15 +10,13 @@ import (
 
 // Handlers 实现 Session 组接口。
 type Handlers struct {
-	Log *slog.Logger
-	Svc client.Service
 
 	// ClientID 由生成的 main 注入（来自 [service] client_id 或 -device）。
 	ClientID string
 }
 
 // New 构造业务实现。
-func New(log *slog.Logger, svc client.Service) *Handlers { return &Handlers{Log: log, Svc: svc} }
+func New() *Handlers { return &Handlers{} }
 
 // 编译期断言：本组周期任务必须由本类型实现。
 var _ client.SessionTasks = (*Handlers)(nil)

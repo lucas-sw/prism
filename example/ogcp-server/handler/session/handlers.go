@@ -2,19 +2,16 @@
 package session
 
 import (
-	"log/slog"
+	appp "example.com/ogcp-server/p"
 	"sync"
 	"time"
 
-	server "example.com/ogcp-server/gen/ogcp/server"
 	"example.com/ogcp-pb/ogcp"
 	"github.com/lucas-sw/prism/pkg/interaction"
 )
 
 // Handlers 实现 SessionHandler。
 type Handlers struct {
-	Log *slog.Logger
-	Svc server.Service
 
 	mu  sync.Mutex
 	cps map[string]*cpInfo
@@ -28,8 +25,8 @@ type cpInfo struct {
 }
 
 // New 构造业务实现。
-func New(log *slog.Logger, svc server.Service) *Handlers {
-	return &Handlers{Log: log, Svc: svc, cps: map[string]*cpInfo{}}
+func New() *Handlers {
+	return &Handlers{cps: map[string]*cpInfo{}}
 }
 
 func (h *Handlers) BootNotificationReq(c *interaction.Context, req *ogcp.BootNotificationReq) (*ogcp.BootNotificationAns, error) {
@@ -49,7 +46,7 @@ func (h *Handlers) BootNotificationReq(c *interaction.Context, req *ogcp.BootNot
 	}
 	h.mu.Unlock()
 
-	h.Log.Info("业务: 充电点接入",
+	appp.Log.Info("业务: 充电点接入",
 		"cp", req.ChargePointId, "vendor", req.ChargePointVendor,
 		"model", req.ChargePointModel, "fw", req.FirmwareVersion, "online", online)
 	return &ogcp.BootNotificationAns{
@@ -78,7 +75,7 @@ func (h *Handlers) StatusNotificationReq(c *interaction.Context, req *ogcp.Statu
 	info.Connectors[req.ConnectorId] = req.Status
 	h.mu.Unlock()
 
-	h.Log.Info("业务: 状态变更", "cp", c.ClientID,
+	appp.Log.Info("业务: 状态变更", "cp", c.ClientID,
 		"connector", req.ConnectorId, "status", req.Status.String(), "error", req.ErrorCode)
 	return nil
 }

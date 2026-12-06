@@ -18,6 +18,7 @@ import (
 	handlerOrder "example.com/ceis-server/handler/order"
 	handlerSession "example.com/ceis-server/handler/session"
 	handlerTelemetry "example.com/ceis-server/handler/telemetry"
+	appp "example.com/ceis-server/p"
 )
 
 func main() {
@@ -52,9 +53,18 @@ func main() {
 
 	svc := server.NewService(rt.PeerConn, rt.Egress())
 
-	handlerOrderImpl := handlerOrder.New(logger, svc)
-	handlerSessionImpl := handlerSession.New(logger, svc)
-	handlerTelemetryImpl := handlerTelemetry.New(logger, svc)
+	if err := appp.Init(appp.Options{
+		Log: logger,
+		Svc: svc,
+	}); err != nil {
+		logger.Error("p init", "err", err)
+		os.Exit(1)
+	}
+	defer appp.Close()
+
+	handlerOrderImpl := handlerOrder.New()
+	handlerSessionImpl := handlerSession.New()
+	handlerTelemetryImpl := handlerTelemetry.New()
 	svc.RegisterOrderHandler(handlerOrderImpl)
 	svc.RegisterSessionHandler(handlerSessionImpl)
 	svc.RegisterTelemetryHandler(handlerTelemetryImpl)

@@ -2,21 +2,17 @@
 package session
 
 import (
-	"log/slog"
 
-	server "example.com/ceis-server/gen/ceis/server"
 	"example.com/ceis-pb/ceis"
 	"github.com/lucas-sw/prism/pkg/interaction"
 )
 
 // Handlers 实现 Session 组接口。
 type Handlers struct {
-	Log *slog.Logger
-	Svc server.Service
 }
 
 // New 构造业务实现。
-func New(log *slog.Logger, svc server.Service) *Handlers { return &Handlers{Log: log, Svc: svc} }
+func New() *Handlers { return &Handlers{} }
 
 func (h *Handlers) LoginReqDCPS(ctx *interaction.Context, req *ceis.LoginReqDCPS) (*ceis.LoginAnsDcps, error) {
 	return &ceis.LoginAnsDcps{}, nil

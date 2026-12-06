@@ -2,21 +2,17 @@
 package remote_cmd
 
 import (
-	"log/slog"
 
-	client "example.com/ceis-client/gen/ceis/client"
 	"example.com/ceis-pb/ceis"
 	"github.com/lucas-sw/prism/pkg/interaction"
 )
 
 // Handlers 实现 RemoteCmd 组接口。
 type Handlers struct {
-	Log *slog.Logger
-	Svc client.Service
 }
 
 // New 构造业务实现。
-func New(log *slog.Logger, svc client.Service) *Handlers { return &Handlers{Log: log, Svc: svc} }
+func New() *Handlers { return &Handlers{} }
 
 func (h *Handlers) RcmdDcpsConfigReq(ctx *interaction.Context, req *ceis.RcmdDcpsConfigReq) (*ceis.RcmdDcpsConfigAns, error) {
 	return &ceis.RcmdDcpsConfigAns{}, nil

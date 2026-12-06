@@ -18,6 +18,7 @@ import (
 	handlerRemoteCmd "example.com/ceis-client/handler/remote_cmd"
 	handlerSession "example.com/ceis-client/handler/session"
 	"example.com/ceis-pb/ceis"
+	appp "example.com/ceis-client/p"
 )
 
 func main() {
@@ -64,8 +65,17 @@ func main() {
 
 	svc = client.NewService(rt.ClientConn(), rt.Egress())
 
-	handlerRemoteCmdImpl := handlerRemoteCmd.New(logger, svc)
-	handlerSessionImpl := handlerSession.New(logger, svc)
+	if err := appp.Init(appp.Options{
+		Log: logger,
+		Svc: svc,
+	}); err != nil {
+		logger.Error("p init", "err", err)
+		os.Exit(1)
+	}
+	defer appp.Close()
+
+	handlerRemoteCmdImpl := handlerRemoteCmd.New()
+	handlerSessionImpl := handlerSession.New()
 	handlerSessionImpl.ClientID = cfg.Service.ClientID
 	handlerSessionImpl.Init()
 	svc.RegisterRemoteCmdHandler(handlerRemoteCmdImpl)

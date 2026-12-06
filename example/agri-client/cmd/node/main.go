@@ -2,6 +2,7 @@
 package main
 
 import (
+	appp "example.com/agri-client/p"
 	"context"
 	"flag"
 	"log/slog"
@@ -64,14 +65,20 @@ func main() {
 
 	svc = client.NewService(rt.ClientConn(), rt.Egress())
 
-	sessionH := handlerSession.New(logger, svc)
-	telemetryH := handlerTelemetry.New(logger, svc)
+	if err := appp.Init(appp.Options{Log: logger, Svc: svc}); err != nil {
+		logger.Error("p init", "err", err)
+		os.Exit(1)
+	}
+	defer appp.Close()
+
+	sessionH := handlerSession.New()
+	telemetryH := handlerTelemetry.New()
 	sessionH.ClientID = cfg.Service.ClientID
 	telemetryH.ClientID = cfg.Service.ClientID
 	sessionH.Init()
 	telemetryH.Init()
 
-	remoteH := handlerRemote.New(logger, svc)
+	remoteH := handlerRemote.New()
 	remoteH.Sensor = telemetryH.Sensor
 
 	svc.RegisterRemoteCmdHandler(remoteH)
