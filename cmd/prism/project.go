@@ -35,6 +35,7 @@ type LogConfig struct {
 // ServiceConfig 是单个服务的运行期配置。
 type ServiceConfig struct {
 	Proto       string `toml:"proto"`
+	Role        string `toml:"role"` // 派生实例可覆盖基础协议角色（如基础 server、派生 client）
 	Listen      string `toml:"listen"`
 	Dial        string `toml:"dial"`
 	ClientID    string `toml:"client_id"`
@@ -64,6 +65,26 @@ type Service struct {
 	AppDir string
 	Role   string
 	Cache  bool
+	// SeparateGlue 表示派生实例与基础协议角色相反，需要在自己的
+	// apps/<name>/proto 下生成角色专属胶水包（引用基础协议消息）。
+	SeparateGlue bool
+}
+
+// ProtoRef 是服务使用的协议胶水包信息。
+type ProtoRef struct {
+	PkgName    string // 生成包名，如 ceispb / iotedgepb
+	ImportPath string // 完整 import 路径
+	Dir        string // 相对工程根目录，如 apps/ceis/proto
+}
+
+// ProtoRefOf 返回服务对应的协议胶水包。
+func (p *Project) ProtoRefOf(s Service) ProtoRef {
+	if s.SeparateGlue {
+		dir := "apps/" + s.Name + "/proto"
+		return ProtoRef{PkgName: protoPkg(s.Name), ImportPath: p.Module + "/" + dir, Dir: dir}
+	}
+	spec, _ := p.ProtoByName(s.Proto)
+	return ProtoRef{PkgName: spec.PkgName, ImportPath: p.Module + "/apps/" + s.Proto + "/proto", Dir: "apps/" + s.Proto + "/proto"}
 }
 
 // GoName 返回服务名对应的 Go 导出名，如 ogcp_backup -> OgcpBackup。
@@ -202,7 +223,15 @@ func deriveServices(cfg PrismConfig, protos []Proto) []Service {
 			return
 		}
 		seen[name] = true
-		out = append(out, Service{Name: name, Proto: proto, AppDir: filepath.Join("apps", name), Role: pr.Role, Cache: pr.Cache})
+		role := pr.Role
+		if rc, ok := cfg.Services[name]; ok && rc.Role != "" {
+			role = rc.Role
+		}
+		out = append(out, Service{
+			Name: name, Proto: proto, AppDir: filepath.Join("apps", name),
+			Role: role, Cache: pr.Cache,
+			SeparateGlue: name != proto && role != pr.Role,
+		})
 	}
 
 	names := make([]string, 0, len(cfg.Services))

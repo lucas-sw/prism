@@ -9,6 +9,8 @@ prism init example.com/demo                     # go.mod / main.go / prism.toml 
 prism add ceis --role=server --cache --addr=127.0.0.1:19100
 prism add ogcp --role=client --addr=127.0.0.1:19100
 prism add ogcp_backup --role=client --proto=ogcp --addr=127.0.0.1:19201
+# 同一 proto 生成双端：基础 server + 派生 client（role 覆盖写进 prism.toml）
+prism add iot-edge --role=client --proto=iot-core --addr=127.0.0.1:19100
 prism gen                                       # 协议胶水 + internal/gen 装配层 + 隔离检查
 prism check                                     # 只跑 5 条隔离红线
 go run .
@@ -64,7 +66,7 @@ p.SvcCeis.Cache.Get("report:" + dev)
 | # | 规则 |
 | --- | --- |
 | 1 | `internal/common` 不得 import `apps/*` 或 `internal/gen/*` |
-| 2 | `apps/<svc>/proto` 只允许标准库、protobuf、`pkg/*` |
+| 2 | `apps/<svc>/proto` 只允许标准库、protobuf、`pkg/*` 与其他 `apps/*/proto`（派生角色胶水） |
 | 3 | `apps/<svc>/api` 不得 import `internal/gen/*` 或 `apps/*` 业务包（允许 `apps/*/proto`、`internal/common`） |
 | 4 | `apps/<svc>` 业务层不得 import `internal/gen/app` 或其他服务业务包（跨服白名单 `apps/<other>/{proto,api}`） |
 | 5 | `internal/gen/p` 不得 import `internal/gen/app` 或 `apps/*` 业务包（放行 `proto`/`api`） |

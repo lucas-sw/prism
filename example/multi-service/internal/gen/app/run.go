@@ -31,6 +31,7 @@ type Option func(*runOptions)
 type runOptions struct {
 	logger     *slog.Logger
 	configPath string
+	onReady    func()
 }
 
 // WithLogger 注入自定义日志器（优先于 prism.toml 的 log.level）。
@@ -38,6 +39,10 @@ func WithLogger(l *slog.Logger) Option { return func(o *runOptions) { o.logger =
 
 // WithConfigPath 指定运行期配置文件路径。
 func WithConfigPath(p string) Option { return func(o *runOptions) { o.configPath = p } }
+
+// WithOnReady 注册就绪回调：全部服务构建完毕、server 已监听、client 已开始拨号后调用一次。
+// 测试可用它建立 happens-before 后安全读取 p 全局句柄。
+func WithOnReady(fn func()) Option { return func(o *runOptions) { o.onReady = fn } }
 
 // fileConfig 是 prism.toml 的解析结构。
 type fileConfig struct {
@@ -233,6 +238,10 @@ func Run(ctx context.Context, opts ...Option) error {
 				logger.Warn("client start failed, will retry", "service", r.name, "err", err)
 			}
 		}()
+	}
+
+	if o.onReady != nil {
+		o.onReady()
 	}
 
 	<-ctx.Done()

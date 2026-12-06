@@ -37,7 +37,7 @@
 | 命令 | 作用 |
 | --- | --- |
 | `init <module>` | `go.mod` / `main.go` / `prism.toml` / `internal/common/*` |
-| `add <svc> --role=… [--cache] [--proto <base>]` | 建 `apps/<svc>/{app.go,controller/,proto/}`；派生实例无 `proto/` |
+| `add <svc> --role=… [--cache] [--proto <base>]` | 建 `apps/<svc>/{app.go,controller/,proto/}`；派生实例无 `proto/`（角色不同则生成对侧专属胶水） |
 | `gen` | 扫描 → 协议胶水 → `internal/gen` 装配层 → 隔离检查 |
 | `check` | 静态扫描 import，校验单向 DAG 与 5 条隔离红线 |
 
@@ -90,7 +90,7 @@ main.go ─▶ internal/gen/app ─▶ apps/<svc>/** ─▶ internal/gen/p ─�
 | # | 规则 |
 | --- | --- |
 | 1 | `internal/common` 不得 import `apps/*` 或 `internal/gen/*` |
-| 2 | `apps/<svc>/proto` 只允许标准库、protobuf、`pkg/*` |
+| 2 | `apps/<svc>/proto` 只允许标准库、protobuf、`pkg/*` 与其他 `apps/*/proto` |
 | 3 | `apps/<svc>/api` 不得 import `internal/gen/*` 或 `apps/*` 业务包（允许 `apps/*/proto`、`internal/common`） |
 | 4 | `apps/<svc>` 业务层不得 import `internal/gen/app` 或其他服务业务包；跨服白名单 `apps/<other>/{proto,api}`；同服子包互引放行 |
 | 5 | `internal/gen/p` 不得 import `internal/gen/app` 或 `apps/*` 业务包（放行 `proto`/`api`） |

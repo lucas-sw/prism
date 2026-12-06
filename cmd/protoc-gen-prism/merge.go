@@ -1,15 +1,29 @@
 package main
 
 import (
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
 )
 
+// mergeOptions 控制合并行为。
+type mergeOptions struct {
+	Pkg       string   // 合并后文件的 package 名
+	Role      string   // server | client
+	SelfPath  string   // 消息包自身 import 路径（同包合并时剔除）
+	MsgPkg    string   // 消息包名（同包合并时去掉前缀）
+	MsgAlias  string   // 派生角色：消息包别名（保留前缀并 import）
+	MsgImport string   // 派生角色：消息包 import 路径
+	MsgTypes  []string // 派生角色：需要在本包重导出的消息类型
+}
+
 // mergeRoleFiles 把某个角色的多个生成文件合并成单个 prism.pb.go。
 //
-// 用途：目录即服务架构下每个协议只需一个 api 包，对外只暴露一份 DO NOT EDIT 文件。
-func mergeRoleFiles(files map[string]string, pkg, role, selfPath, msgPkg string) string {
+// 两种模式：
+//   - 同包合并（默认）：消息类型就在本包，剔除自引用 import 并去掉包名前缀；
+//   - 派生角色（MsgAlias 非空）：消息类型在基础协议包，保留前缀并显式 import。
+func mergeRoleFiles(files map[string]string, o mergeOptions) string {
 	names := make([]string, 0, len(files))
 	for name := range files {
 		names = append(names, name)
@@ -21,19 +35,25 @@ func mergeRoleFiles(files map[string]string, pkg, role, selfPath, msgPkg string)
 	for _, name := range names {
 		imp, body := splitImportBlock(files[name])
 		for _, line := range imp {
-			// 合并后消息类型与本文件同包，去掉自引用 import
-			if selfPath != "" && strings.Contains(line, "\""+selfPath+"\"") {
+			// 同包合并：去掉自引用 import；派生角色：消息包由下方统一注入
+			if o.SelfPath != "" && strings.Contains(line, "\""+o.SelfPath+"\"") {
+				continue
+			}
+			if o.MsgAlias != "" && o.MsgImport != "" && strings.Contains(line, "\""+o.MsgImport+"\"") {
 				continue
 			}
 			if line != "" {
 				imports[line] = true
 			}
 		}
-		// 同包内不再需要包名前缀
-		if msgPkg != "" {
-			body = strings.ReplaceAll(body, msgPkg+".", "")
+		switch {
+		case o.MsgAlias != "" && o.MsgImport != "":
+			// 保留消息包前缀，并显式引用基础协议包
+			imports[o.MsgAlias+" \""+o.MsgImport+"\""] = true
+		case o.MsgPkg != "":
+			body = strings.ReplaceAll(body, o.MsgPkg+".", "")
 		}
-		body = renameService(body, role)
+		body = renameService(body, o.Role)
 		if b := strings.TrimSpace(body); b != "" {
 			bodies = append(bodies, b)
 		}
@@ -44,7 +64,7 @@ func mergeRoleFiles(files map[string]string, pkg, role, selfPath, msgPkg string)
 	var b strings.Builder
 	b.WriteString(Marker)
 	b.WriteString("\n\npackage ")
-	b.WriteString(pkg)
+	b.WriteString(o.Pkg)
 	b.WriteString("\n\n")
 
 	if len(imports) > 0 {
@@ -58,6 +78,13 @@ func mergeRoleFiles(files map[string]string, pkg, role, selfPath, msgPkg string)
 	for _, body := range bodies {
 		b.WriteString(body)
 		b.WriteString("\n\n")
+	}
+	// 派生角色：把基础协议的消息类型重导出到本包，业务只 import 一个包
+	if o.MsgAlias != "" && len(o.MsgTypes) > 0 {
+		b.WriteString("// 以下类型重导出基础协议消息，业务代码只需 import 本包。\n")
+		for _, t := range o.MsgTypes {
+			fmt.Fprintf(&b, "type %s = %s.%s\n", t, o.MsgAlias, t)
+		}
 	}
 	return b.String()
 }

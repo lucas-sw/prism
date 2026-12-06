@@ -109,6 +109,12 @@ func scaffoldAdd(root, name, role string, cache bool, addr, baseProto string) er
 	if !ok {
 		return fmt.Errorf("服务 %s 未被识别（检查 apps/%s/proto 是否存在）", name, name)
 	}
+	if svc.SeparateGlue {
+		// 派生实例角色与基础协议相反：需要自己的角色专属胶水目录
+		if err := os.MkdirAll(filepath.Join(appDir, "proto"), 0o755); err != nil {
+			return err
+		}
+	}
 	if err := writeGeneratedTemplate(filepath.Join(appDir, "app.go"), "app.go.tmpl", newAppVM(proj, svc)); err != nil {
 		return err
 	}
@@ -154,6 +160,7 @@ func registerDerivedService(root, name, base, role, addr string) error {
 	var b strings.Builder
 	b.WriteString("\n[services." + name + "]\n")
 	b.WriteString("proto = \"" + base + "\"\n")
+	b.WriteString("role = \"" + role + "\"\n")
 	if role == "server" {
 		b.WriteString("listen = \"" + addr + "\"\n")
 	} else {

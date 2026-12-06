@@ -197,3 +197,66 @@ func TestGenEndToEnd(t *testing.T) {
 		t.Fatalf("隔离检查失败: %v %v", v, err)
 	}
 }
+
+// TestGenOneProtoBothRoles 验证同一 proto 生成 server 与 client 两个服务。
+func TestGenOneProtoBothRoles(t *testing.T) {
+	if _, err := exec.LookPath("protoc"); err != nil {
+		t.Skip("protoc 不可用，跳过端到端")
+	}
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	binDir := t.TempDir()
+	build := exec.Command("go", "build", "-o", filepath.Join(binDir, "protoc-gen-prism"), "./cmd/protoc-gen-prism")
+	build.Dir = repoRoot
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Skipf("构建 protoc-gen-prism 失败: %v\n%s", err, out)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	root := t.TempDir()
+	if err := scaffoldInit(root, "example.com/dual"); err != nil {
+		t.Fatal(err)
+	}
+	// 一个协议 + 两个服务：基础 server，派生 client
+	if err := scaffoldAdd(root, "iot-core", "server", false, "127.0.0.1:19100", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := scaffoldAdd(root, "iot-edge", "client", false, "127.0.0.1:19100", "iot-core"); err != nil {
+		t.Fatal(err)
+	}
+	gomod := filepath.Join(root, "go.mod")
+	if err := os.WriteFile(gomod, []byte(readFileT(t, gomod)+"\nreplace github.com/lucas-sw/prism => "+repoRoot+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := generate(root, false); err != nil {
+		t.Fatalf("gen: %v", err)
+	}
+
+	// 基础协议只有 ServerService，派生角色胶水只有 ClientService 且重导出消息类型
+	core := readFileT(t, filepath.Join(root, "apps/iot-core/proto/iot-core_prism.go"))
+	if !strings.Contains(core, "type ServerService interface") || strings.Contains(core, "type ClientService interface") {
+		t.Fatalf("基础协议应只含 ServerService:\n%s", core)
+	}
+	edge := readFileT(t, filepath.Join(root, "apps/iot-edge/proto/iot-edge_prism.go"))
+	if !strings.Contains(edge, "type ClientService interface") {
+		t.Fatalf("派生胶水应含 ClientService:\n%s", edge)
+	}
+	if !strings.Contains(edge, "type LoginReq = ") {
+		t.Fatalf("派生胶水应重导出消息类型:\n%s", edge)
+	}
+	if !strings.Contains(readFileT(t, filepath.Join(root, "prism.toml")), `role = "client"`) {
+		t.Fatal("prism.toml 应记录派生实例角色")
+	}
+
+	buildAll := exec.Command("go", "build", "./...")
+	buildAll.Dir = root
+	buildAll.Env = append(os.Environ(), "GOFLAGS=-mod=mod")
+	if out, err := buildAll.CombinedOutput(); err != nil {
+		t.Fatalf("生成工程编译失败: %v\n%s", err, out)
+	}
+	if v, err := checkIsolation(root); err != nil || len(v) != 0 {
+		t.Fatalf("隔离检查失败: %v %v", v, err)
+	}
+}

@@ -26,7 +26,7 @@ type importRef struct {
 //
 // 五条规则：
 //  1. internal/common 不得 import apps/* 或 internal/gen/*；
-//  2. apps/<svc>/proto 只允许标准库、protobuf 与 prism pkg/*；
+//  2. apps/<svc>/proto 只允许标准库、protobuf、prism pkg/* 与其他 apps/*/proto；
 //  3. apps/<svc>/api 不得 import internal/gen/* 或 apps/* 业务包（允许 proto/common）；
 //  4. apps/<svc> 业务层不得 import internal/gen/app 或其他服务业务包
 //     （跨服白名单：apps/<other>/{proto,api}；同服务子包互引放行）；
@@ -65,8 +65,12 @@ func ruleViolation(owner, imp string) string {
 		}
 
 	case isProtoLayer(owner):
-		if strings.HasPrefix(imp, "apps/") || strings.HasPrefix(imp, "internal/") {
-			return fmt.Sprintf("协议契约层 %s 只能依赖标准库/protobuf/pkg/*", owner)
+		if strings.HasPrefix(imp, "internal/") {
+			return fmt.Sprintf("协议契约层 %s 不得 import internal/*", owner)
+		}
+		// 允许引用其他协议包（同 proto 派生角色胶水需要引用基础协议消息）
+		if svc, rest, ok := splitAppPath(imp); ok && rest != "proto" {
+			return fmt.Sprintf("协议契约层 %s 不得 import 服务 %s 的业务包", owner, svc)
 		}
 
 	case isAPILayer(owner):

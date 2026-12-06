@@ -25,6 +25,10 @@ type GenOptions struct {
 	APIPackage string
 	// APIFile 是合并后的文件名，默认 prism.pb.go。
 	APIFile string
+	// APIMsgImport / APIMsgAlias：派生角色胶水引用基础协议消息包。
+	// 非空时保留消息包前缀并 import 该包（用于同一 proto 派生 client/server 两个服务）。
+	APIMsgImport string
+	APIMsgAlias  string
 
 	Assets  bool
 	Verbose bool
@@ -77,16 +81,22 @@ func RunGenWith(opts GenOptions) error {
 
 	roles := p.Roles
 	if onlyRole != "" {
-		found := false
-		for _, r := range p.Roles {
-			if r == onlyRole {
-				found = true
+		// 派生角色胶水（-api-msg-import）允许生成基础协议未声明的对侧角色，
+		// 用于「同一 proto 同时产出 server 与 client」。
+		if opts.APIMsgImport != "" {
+			roles = []string{onlyRole}
+		} else {
+			found := false
+			for _, r := range p.Roles {
+				if r == onlyRole {
+					found = true
+				}
 			}
+			if !found {
+				return fmt.Errorf("prism/gen: role %q not declared in roles %v", onlyRole, p.Roles)
+			}
+			roles = []string{onlyRole}
 		}
-		if !found {
-			return fmt.Errorf("prism/gen: role %q not declared in roles %v", onlyRole, p.Roles)
-		}
-		roles = []string{onlyRole}
 	}
 
 	fmt.Printf("[prism] proto=%s config=%s\n", p.Source, configPath)
@@ -135,7 +145,11 @@ func genAPIOnly(p *Protocol, roles []string, outDir string, opts GenOptions, ver
 	if name == "" {
 		name = "prism.pb.go"
 	}
-	content := mergeRoleFiles(files, pkg, role, p.PkgPath, p.PkgName)
+	content := mergeRoleFiles(files, mergeOptions{
+		Pkg: pkg, Role: role, SelfPath: p.PkgPath, MsgPkg: p.PkgName,
+		MsgAlias: opts.APIMsgAlias, MsgImport: opts.APIMsgImport,
+		MsgTypes: messageTypes(p),
+	})
 	if _, err := WriteGenerated(filepath.Join(outDir, name), []byte(content)); err != nil {
 		return err
 	}
@@ -143,6 +157,24 @@ func genAPIOnly(p *Protocol, roles []string, outDir string, opts GenOptions, ver
 		fmt.Printf("[prism] %s api -> %s/%s\n", role, outDir, name)
 	}
 	return nil
+}
+
+// messageTypes 返回协议命令用到的消息类型（去重、有序）。
+func messageTypes(p *Protocol) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(t string) {
+		if t == "" || seen[t] {
+			return
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	for _, c := range p.Commands {
+		add(c.Name)
+		add(c.ResType)
+	}
+	return out
 }
 
 // protoDirName 取协议所在目录名作为输出子目录（proto/ceis/ceis.proto -> ceis）。

@@ -16,7 +16,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Tests](https://img.shields.io/badge/tests-8%20packages%20passing-brightgreen)]()
 
-[安装](docs/INSTALL.md) · [CLI](docs/CLI.md) · [快速开始](#快速开始) · [架构](#架构设计) · [示例](#示例ogcp) · [观测](#观测) · [设计取舍](#设计取舍)
+[安装](docs/INSTALL.md) · [CLI](docs/CLI.md) · [使用指南](docs/USAGE.md) · [快速开始](#快速开始) · [架构](#架构设计) · [示例](#示例ogcp) · [观测](#观测) · [设计取舍](#设计取舍)
 
 </div>
 

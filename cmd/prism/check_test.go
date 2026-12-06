@@ -28,6 +28,7 @@ func TestCheckIsolation(t *testing.T) {
 		{"proto import 自身业务拦截", "apps/ceis/proto/p.go", "package ceis\n\nimport _ \"example.com/demo/apps/ceis\"\n", 1},
 		{"proto import common 拦截", "apps/ceis/proto/q.go", "package ceis\n\nimport _ \"example.com/demo/internal/common\"\n", 1},
 		{"proto import prism runtime 允许", "apps/ceis/proto/r.go", "package ceis\n\nimport _ \"github.com/lucas-sw/prism/pkg/interaction\"\n", 0},
+		{"proto import 其他协议包允许（派生角色胶水）", "apps/ceis/proto/derived.go", "package ceis\n\nimport _ \"example.com/demo/apps/ogcp/proto\"\n", 0},
 
 		{"api import gen 拦截", "apps/ceis/api/a.go", "package api\n\nimport _ \"example.com/demo/internal/gen/p\"\n", 1},
 		{"api import 业务包拦截", "apps/ceis/api/b.go", "package api\n\nimport _ \"example.com/demo/apps/ogcp\"\n", 1},

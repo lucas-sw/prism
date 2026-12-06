@@ -21,5 +21,5 @@ func pkgNameOf(name string) string {
 	return strings.ReplaceAll(strings.ToLower(name), "-", "")
 }
 
-// protoPkg 返回协议生成包名，如 ceis -> ceispb。
-func protoPkg(name string) string { return strings.ToLower(name) + "pb" }
+// protoPkg 返回协议生成包名，如 ceis -> ceispb、iot-core -> iotcorepb。
+func protoPkg(name string) string { return pkgNameOf(name) + "pb" }

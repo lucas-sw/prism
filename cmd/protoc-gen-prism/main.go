@@ -16,6 +16,8 @@ func main() {
 	apiOnly := flag.Bool("api-only", false, "only emit protocol glue merged into -api-file (directory-as-service layout)")
 	apiPkg := flag.String("api-package", "", "package name for the merged api file, e.g. ceisapi")
 	apiFile := flag.String("api-file", "prism.pb.go", "merged api file name when -api-only is set")
+	apiMsgImport := flag.String("api-msg-import", "", "derived role: import path of the base protocol message package")
+	apiMsgAlias := flag.String("api-msg-alias", "", "derived role: package alias of the base protocol message package")
 	verbose := flag.Bool("v", false, "print every file action")
 	flag.Parse()
 
@@ -32,6 +34,8 @@ func main() {
 		APIOnly:        *apiOnly,
 		APIPackage:     *apiPkg,
 		APIFile:        *apiFile,
+		APIMsgImport:   *apiMsgImport,
+		APIMsgAlias:    *apiMsgAlias,
 		Assets:         *assets,
 		Verbose:        *verbose,
 	}); err != nil {

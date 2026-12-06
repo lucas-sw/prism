@@ -79,7 +79,7 @@ func newCommonVM(proj *Project) commonVM {
 
 // newProtoVM 构造默认协议视图。
 func newProtoVM(proj *Project, name string) protoVM {
-	return protoVM{Module: proj.Module, Name: name, Pkg: strings.ToLower(name)}
+	return protoVM{Module: proj.Module, Name: name, Pkg: pkgNameOf(name)}
 }
 
 // newTomlVM 构造默认契约视图。
@@ -88,42 +88,57 @@ func newTomlVM(proj *Project, name, role string, cache bool, addr string) tomlVM
 		addr = "127.0.0.1:19000"
 	}
 	return tomlVM{
-		Module: proj.Module, Name: name, Pkg: strings.ToLower(name), Role: role,
+		Module: proj.Module, Name: name, Pkg: pkgNameOf(name), Role: role,
 		Addr: addr, Cache: cache, Client: role == "client",
 	}
 }
 
 // newAppVM 构造 app.go 视图。
 func newAppVM(proj *Project, s Service) appVM {
-	spec, _ := proj.ProtoByName(s.Proto)
+	ref := proj.ProtoRefOf(s)
 	return appVM{
 		Module: proj.Module, Svc: s.Name, Pkg: pkgOf(s.Name),
-		ProtoPath: s.Proto, ProtoPkg: spec.PkgName, OutType: outTypeOf(s.Role),
+		ProtoPath: strings.TrimSuffix(strings.TrimPrefix(ref.Dir, "apps/"), "/proto"),
+		ProtoPkg:  ref.PkgName, OutType: outTypeOf(s.Role),
 	}
 }
 
 // newControllerVM 构造 controller.go 视图。
 func newControllerVM(proj *Project, s Service) controllerVM {
-	spec, _ := proj.ProtoByName(s.Proto)
+	ref := proj.ProtoRefOf(s)
 	return controllerVM{
-		Module: proj.Module, Svc: s.Name, ProtoPath: s.Proto,
-		ProtoPkg: spec.PkgName, OutType: outTypeOf(s.Role), Server: s.Role == "server",
+		Module: proj.Module, Svc: s.Name,
+		ProtoPath: strings.TrimSuffix(strings.TrimPrefix(ref.Dir, "apps/"), "/proto"),
+		ProtoPkg:  ref.PkgName, OutType: outTypeOf(s.Role), Server: s.Role == "server",
 	}
 }
 
 // newPrismVM 构造 internal/gen/p/prism.go 视图。
 func newPrismVM(proj *Project, apiSet map[string]bool) prismVM {
 	vm := prismVM{HasCache: hasCache(proj)}
+	seen := map[string]bool{}
+	addImport := func(pkgName, importPath string, into *[]importVM) {
+		if seen[importPath] {
+			return
+		}
+		seen[importPath] = true
+		*into = append(*into, importVM{PkgName: pkgName, ImportPath: importPath})
+	}
 	for _, p := range proj.Protos {
-		vm.Protos = append(vm.Protos, importVM{
-			PkgName: p.PkgName, ImportPath: proj.Module + "/apps/" + p.Name + "/proto",
-		})
+		addImport(p.PkgName, proj.Module+"/apps/"+p.Name+"/proto", &vm.Protos)
 	}
 	for _, s := range sortedServices(proj) {
-		spec, _ := proj.ProtoByName(s.Proto)
+		if !s.SeparateGlue {
+			continue
+		}
+		ref := proj.ProtoRefOf(s)
+		addImport(ref.PkgName, ref.ImportPath, &vm.Protos)
+	}
+	for _, s := range sortedServices(proj) {
+		ref := proj.ProtoRefOf(s)
 		h := handleVM{
 			Svc: s.Name, FieldName: goExported(s.Name), VarName: s.SvcVar(),
-			TypeName: s.HandleType(), PkgName: spec.PkgName,
+			TypeName: s.HandleType(), PkgName: ref.PkgName,
 			OutType: outTypeOf(s.Role), Cache: s.Cache, API: apiSet[s.Name],
 		}
 		if h.API {
@@ -140,17 +155,27 @@ func newPrismVM(proj *Project, apiSet map[string]bool) prismVM {
 // newRunVM 构造 internal/gen/app/run.go 视图。
 func newRunVM(proj *Project, apiSet map[string]bool) runVM {
 	vm := runVM{Module: proj.Module, HasCache: hasCache(proj), NeedsInteraction: true}
+	seen := map[string]bool{}
+	addImport := func(pkgName, importPath string) {
+		if seen[importPath] {
+			return
+		}
+		seen[importPath] = true
+		vm.Protos = append(vm.Protos, importVM{PkgName: pkgName, ImportPath: importPath})
+	}
 	for _, p := range proj.Protos {
-		vm.Protos = append(vm.Protos, importVM{
-			PkgName: p.PkgName, ImportPath: proj.Module + "/apps/" + p.Name + "/proto",
-		})
+		addImport(p.PkgName, proj.Module+"/apps/"+p.Name+"/proto")
 	}
 	for _, s := range sortedServices(proj) {
-		spec, _ := proj.ProtoByName(s.Proto)
+		ref := proj.ProtoRefOf(s)
+		addImport(ref.PkgName, ref.ImportPath)
+	}
+	for _, s := range sortedServices(proj) {
+		ref := proj.ProtoRefOf(s)
 		vm.Services = append(vm.Services, serviceRunVM{
 			Module: proj.Module,
 			Name:   s.Name, Role: s.Role, Var: "r" + goExported(s.Name),
-			SvcPkg: "svc" + goExported(s.Name), ProtoPkg: spec.PkgName,
+			SvcPkg: "svc" + goExported(s.Name), ProtoPkg: ref.PkgName,
 			FieldName: goExported(s.Name), TypeName: s.HandleType(),
 			Server: s.Role == "server", Cache: s.Cache,
 			API: apiSet[s.Name], Fatal: s.Role == "server",
