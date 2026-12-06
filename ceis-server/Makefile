@@ -15,7 +15,8 @@ $(BIN)/protoc-gen-prism:
 	@mkdir -p $(BIN)
 	cd .. && GOCACHE=$(GOCACHE) go build -o $(CURDIR)/$(BIN)/protoc-gen-prism ./cmd/protoc-gen-prism
 
-build:
+# build 自动先跑一次生成，保证新克隆可直接构建
+build: gen
 	GOCACHE=$(GOCACHE) go build ./...
 
 run:
