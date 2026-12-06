@@ -61,14 +61,31 @@ jobs:
       - name: Install protoc-gen-go
         run: go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.31.0
 
-      - name: Build OGCP example
+      - name: Build tools
         run: |
-          cd example/ogcp-server && make build
-          cd ../ogcp-client && make build
+          go build -o .bin/protoc-gen-prism ./cmd/protoc-gen-prism
+          go build -o .bin/prism ./cmd/prism
+          echo "$PWD/.bin" >> "$GITHUB_PATH"
+
+      - name: Single-service example
+        working-directory: example/single-service
+        run: |
+          prism gen
+          go build ./...
+          prism check
+          go test ./... -race -count=1
+
+      - name: Multi-service example
+        working-directory: example/multi-service
+        run: |
+          prism gen
+          go build ./...
+          prism check
+          go test ./... -race -count=1 -timeout 120s
 
       - name: Verify generation is reproducible
         run: |
-          cd example/ogcp-server
-          cp -r gen /tmp/gen-before
-          make build > /dev/null
-          diff -r /tmp/gen-before gen && echo "generation is idempotent"
+          for ex in example/single-service example/multi-service; do
+            ( cd "$ex" && prism gen >/dev/null )
+          done
+          git diff --exit-code -- example/ && echo "generation is idempotent"

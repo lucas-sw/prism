@@ -179,26 +179,32 @@ socket ──► L1.Split          // 剥长度前缀，交出完整帧体
 curl -fsSL https://raw.githubusercontent.com/lucas-sw/prism/main/scripts/install.sh | bash
 ```
 
-本地克隆体验示例：
+本地克隆体验示例（两个示例，全部由 `prism` 工具生成）：
 
 ```bash
 git clone git@github.com:lucas-sw/prism.git
-cd prism && make plugin          # 构建生成器
+cd prism && make cli plugin        # 构建 prism CLI 与代码生成器
 
-cd example/ogcp-server && make build && make run
-cd example/ogcp-client && make build && ./.bin/ogcp-cp -cp CP-0001
+# 单服务：登录 + 回显（真实 TCP 端到端测试）
+cd example/single-service && make test
+
+# 多服务：5 个物理隔离服务 + 跨服调用 + 故障自愈
+cd example/multi-service && make test
 ```
 
-观测端点见 `[ui] addr`；面板用 `prismtt serve -observe http://127.0.0.1:19300/api/state` 打开。
-
-**从零新建一个协议项目**（约 3 步）：
+**从零新建一个多服务工程**（全部由工具生成）：
 
 ```bash
 mkdir myservice && cd myservice
-cp -r ../example/ogcp-server/{proto,handler,go.mod,go.sum,Makefile} .
-# 改 proto/ogcp.toml 的命令路由与 [service] 运行参数
-make build        # 自动 protoc + 生成 + 编译
+prism init example.com/myservice
+prism add ceis --role=server --cache --addr=127.0.0.1:19100
+prism add ogcp --role=client --addr=127.0.0.1:19100
+prism gen                      # 生成 apps/*/proto 胶水 + 全局装配
+make build && go test ./...     # 编译并跑端到端
 ```
+
+生成后只需在 `apps/<svc>/app.go` 写业务逻辑；目录结构、协议胶水、
+`internal/p` 与 `internal/app` 全部由 `prism gen` 维护。
 
 ---
 
@@ -279,40 +285,44 @@ prismtt serve -observe http://127.0.0.1:19300/api/state
 
 ---
 
-## 示例：OGCP
+## 示例
 
-`example/` 下是一套完整的电动汽车充电协议实现（CP ↔ CSMS）：
+仓库保留两个示例，**目录结构与生成代码全部由 `prism` 工具产出**，
+业务逻辑只写在 `apps/<svc>/app.go`（工具首次生成骨架，之后不再覆盖）。
 
-| 分组 | 命令 |
-| --- | --- |
-| `session` | 注册 `0x10` · 心跳 `0x11` · 状态 `0x12` |
-| `telemetry` | 计量 `0x20` · 连接器批量 `0x21` · 诊断 `0x22` · 定时快照 `0x23` |
-| `order` | 授权 `0x30` · 开始 `0x31` · 停止 `0x32` · 结算 `0x33` |
-| `remote_cmd` | 远程启动 `0x40` · 停止 `0x41` · 充电档案 `0x42` · 复位 `0x43` |
+### 单服务：`example/single-service`
 
-一键跑起来：
+一个 `echo` 服务：登录 + 回显。展示最小可用工程与真实 TCP 端到端测试。
 
 ```bash
-# 终端 1
-cd example/ogcp-server && make build && ./.bin/ogcp-server -config=proto/ogcp.toml
-
-# 终端 2 / 3
-cd example/ogcp-client && ./.bin/ogcp-cp -cp CP-0001
-cd example/ogcp-client && ./.bin/ogcp-cp -cp CP-0002
+cd example/single-service
+make gen && make check && make test
 ```
 
-服务端业务日志：
+### 多服务：`example/multi-service`
 
+5 个物理隔离服务，覆盖多协议、同协议派生实例、缓存、跨服调用与故障自愈：
+
+| 服务 | 角色 | 职责 |
+| --- | --- | --- |
+| `ceis` | server + cache | 设备接入：上报落缓存、转发主云、监控记账 |
+| `ogcp` | client | 主云连接 |
+| `ogcp_backup` | client（派生） | 备云连接，复用 `apps/ogcp/proto` |
+| `monitor` | server + cache | 事件计数与查询 |
+| `device` | client | 模拟设备：登录、周期上报、响应指令 |
+
+```bash
+cd example/multi-service
+make check    # 隔离红线
+make test     # 3 个端到端用例（-race，< 2s）
+make regen    # 二次生成幂等校验
 ```
-业务: 充电点接入 cp=CP-0001 vendor=PrismEV model=CP-X1 online=1
-业务: 授权校验 idTag=EV-0001 ref=AUTH-00001
-业务: 开始交易 tx=1 connector=1 meterStart=1777
-业务: 计量上报 tx=1 soc=28% power=12.2kW energy=2.677kWh
-业务: 结束交易 tx=1 usedWh=2700 duration=2s
-业务: 交易结算 tx=1 total=2.700kWh cost=8.10
-```
+
+端到端用例：主链路（上报 → 缓存 → 转发 → 计数 → 云端控制下发）、
+**备云冷启动断网自愈**、**ceis 端口冲突致命退出**。
 
 ---
+
 
 ## 设计取舍
 
@@ -355,7 +365,8 @@ prism/
 │   ├── prism/              CLI：doctor / version
 │   └── protoc-gen-prism/   代码生成器
 ├── scripts/install.sh      一键安装
-├── example/ogcp-{server,client}/
+├── example/single-service/  单服务示例（工具生成）
+├── example/multi-service/   多服务示例（工具生成）
 └── docs/ARCHITECTURE.md
 ```
 

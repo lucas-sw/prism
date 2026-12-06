@@ -84,4 +84,4 @@ fi
 
 echo
 green "安装完成。"
-dim "下一步：prism doctor 检查环境，或 cd example/ogcp-server && make bin"
+dim "下一步：prism doctor 检查环境，或 cd example/single-service && make test"
