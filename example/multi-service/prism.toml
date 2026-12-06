@@ -1,0 +1,34 @@
+# multi-service 运行期配置：5 个物理隔离服务
+[log]
+level = "info"
+
+[services.ceis]
+listen = "127.0.0.1:19100"
+timeout = 5
+cache = "10m"
+cache_max = 10000
+
+[services.ogcp]
+dial = "127.0.0.1:19200"
+client_id = "ogcp-001"
+reconnect = "300ms"
+timeout = 5
+
+# 同协议派生实例：复用 proto/ogcp，独立包与独立连接
+[services.ogcp_backup]
+proto = "ogcp"
+dial = "127.0.0.1:19201"
+client_id = "ogcp-backup-001"
+reconnect = "300ms"
+timeout = 5
+
+[services.monitor]
+listen = "127.0.0.1:19300"
+timeout = 5
+cache = "10m"
+
+[services.device]
+dial = "127.0.0.1:19100"
+client_id = "dev-001"
+reconnect = "300ms"
+timeout = 5

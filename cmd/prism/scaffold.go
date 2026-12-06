@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"go/format"
 	"os"
 	"path/filepath"
 	"strings"
@@ -161,5 +162,14 @@ func writeFile(path, content string) error {
 	return os.WriteFile(path, []byte(content), 0o644)
 }
 
-// writeGenerated 覆盖写生成物。
-func writeGenerated(path, content string) error { return writeFile(path, content) }
+// writeGenerated 覆盖写生成物；Go 源码统一 gofmt 后再落盘。
+func writeGenerated(path, content string) error {
+	if strings.HasSuffix(path, ".go") {
+		if formatted, err := format.Source([]byte(content)); err == nil {
+			content = string(formatted)
+		} else {
+			return fmt.Errorf("gofmt %s: %w", path, err)
+		}
+	}
+	return writeFile(path, content)
+}

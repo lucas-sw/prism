@@ -145,33 +145,33 @@ func Run(ctx context.Context, opts ...Option) error {
 		}
 	}
 
-	// ⑤ 并发启动；server 失败致命，client 自愈
-	var (
-		wg     sync.WaitGroup
-		fatal  = make(chan error, len(runs))
-	)
+	// ⑤ 启动：先同步启动全部 server（监听就绪），再并发启动 client 拨号，
+	// 避免客户端早于服务端拨号导致首次连接失败。
+	var wg sync.WaitGroup
 	for _, r := range runs {
+		if !r.fatal {
+			continue
+		}
+		if err := r.runtime.Start(ctx); err != nil {
+			return fmt.Errorf("%s start: %w", r.name, err)
+		}
+	}
+	for _, r := range runs {
+		if r.fatal {
+			continue
+		}
 		r := r
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			if err := r.runtime.Start(ctx); err != nil {
-				if r.fatal {
-					fatal <- fmt.Errorf("%s start: %w", r.name, err)
-					cancel()
-					return
-				}
 				logger.Warn("client start failed, will retry", "service", r.name, "err", err)
 			}
 		}()
 	}
 
+	<-ctx.Done()
 	var runErr error
-	select {
-	case <-ctx.Done():
-	case runErr = <-fatal:
-		cancel()
-	}
 
 	// 停止：先关运行时，再 OnStop，最后 p.Close（defer）
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)

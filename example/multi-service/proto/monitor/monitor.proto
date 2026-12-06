@@ -1,0 +1,21 @@
+// Monitor 内部监控协议：事件计数与查询。
+syntax = "proto3";
+
+package monitor;
+
+option go_package = "example.com/multi-service/internal/api/monitor;monitorapi";
+
+message LoginReq { string client_id = 1; }
+message LoginAns {
+  bool ok = 1;
+  uint32 heartbeat_s = 2;
+}
+
+message QueryReq {
+  string client_id = 1;
+  string src = 2;
+}
+message QueryAns {
+  int64 count = 1;
+  int64 devices = 2;
+}

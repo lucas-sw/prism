@@ -1,0 +1,32 @@
+// Device 模拟设备协议：登录 CEIS、上报状态、接收云端指令。
+syntax = "proto3";
+
+package device;
+
+option go_package = "example.com/multi-service/internal/api/device;deviceapi";
+
+message LoginReq { string client_id = 1; }
+message LoginAns {
+  bool ok = 1;
+  uint32 heartbeat_s = 2;
+}
+
+message ReportReq {
+  string client_id = 1;
+  string kind = 2;
+  string payload = 3;
+}
+message ReportAns {
+  bool ok = 1;
+  string forwarded = 2;
+}
+
+message CommandReq {
+  uint32 request_id = 1;
+  string device_id = 2;
+  string cmd = 3;
+}
+message CommandAns {
+  uint32 request_id = 1;
+  bool ok = 2;
+}
