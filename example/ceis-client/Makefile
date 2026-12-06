@@ -1,5 +1,6 @@
 MODULE  := example.com/ceis-client
 PROTO   := ceis
+CMD     := client
 GOCACHE ?= /tmp/gocache-prism
 BIN     := .bin
 
@@ -29,7 +30,7 @@ build: gen
 # 编译可执行文件
 bin: gen
 	@mkdir -p $(BIN)
-	GOCACHE=$(GOCACHE) go build -o $(BIN)/$(notdir $(MODULE)) ./cmd/client
+	GOCACHE=$(GOCACHE) go build -o $(BIN)/$(notdir $(MODULE)) ./cmd/$(CMD)
 
 run: bin
 	./$(BIN)/$(notdir $(MODULE)) -config=proto/$(PROTO).toml

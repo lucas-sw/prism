@@ -63,3 +63,34 @@ func TestSkeletonNeverOverwrites(t *testing.T) {
 		t.Fatalf("skeleton was overwritten: %q", body)
 	}
 }
+
+// 生成物是只读的；内容变化时必须能覆盖，否则第二次生成会失败。
+func TestWriteGeneratedOverwritesReadOnly(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "z_x.pb.go")
+
+	first := []byte("// " + Marker + "\npackage x\n")
+	if changed, err := WriteGenerated(path, first); err != nil || !changed {
+		t.Fatalf("首次写入失败: changed=%v err=%v", changed, err)
+	}
+
+	second := []byte("// " + Marker + "\npackage x\n// 内容已变\n")
+	changed, err := WriteGenerated(path, second)
+	if err != nil {
+		t.Fatalf("只读文件覆盖失败: %v", err)
+	}
+	if !changed {
+		t.Fatal("内容变化应报告 changed")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(second) {
+		t.Fatalf("内容未更新: %q", got)
+	}
+	info, _ := os.Stat(path)
+	if info.Mode().Perm() != 0o444 {
+		t.Fatalf("生成物应恢复只读，实际 %v", info.Mode().Perm())
+	}
+}

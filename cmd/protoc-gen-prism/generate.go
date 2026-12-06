@@ -847,6 +847,7 @@ func renderGoMod(module string) string {
 func renderMakefile(role, module, protoDir string) string {
 	return `MODULE  := ` + module + `
 PROTO   := ` + protoDir + `
+CMD     := ` + role + `
 GOCACHE ?= /tmp/gocache-prism
 BIN     := .bin
 
@@ -876,7 +877,7 @@ build: gen
 # 编译可执行文件
 bin: gen
 	@mkdir -p $(BIN)
-	GOCACHE=$(GOCACHE) go build -o $(BIN)/$(notdir $(MODULE)) ./cmd/` + role + `
+	GOCACHE=$(GOCACHE) go build -o $(BIN)/$(notdir $(MODULE)) ./cmd/$(CMD)
 
 run: bin
 	./$(BIN)/$(notdir $(MODULE)) -config=proto/$(PROTO).toml

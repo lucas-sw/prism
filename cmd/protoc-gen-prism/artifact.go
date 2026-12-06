@@ -33,6 +33,10 @@ func WriteGenerated(path string, content []byte) (changed bool, err error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return false, err
 	}
+	// 生成物是只读的，重写前先解除只读，否则内容变化时写入失败。
+	if err := os.Chmod(path, 0o644); err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
 	if err := os.WriteFile(path, content, 0o644); err != nil {
 		return false, err
 	}
@@ -50,6 +54,10 @@ func WriteSkeleton(path string, content []byte) (created bool, err error) {
 		return false, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return false, err
+	}
+	// 生成物是只读的，重写前先解除只读，否则内容变化时写入失败。
+	if err := os.Chmod(path, 0o644); err != nil && !os.IsNotExist(err) {
 		return false, err
 	}
 	if err := os.WriteFile(path, content, 0o644); err != nil {
