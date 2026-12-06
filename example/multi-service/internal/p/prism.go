@@ -7,10 +7,10 @@ import (
 	"log/slog"
 	"sync"
 
-	ceisapi "example.com/multi-service/internal/api/ceis"
-	deviceapi "example.com/multi-service/internal/api/device"
-	monitorapi "example.com/multi-service/internal/api/monitor"
-	ogcpapi "example.com/multi-service/internal/api/ogcp"
+	ceispb "example.com/multi-service/apps/ceis/proto"
+	devicepb "example.com/multi-service/apps/device/proto"
+	monitorpb "example.com/multi-service/apps/monitor/proto"
+	ogcppb "example.com/multi-service/apps/ogcp/proto"
 	"github.com/lucas-sw/prism/pkg/cache"
 )
 
@@ -26,34 +26,31 @@ var (
 
 // CeisHandle 是服务 ceis 的跨服句柄。
 type CeisHandle struct {
-	Out   ceisapi.ServerService
+	Out   ceispb.ServerService
 	Cache *cache.Cache
 	API   CeisAPI
 }
 
 // DeviceHandle 是服务 device 的跨服句柄。
 type DeviceHandle struct {
-	Out deviceapi.ClientService
-	API DeviceAPI
+	Out devicepb.ClientService
 }
 
 // MonitorHandle 是服务 monitor 的跨服句柄。
 type MonitorHandle struct {
-	Out   monitorapi.ServerService
+	Out   monitorpb.ServerService
 	Cache *cache.Cache
 	API   MonitorAPI
 }
 
 // OgcpHandle 是服务 ogcp 的跨服句柄。
 type OgcpHandle struct {
-	Out ogcpapi.ClientService
-	API OgcpAPI
+	Out ogcppb.ClientService
 }
 
 // OgcpBackupHandle 是服务 ogcp_backup 的跨服句柄。
 type OgcpBackupHandle struct {
-	Out ogcpapi.ClientService
-	API OgcpBackupAPI
+	Out ogcppb.ClientService
 }
 
 // Options 是 Init 的装配入参，仅由 internal/app 构造。
@@ -95,7 +92,12 @@ func Init(opts Options) error {
 }
 
 // Close 释放用户自定义资源；各服务由 app 统一关闭。
-func Close() error { return closeUser() }
+// 关闭后允许重新 Init（便于测试中重复启动整个应用）。
+func Close() error {
+	err := closeUser()
+	initOnce = sync.Once{}
+	return err
+}
 
 // ResetForTest 仅用于测试：重置初始化状态后重新装配。
 func ResetForTest(opts Options) error {

@@ -24,13 +24,23 @@ func writeProject(t *testing.T, files map[string]string) string {
 	return root
 }
 
-// TestDiscoverSingle 验证单服务发现。
+func readFileT(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return string(data)
+}
+
+// TestDiscoverSingle 验证单服务发现（apps/<svc>/proto）。
 func TestDiscoverSingle(t *testing.T) {
 	root := writeProject(t, map[string]string{
-		"go.mod":                "module example.com/demo\n\ngo 1.21\n",
-		"proto/ceis/ceis.proto": "syntax = \"proto3\";\npackage ceis;\n",
-		"proto/ceis/ceis.toml":  "[prism]\nroles=[\"server\"]\nname=\"ceis\"\n[service]\nrole=\"server\"\n",
-		"prism.toml":            "[log]\nlevel = \"info\"\n",
+		"go.mod":                     "module example.com/demo\n\ngo 1.21\n",
+		"apps/ceis/proto/ceis.proto": "x",
+		"apps/ceis/proto/ceis.toml":  "[prism]\nroles=[\"server\"]\n[service]\nrole=\"server\"\n[cache]\nenabled=true\n",
+		"apps/ceis/app.go":           "package ceis\n",
+		"prism.toml":                 "[log]\nlevel = \"info\"\n",
 	})
 	proj, err := Discover(root)
 	if err != nil {
@@ -39,51 +49,25 @@ func TestDiscoverSingle(t *testing.T) {
 	if proj.Module != "example.com/demo" {
 		t.Fatalf("module = %q", proj.Module)
 	}
-	if len(proj.Protos) != 1 || proj.Protos[0].Name != "ceis" || proj.Protos[0].Role != "server" {
+	if len(proj.Protos) != 1 || proj.Protos[0].Name != "ceis" {
 		t.Fatalf("protos = %+v", proj.Protos)
 	}
-	if len(proj.Services) != 1 || proj.Services[0].Name != "ceis" {
+	if proj.Protos[0].PkgName != "ceispb" {
+		t.Fatalf("pkg = %q", proj.Protos[0].PkgName)
+	}
+	if len(proj.Services) != 1 || proj.Services[0].Role != "server" || !proj.Services[0].Cache {
 		t.Fatalf("services = %+v", proj.Services)
 	}
 }
 
-// TestDiscoverMultiService 验证多协议多服务（含 cache 与 client 角色）。
-func TestDiscoverMultiService(t *testing.T) {
+// TestDiscoverDerived 验证同协议派生实例。
+func TestDiscoverDerived(t *testing.T) {
 	root := writeProject(t, map[string]string{
-		"go.mod":                "module example.com/demo\n\ngo 1.21\n",
-		"proto/ceis/ceis.proto": "x",
-		"proto/ceis/ceis.toml":  "[prism]\nroles=[\"server\"]\nname=\"ceis\"\n[service]\nrole=\"server\"\n[cache]\nenabled=true\n",
-		"proto/ogcp/ogcp.proto": "x",
-		"proto/ogcp/ogcp.toml":  "[prism]\nroles=[\"client\"]\nname=\"ogcp\"\n[service]\nrole=\"client\"\n",
-	})
-	proj, err := Discover(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(proj.Services) != 2 {
-		t.Fatalf("services = %+v", proj.Services)
-	}
-	byName := map[string]Service{}
-	for _, s := range proj.Services {
-		byName[s.Name] = s
-	}
-	if !byName["ceis"].Cache || byName["ceis"].Role != "server" {
-		t.Fatalf("ceis 服务解析错误: %+v", byName["ceis"])
-	}
-	if byName["ogcp"].Role != "client" || byName["ogcp"].Cache {
-		t.Fatalf("ogcp 服务解析错误: %+v", byName["ogcp"])
-	}
-	if byName["ceis"].SvcVar() != "SvcCeis" && byName["ceis"].SvcVar() != "SvcCEIS" {
-		t.Fatalf("SvcVar = %q", byName["ceis"].SvcVar())
-	}
-}
-
-// TestDiscoverSameProtoDerived 验证同协议派生多实例。
-func TestDiscoverSameProtoDerived(t *testing.T) {
-	root := writeProject(t, map[string]string{
-		"go.mod":                "module example.com/demo\n\ngo 1.21\n",
-		"proto/ogcp/ogcp.proto": "x",
-		"proto/ogcp/ogcp.toml":  "[prism]\nroles=[\"client\"]\nname=\"ogcp\"\n[service]\nrole=\"client\"\n",
+		"go.mod":                     "module example.com/demo\n\ngo 1.21\n",
+		"apps/ogcp/proto/ogcp.proto": "x",
+		"apps/ogcp/proto/ogcp.toml":  "[prism]\nroles=[\"client\"]\n[service]\nrole=\"client\"\n",
+		"apps/ogcp/app.go":           "package ogcp\n",
+		"apps/ogcp_backup/app.go":    "package ogcpbackup\n",
 		"prism.toml": `[services.ogcp]
 dial = "127.0.0.1:19200"
 
@@ -100,24 +84,26 @@ dial = "127.0.0.1:19201"
 		t.Fatalf("services = %+v", proj.Services)
 	}
 	if proj.Services[0].Name != "ogcp" || proj.Services[1].Name != "ogcp_backup" {
-		t.Fatalf("服务名或顺序不符: %+v", proj.Services)
+		t.Fatalf("顺序或名称不符: %+v", proj.Services)
 	}
 	if proj.Services[1].Proto != "ogcp" {
-		t.Fatalf("派生服务应复用 ogcp 协议: %+v", proj.Services[1])
+		t.Fatalf("派生服务应复用 ogcp: %+v", proj.Services[1])
 	}
 	if proj.Services[1].SvcVar() != "SvcOgcpBackup" {
 		t.Fatalf("SvcVar = %q", proj.Services[1].SvcVar())
 	}
 }
 
-// TestCheckIsolation 覆盖 3 条红线的正反例。
+// TestCheckIsolation 覆盖新隔离红线的正反例。
 func TestCheckIsolation(t *testing.T) {
 	base := map[string]string{
-		"go.mod":                        "module example.com/demo\n\ngo 1.21\n",
-		"internal/service/ceis/ceis.go": "package ceis\n",
-		"internal/service/ogcp/ogcp.go": "package ogcp\n",
-		"internal/p/prism.go":           "package p\n",
-		"internal/app/run.go":           "package app\n",
+		"go.mod":                     "module example.com/demo\n\ngo 1.21\n",
+		"apps/ceis/app.go":           "package ceis\n",
+		"apps/ogcp/app.go":           "package ogcp\n",
+		"apps/ceis/proto/ceis.proto": "x",
+		"apps/ogcp/proto/ogcp.proto": "x",
+		"internal/p/prism.go":        "package p\n",
+		"internal/app/run.go":        "package app\n",
 	}
 	cases := []struct {
 		name  string
@@ -125,30 +111,27 @@ func TestCheckIsolation(t *testing.T) {
 		want  int
 	}{
 		{"干净工程", nil, 0},
-		{"service 引用其他 service", map[string]string{
-			"internal/service/ogcp/bad.go": "package ogcp\n\nimport _ \"example.com/demo/internal/service/ceis\"\n",
-		}, 1},
-		{"service 引用自身允许", map[string]string{
-			"internal/service/ceis/extra.go": "package ceis\n\nvar _ = 1\n",
+		{"跨服引用 proto 允许", map[string]string{
+			"apps/ceis/sub/x.go": "package sub\n\nimport _ \"example.com/demo/apps/ogcp/proto\"\n",
 		}, 0},
-		{"p 引用 service", map[string]string{
-			"internal/p/bad.go": "package p\n\nimport _ \"example.com/demo/internal/service/ceis\"\n",
+		{"同服子包互引允许", map[string]string{
+			"apps/ceis/state/s.go": "package state\n\nimport _ \"example.com/demo/apps/ceis\"\n",
+		}, 0},
+		{"跨服引用业务包拦截", map[string]string{
+			"apps/ceis/x.go": "package ceis\n\nimport _ \"example.com/demo/apps/ogcp\"\n",
 		}, 1},
-		{"p 引用 app", map[string]string{
+		{"跨服子包引用业务子包拦截", map[string]string{
+			"apps/ceis/sub/x.go": "package sub\n\nimport _ \"example.com/demo/apps/ogcp/state\"\n",
+		}, 1},
+		{"internal/p 引用业务包拦截", map[string]string{
+			"internal/p/bad.go": "package p\n\nimport _ \"example.com/demo/apps/ceis\"\n",
+		}, 1},
+		{"internal/p 引用 internal/app 拦截", map[string]string{
 			"internal/p/bad2.go": "package p\n\nimport _ \"example.com/demo/internal/app\"\n",
 		}, 1},
-		{"infra 引用 p", map[string]string{
-			"internal/infra/x/x.go": "package x\n\nimport _ \"example.com/demo/internal/p\"\n",
-		}, 1},
-		{"infra 引用 service", map[string]string{
-			"internal/infra/x/y.go": "package x\n\nimport _ \"example.com/demo/internal/service/ceis\"\n",
-		}, 1},
-		{"服务子包引用所属服务允许", map[string]string{
-			"internal/service/ceis/sub/sub.go": "package sub\n\nimport _ \"example.com/demo/internal/service/ceis\"\n",
+		{"internal/p 引用 proto 允许", map[string]string{
+			"internal/p/ok.go": "package p\n\nimport _ \"example.com/demo/apps/ceis/proto\"\n",
 		}, 0},
-		{"服务子包引用其他服务拦截", map[string]string{
-			"internal/service/ceis/sub/sub.go": "package sub\n\nimport _ \"example.com/demo/internal/service/ogcp\"\n",
-		}, 1},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -174,10 +157,10 @@ func TestCheckIsolation(t *testing.T) {
 // TestAssembleIdempotent 验证重复装配不覆盖用户文件、生成物稳定。
 func TestAssembleIdempotent(t *testing.T) {
 	root := writeProject(t, map[string]string{
-		"go.mod":                "module example.com/demo\n\ngo 1.21\n",
-		"proto/ceis/ceis.proto": "x",
-		"proto/ceis/ceis.toml":  "[prism]\nroles=[\"server\"]\nname=\"ceis\"\n[service]\nrole=\"server\"\n",
-		"prism.toml":            "[log]\nlevel = \"info\"\n",
+		"go.mod":                     "module example.com/demo\n\ngo 1.21\n",
+		"apps/ceis/proto/ceis.proto": "x",
+		"apps/ceis/proto/ceis.toml":  "[prism]\nroles=[\"server\"]\n[service]\nrole=\"server\"\n",
+		"prism.toml":                 "[log]\nlevel = \"info\"\n",
 	})
 	proj, err := Discover(root)
 	if err != nil {
@@ -189,18 +172,14 @@ func TestAssembleIdempotent(t *testing.T) {
 
 	userFiles := []string{
 		"main.go",
-		filepath.Join("internal", "p", "p.go"),
-		filepath.Join("internal", "p", "ceis_api.go"),
-		filepath.Join("internal", "service", "ceis", "ceis.go"),
+		filepath.Join("internal", "p", "api.go"),
+		filepath.Join("apps", "ceis", "app.go"),
 	}
 	custom := "\n// 用户自定义\n"
 	for _, f := range userFiles {
 		path := filepath.Join(root, f)
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("缺少生成文件 %s: %v", f, err)
-		}
-		if err := os.WriteFile(path, append(data, []byte(custom)...), 0o644); err != nil {
+		data := readFileT(t, path)
+		if err := os.WriteFile(path, []byte(data+custom), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -211,11 +190,7 @@ func TestAssembleIdempotent(t *testing.T) {
 	}
 	before := map[string]string{}
 	for _, f := range genFiles {
-		data, err := os.ReadFile(filepath.Join(root, f))
-		if err != nil {
-			t.Fatal(err)
-		}
-		before[f] = string(data)
+		before[f] = readFileT(t, filepath.Join(root, f))
 	}
 
 	proj2, err := Discover(root)
@@ -227,57 +202,132 @@ func TestAssembleIdempotent(t *testing.T) {
 	}
 
 	for _, f := range userFiles {
-		data, _ := os.ReadFile(filepath.Join(root, f))
-		if !strings.HasSuffix(string(data), custom) {
+		if got := readFileT(t, filepath.Join(root, f)); !strings.HasSuffix(got, custom) {
 			t.Fatalf("%s 被覆盖", f)
 		}
 	}
 	for _, f := range genFiles {
-		data, _ := os.ReadFile(filepath.Join(root, f))
-		if string(data) != before[f] {
+		if got := readFileT(t, filepath.Join(root, f)); got != before[f] {
 			t.Fatalf("%s 生成不稳定", f)
 		}
 	}
 }
 
-// TestScaffoldAdd 验证 add 生成可用的协议与契约文件。
-func TestScaffoldAdd(t *testing.T) {
-	root := writeProject(t, map[string]string{
-		"go.mod": "module example.com/demo\n\ngo 1.21\n",
-	})
-	if err := scaffoldAdd(root, "ceis", "server", true, ""); err != nil {
-		t.Fatal(err)
+// TestAPIInterfaceDetection 验证只有声明了 <Title>API 才生成 API 字段。
+func TestAPIInterfaceDetection(t *testing.T) {
+	files := map[string]string{
+		"go.mod":                           "module example.com/demo\n\ngo 1.21\n",
+		"apps/ceis/proto/ceis.proto":       "x",
+		"apps/ceis/proto/ceis.toml":        "[prism]\nroles=[\"server\"]\n[service]\nrole=\"server\"\n",
+		"apps/monitor/proto/monitor.proto": "x",
+		"apps/monitor/proto/monitor.toml":  "[prism]\nroles=[\"server\"]\n[service]\nrole=\"server\"\n",
+		"internal/p/api.go": `package p
+
+import "context"
+
+type CeisAPI interface {
+	Ping(ctx context.Context) error
+}
+`,
+		"prism.toml": "[log]\nlevel = \"info\"\n",
 	}
-	protoData, err := os.ReadFile(filepath.Join(root, "proto", "ceis", "ceis.proto"))
+	root := writeProject(t, files)
+	proj, err := Discover(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(protoData), "option go_package = \"example.com/demo/internal/api/ceis;ceisapi\"") {
-		t.Fatalf("go_package 不符: %s", protoData)
-	}
-	tomlData, err := os.ReadFile(filepath.Join(root, "proto", "ceis", "ceis.toml"))
+	apiSet, err := detectCrossServiceAPIs(proj)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(tomlData), "role = \"server\"") || !strings.Contains(string(tomlData), "[cache]") {
-		t.Fatalf("契约文件不符: %s", tomlData)
+	if !apiSet["ceis"] {
+		t.Fatal("应识别 CeisAPI")
 	}
-	// 重复 add 不覆盖
-	if err := os.WriteFile(filepath.Join(root, "proto", "ceis", "ceis.proto"), []byte("custom"), 0o644); err != nil {
+	if apiSet["monitor"] {
+		t.Fatal("未声明的服务不应生成 API")
+	}
+	if err := assemble(proj, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := scaffoldAdd(root, "ceis", "server", true, ""); err != nil {
-		t.Fatal(err)
+	prismGo := readFileT(t, filepath.Join(root, "internal", "p", "prism.go"))
+	if !strings.Contains(prismGo, "CeisAPI") {
+		t.Fatal("CeisHandle 应包含 API 字段")
 	}
-	again, _ := os.ReadFile(filepath.Join(root, "proto", "ceis", "ceis.proto"))
-	if string(again) != "custom" {
-		t.Fatal("重复 add 覆盖了用户协议文件")
+	if strings.Contains(prismGo, "MonitorAPI") {
+		t.Fatal("MonitorHandle 不应包含空壳 API 字段")
 	}
 }
 
-// TestGenEndToEnd 端到端：双服务工程（ceis server+cache / ogcp client）
-// 生成 → 编译 → check → 交叉引用 cache 后再次编译。
-// 依赖本机 protoc 与可构建的 protoc-gen-prism，缺失时跳过。
+// TestScaffoldInit 验证 init 产物。
+func TestScaffoldInit(t *testing.T) {
+	root := t.TempDir()
+	if err := scaffoldInit(root, "example.com/demo"); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"go.mod", "main.go", "prism.toml", "internal/p/api.go"} {
+		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
+			t.Fatalf("缺少 %s", f)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "apps")); err != nil {
+		t.Fatal("缺少 apps/ 目录")
+	}
+	if _, err := os.Stat(filepath.Join(root, "internal/p/p.go")); err == nil {
+		t.Fatal("不应再生成 p.go")
+	}
+	mainSrc := readFileT(t, filepath.Join(root, "main.go"))
+	if !strings.Contains(mainSrc, "example.com/demo/internal/app") {
+		t.Fatalf("main.go 未引用模块 app 包: %s", mainSrc)
+	}
+}
+
+// TestScaffoldAdd 验证 add 产物（普通服务与派生服务）。
+func TestScaffoldAdd(t *testing.T) {
+	root := t.TempDir()
+	if err := scaffoldInit(root, "example.com/demo"); err != nil {
+		t.Fatal(err)
+	}
+	if err := scaffoldAdd(root, "ceis", "server", true, "127.0.0.1:19100", ""); err != nil {
+		t.Fatal(err)
+	}
+	protoSrc := readFileT(t, filepath.Join(root, "apps", "ceis", "proto", "ceis.proto"))
+	if !strings.Contains(protoSrc, `option go_package = "example.com/demo/apps/ceis/proto;ceispb"`) {
+		t.Fatalf("go_package 不符: %s", protoSrc)
+	}
+	tomlSrc := readFileT(t, filepath.Join(root, "apps", "ceis", "proto", "ceis.toml"))
+	if !strings.Contains(tomlSrc, "[cache]") {
+		t.Fatalf("契约缺少 cache: %s", tomlSrc)
+	}
+	if _, err := os.Stat(filepath.Join(root, "apps", "ceis", "app.go")); err != nil {
+		t.Fatal("缺少 app.go")
+	}
+
+	// 派生服务：不创建 proto/
+	if err := scaffoldAdd(root, "ceis_backup", "server", false, "127.0.0.1:19101", "ceis"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "apps", "ceis_backup", "proto")); err == nil {
+		t.Fatal("派生服务不应创建 proto/")
+	}
+	tomlAll := readFileT(t, filepath.Join(root, "prism.toml"))
+	if !strings.Contains(tomlAll, "[services.ceis_backup]") || !strings.Contains(tomlAll, `proto = "ceis"`) {
+		t.Fatalf("prism.toml 缺少派生配置: %s", tomlAll)
+	}
+
+	// 重复 add 不覆盖
+	protoPath := filepath.Join(root, "apps", "ceis", "proto", "ceis.proto")
+	if err := os.WriteFile(protoPath, []byte("custom"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := scaffoldAdd(root, "ceis", "server", true, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFileT(t, protoPath); got != "custom" {
+		t.Fatal("重复 add 覆盖了用户协议")
+	}
+}
+
+// TestGenEndToEnd 端到端生成（需 protoc，缺失自动跳过）。
 func TestGenEndToEnd(t *testing.T) {
 	if _, err := exec.LookPath("protoc"); err != nil {
 		t.Skip("protoc 不可用，跳过端到端")
@@ -286,14 +336,12 @@ func TestGenEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	// 构建插件到临时目录并加入 PATH
 	binDir := t.TempDir()
 	plugin := filepath.Join(binDir, "protoc-gen-prism")
 	build := exec.Command("go", "build", "-o", plugin, "./cmd/protoc-gen-prism")
 	build.Dir = repoRoot
 	if out, err := build.CombinedOutput(); err != nil {
-		t.Skipf("构建 protoc-gen-prism 失败，跳过: %v\n%s", err, out)
+		t.Skipf("构建 protoc-gen-prism 失败: %v\n%s", err, out)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
@@ -301,98 +349,96 @@ func TestGenEndToEnd(t *testing.T) {
 	if err := scaffoldInit(root, "example.com/e2e"); err != nil {
 		t.Fatal(err)
 	}
-	if err := scaffoldAdd(root, "ceis", "server", true, "127.0.0.1:19100"); err != nil {
+	if err := scaffoldAdd(root, "ceis", "server", true, "127.0.0.1:19100", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := scaffoldAdd(root, "ogcp", "client", false, "127.0.0.1:19100"); err != nil {
+	if err := scaffoldAdd(root, "ogcp", "client", false, "127.0.0.1:19200", ""); err != nil {
 		t.Fatal(err)
 	}
 	gomod := filepath.Join(root, "go.mod")
-	data, err := os.ReadFile(gomod)
-	if err != nil {
-		t.Fatal(err)
-	}
-	replace := "\nreplace github.com/lucas-sw/prism => " + repoRoot + "\n"
-	if err := os.WriteFile(gomod, append(data, []byte(replace)...), 0o644); err != nil {
+	if err := os.WriteFile(gomod, []byte(readFileT(t, gomod)+"\nreplace github.com/lucas-sw/prism => "+repoRoot+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	if err := generate(root, false); err != nil {
 		t.Fatalf("gen: %v", err)
 	}
-
-	// 生成物齐全
 	for _, f := range []string{
-		filepath.Join("internal", "api", "ceis", "ceis.pb.go"),
-		filepath.Join("internal", "api", "ceis", "prism.pb.go"),
-		filepath.Join("internal", "p", "prism.go"),
-		filepath.Join("internal", "app", "run.go"),
-		filepath.Join("internal", "service", "ceis", "ceis.go"),
+		"apps/ceis/proto/ceis.pb.go",
+		"apps/ceis/proto/ceis_prism.go",
+		"internal/p/prism.go",
+		"internal/app/run.go",
+		"apps/ceis/app.go",
 		"main.go",
 	} {
 		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
 			t.Fatalf("缺少生成文件 %s", f)
 		}
 	}
-
-	// 开启 cache 的服务句柄必须暴露 *cache.Cache
-	prismGo, _ := os.ReadFile(filepath.Join(root, "internal", "p", "prism.go"))
-	if !strings.Contains(string(prismGo), "Cache *cache.Cache") {
+	prismGo := readFileT(t, filepath.Join(root, "internal", "p", "prism.go"))
+	if !strings.Contains(prismGo, "Cache *cache.Cache") {
 		t.Fatal("开启 cache 的服务未暴露 Cache 句柄")
 	}
-
-	// 交叉引用其他服务与缓存，验证生成代码可用
-	cross := `package ogcp
-
-import (
-	"context"
-
-	"example.com/e2e/internal/p"
-)
-
-func crossService(ctx context.Context) {
-	if p.SvcCeis.Cache != nil {
-		p.SvcCeis.Cache.Set("k", []byte("v"))
-		_, _ = p.SvcCeis.Cache.Get("k")
-		_ = p.SvcCeis.Cache.Has("k")
+	if strings.Contains(prismGo, "CeisAPI") {
+		t.Fatal("未声明 CeisAPI 时不应生成 API 字段")
 	}
-	var _ = p.SvcCeis.API
-	_ = p.SvcCeis.Out
+
+	// 声明跨服接口后重新生成，应出现 API 字段并参与装配
+	apiPath := filepath.Join(root, "internal", "p", "api.go")
+	if err := os.WriteFile(apiPath, []byte(`package p
+
+import "context"
+
+type CeisAPI interface {
+	LastStatus(ctx context.Context) error
 }
-`
-	if err := os.WriteFile(filepath.Join(root, "internal", "service", "ogcp", "cross.go"), []byte(cross), 0o644); err != nil {
+
+func initUser() error { return nil }
+func closeUser() error { return nil }
+`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "internal", "service", "ceis", "use.go"),
-		[]byte("package ceis\n\nimport \"context\"\n\nfunc warm(ctx context.Context) { _ = ctx }\n"), 0o644); err != nil {
+	// 服务侧实现该接口（由 Go 编译器强校验）
+	appPath := filepath.Join(root, "apps", "ceis", "app.go")
+	impl := readFileT(t, appPath) + `
+// LastStatus 实现 p.CeisAPI。
+func (s *Service) LastStatus(ctx context.Context) error { return nil }
+`
+	if err := os.WriteFile(appPath, []byte(impl), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	if err := generate(root, false); err != nil {
+		t.Fatalf("二次 gen: %v", err)
+	}
+	prismGo = readFileT(t, filepath.Join(root, "internal", "p", "prism.go"))
+	if !strings.Contains(prismGo, "CeisAPI") {
+		t.Fatalf("声明后应生成 API 字段:\n%s", prismGo)
 	}
 
-	// 编译整工程
 	buildAll := exec.Command("go", "build", "./...")
 	buildAll.Dir = root
 	buildAll.Env = append(os.Environ(), "GOFLAGS=-mod=mod")
 	if out, err := buildAll.CombinedOutput(); err != nil {
 		t.Fatalf("生成工程编译失败: %v\n%s", err, out)
 	}
-
-	// 隔离检查通过
 	if v, err := checkIsolation(root); err != nil || len(v) != 0 {
 		t.Fatalf("隔离检查失败: %v %v", v, err)
 	}
+}
 
-	// 再次生成：生成物幂等、用户文件不被覆盖
-	genBefore, _ := os.ReadFile(filepath.Join(root, "internal", "app", "run.go"))
-	crossBefore, _ := os.ReadFile(filepath.Join(root, "internal", "service", "ogcp", "cross.go"))
-	if err := generate(root, false); err != nil {
-		t.Fatalf("二次 gen: %v", err)
+// TestGeneratedLoggerPriority 验证注入的 logger 优先于 prism.toml。
+func TestGeneratedLoggerPriority(t *testing.T) {
+	proj := &Project{Module: "example.com/demo", Services: []Service{
+		{Name: "ceis", Proto: "ceis", Role: "server"},
+	}, Protos: []Proto{{Name: "ceis", PkgName: "ceispb"}}}
+	out := renderAppRun(proj, nil)
+	if !strings.Contains(out, "logger := o.logger") {
+		t.Fatal("应保留显式注入的 logger")
 	}
-	genAfter, _ := os.ReadFile(filepath.Join(root, "internal", "app", "run.go"))
-	crossAfter, _ := os.ReadFile(filepath.Join(root, "internal", "service", "ogcp", "cross.go"))
-	if string(genBefore) != string(genAfter) {
-		t.Fatal("生成物不幂等")
+	if strings.Contains(out, "if cfg.Log.Level != \"\" {\n\t\tlogger = assembly.NewLogger") {
+		t.Fatal("注入 logger 不应被配置覆盖")
 	}
-	if string(crossBefore) != string(crossAfter) {
-		t.Fatal("用户文件被覆盖")
+	if !strings.Contains(out, "if logger == nil {") {
+		t.Fatal("未注入时才应按配置构造 logger")
 	}
 }

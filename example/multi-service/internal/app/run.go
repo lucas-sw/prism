@@ -18,16 +18,16 @@ import (
 	"github.com/lucas-sw/prism/pkg/cache"
 	"github.com/lucas-sw/prism/pkg/interaction"
 
-	ceisapi "example.com/multi-service/internal/api/ceis"
-	deviceapi "example.com/multi-service/internal/api/device"
-	monitorapi "example.com/multi-service/internal/api/monitor"
-	ogcpapi "example.com/multi-service/internal/api/ogcp"
+	svcCeis "example.com/multi-service/apps/ceis"
+	ceispb "example.com/multi-service/apps/ceis/proto"
+	svcDevice "example.com/multi-service/apps/device"
+	devicepb "example.com/multi-service/apps/device/proto"
+	svcMonitor "example.com/multi-service/apps/monitor"
+	monitorpb "example.com/multi-service/apps/monitor/proto"
+	svcOgcp "example.com/multi-service/apps/ogcp"
+	ogcppb "example.com/multi-service/apps/ogcp/proto"
+	svcOgcpBackup "example.com/multi-service/apps/ogcp_backup"
 	"example.com/multi-service/internal/p"
-	svcCeis "example.com/multi-service/internal/service/ceis"
-	svcDevice "example.com/multi-service/internal/service/device"
-	svcMonitor "example.com/multi-service/internal/service/monitor"
-	svcOgcp "example.com/multi-service/internal/service/ogcp"
-	svcOgcpBackup "example.com/multi-service/internal/service/ogcp_backup"
 )
 
 // Option 允许 main.go 注入自定义行为。
@@ -91,9 +91,14 @@ func buildConfig(cfg fileConfig, name, role string) assembly.Config {
 	if reconnect == "" {
 		reconnect = "1s"
 	}
+	reconnectEvery := time.Duration(0)
+	if d, err := time.ParseDuration(reconnect); err == nil && d > 0 {
+		reconnectEvery = d
+	}
 	return assembly.Config{
 		Service: assembly.ServiceConfig{
-			Name: name, Role: role, Addr: addr, ClientID: sc.ClientID, Reconnect: reconnect,
+			Name: name, Role: role, Addr: addr, ClientID: sc.ClientID,
+			Reconnect: reconnect, ReconnectEvery: reconnectEvery,
 		},
 		Protocol: assembly.ProtocolConfig{Framing: "cmd16", Timeout: timeout},
 		Log:      assembly.LogConfig{Level: cfg.Log.Level},
@@ -106,18 +111,19 @@ func Run(ctx context.Context, opts ...Option) error {
 	for _, fn := range opts {
 		fn(&o)
 	}
-	logger := o.logger
-	if logger == nil {
-		logger = assembly.NewLogger(assembly.LogOptions{Level: slog.LevelInfo})
-	}
-
 	// ① 加载配置
 	cfg, err := loadConfig(o.configPath)
 	if err != nil {
 		return err
 	}
-	if cfg.Log.Level != "" {
-		logger = assembly.NewLogger(assembly.LogOptions{Level: parseLevel(cfg.Log.Level)})
+	// 显式注入的 logger 优先；只有未注入时才按配置构造默认 logger
+	logger := o.logger
+	if logger == nil {
+		level := slog.LevelInfo
+		if cfg.Log.Level != "" {
+			level = parseLevel(cfg.Log.Level)
+		}
+		logger = assembly.NewLogger(assembly.LogOptions{Level: level})
 	}
 
 	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
@@ -131,16 +137,16 @@ func Run(ctx context.Context, opts ...Option) error {
 
 	// --- ceis (server) ---
 	rCeisRT, err := assembly.Build(buildConfig(cfg, "ceis", "server"), assembly.Blueprint{
-		Protocol:  ceisapi.Protocol{},
-		SetupPeer: ceisapi.RegisterSeq,
-		LoginCmd:  ceisapi.LoginCmd,
-		LoginKey:  ceisapi.BindKey,
+		Protocol:  ceispb.Protocol{},
+		SetupPeer: ceispb.RegisterSeq,
+		LoginCmd:  ceispb.LoginCmd,
+		LoginKey:  ceispb.BindKey,
 		Logger:    logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build ceis: %w", err)
 	}
-	rCeisOut := ceisapi.NewServerService(rCeisRT.PeerConn, rCeisRT.Egress())
+	rCeisOut := ceispb.NewServerService(rCeisRT.PeerConn, rCeisRT.Egress())
 	rCeisInst := svcCeis.New(rCeisOut)
 	rCeisCache := cache.New(
 		cache.WithShards(cfg.Services["ceis"].CacheShards),
@@ -157,16 +163,16 @@ func Run(ctx context.Context, opts ...Option) error {
 
 	// --- device (client) ---
 	rDeviceRT, err := assembly.Build(buildConfig(cfg, "device", "client"), assembly.Blueprint{
-		Protocol:  deviceapi.Protocol{},
-		SetupPeer: deviceapi.RegisterSeq,
+		Protocol:  devicepb.Protocol{},
+		SetupPeer: devicepb.RegisterSeq,
 		Logger:    logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build device: %w", err)
 	}
-	rDeviceOut := deviceapi.NewClientService(rDeviceRT.ClientConn(), rDeviceRT.Egress())
+	rDeviceOut := devicepb.NewClientService(rDeviceRT.ClientConn(), rDeviceRT.Egress())
 	rDeviceInst := svcDevice.New(rDeviceOut)
-	handles.Device = &p.DeviceHandle{Out: rDeviceOut, API: rDeviceInst}
+	handles.Device = &p.DeviceHandle{Out: rDeviceOut}
 	runs = append(runs, serviceRun{
 		name: "device", runtime: rDeviceRT, handlers: rDeviceInst.Handlers(),
 		onStart: func(c context.Context) error { return rDeviceInst.OnStart(c) },
@@ -176,16 +182,16 @@ func Run(ctx context.Context, opts ...Option) error {
 
 	// --- monitor (server) ---
 	rMonitorRT, err := assembly.Build(buildConfig(cfg, "monitor", "server"), assembly.Blueprint{
-		Protocol:  monitorapi.Protocol{},
-		SetupPeer: monitorapi.RegisterSeq,
-		LoginCmd:  monitorapi.LoginCmd,
-		LoginKey:  monitorapi.BindKey,
+		Protocol:  monitorpb.Protocol{},
+		SetupPeer: monitorpb.RegisterSeq,
+		LoginCmd:  monitorpb.LoginCmd,
+		LoginKey:  monitorpb.BindKey,
 		Logger:    logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build monitor: %w", err)
 	}
-	rMonitorOut := monitorapi.NewServerService(rMonitorRT.PeerConn, rMonitorRT.Egress())
+	rMonitorOut := monitorpb.NewServerService(rMonitorRT.PeerConn, rMonitorRT.Egress())
 	rMonitorInst := svcMonitor.New(rMonitorOut)
 	rMonitorCache := cache.New(
 		cache.WithShards(cfg.Services["monitor"].CacheShards),
@@ -202,16 +208,16 @@ func Run(ctx context.Context, opts ...Option) error {
 
 	// --- ogcp (client) ---
 	rOgcpRT, err := assembly.Build(buildConfig(cfg, "ogcp", "client"), assembly.Blueprint{
-		Protocol:  ogcpapi.Protocol{},
-		SetupPeer: ogcpapi.RegisterSeq,
+		Protocol:  ogcppb.Protocol{},
+		SetupPeer: ogcppb.RegisterSeq,
 		Logger:    logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build ogcp: %w", err)
 	}
-	rOgcpOut := ogcpapi.NewClientService(rOgcpRT.ClientConn(), rOgcpRT.Egress())
+	rOgcpOut := ogcppb.NewClientService(rOgcpRT.ClientConn(), rOgcpRT.Egress())
 	rOgcpInst := svcOgcp.New(rOgcpOut)
-	handles.Ogcp = &p.OgcpHandle{Out: rOgcpOut, API: rOgcpInst}
+	handles.Ogcp = &p.OgcpHandle{Out: rOgcpOut}
 	runs = append(runs, serviceRun{
 		name: "ogcp", runtime: rOgcpRT, handlers: rOgcpInst.Handlers(),
 		onStart: func(c context.Context) error { return rOgcpInst.OnStart(c) },
@@ -221,16 +227,16 @@ func Run(ctx context.Context, opts ...Option) error {
 
 	// --- ogcp_backup (client) ---
 	rOgcpBackupRT, err := assembly.Build(buildConfig(cfg, "ogcp_backup", "client"), assembly.Blueprint{
-		Protocol:  ogcpapi.Protocol{},
-		SetupPeer: ogcpapi.RegisterSeq,
+		Protocol:  ogcppb.Protocol{},
+		SetupPeer: ogcppb.RegisterSeq,
 		Logger:    logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build ogcp_backup: %w", err)
 	}
-	rOgcpBackupOut := ogcpapi.NewClientService(rOgcpBackupRT.ClientConn(), rOgcpBackupRT.Egress())
+	rOgcpBackupOut := ogcppb.NewClientService(rOgcpBackupRT.ClientConn(), rOgcpBackupRT.Egress())
 	rOgcpBackupInst := svcOgcpBackup.New(rOgcpBackupOut)
-	handles.OgcpBackup = &p.OgcpBackupHandle{Out: rOgcpBackupOut, API: rOgcpBackupInst}
+	handles.OgcpBackup = &p.OgcpBackupHandle{Out: rOgcpBackupOut}
 	runs = append(runs, serviceRun{
 		name: "ogcp_backup", runtime: rOgcpBackupRT, handlers: rOgcpBackupInst.Handlers(),
 		onStart: func(c context.Context) error { return rOgcpBackupInst.OnStart(c) },
@@ -301,9 +307,7 @@ func Run(ctx context.Context, opts ...Option) error {
 }
 
 // MustRun 是 main 的极简入口，失败直接退出。
-func MustRun(opts ...Option) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+func MustRun(ctx context.Context, opts ...Option) {
 	if err := Run(ctx, opts...); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(os.Stderr, "prism:", err)
 		os.Exit(1)

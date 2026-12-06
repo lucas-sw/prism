@@ -6,7 +6,7 @@ import (
 )
 
 // renderAppRun 生成 internal/app/run.go：唯一同时 import p 与 service/* 的装配器。
-func renderAppRun(proj *Project) string {
+func renderAppRun(proj *Project, apiSet map[string]bool) string {
 	services := sortedServices(proj)
 	var b strings.Builder
 	b.WriteString(generatedMark)
@@ -19,10 +19,10 @@ func renderAppRun(proj *Project) string {
 	}
 	fmt.Fprintf(&b, "\n\t%q\n", proj.Module+"/internal/p")
 	for _, pr := range proj.Protos {
-		fmt.Fprintf(&b, "\t%s %q\n", pr.APIPkg, proj.Module+"/internal/api/"+pr.Name)
+		fmt.Fprintf(&b, "\t%s %q\n", pr.PkgName, proj.Module+"/apps/"+pr.Name+"/proto")
 	}
 	for _, s := range services {
-		fmt.Fprintf(&b, "\tsvc%s %q\n", goExported(s.Name), proj.Module+"/internal/service/"+s.Name)
+		fmt.Fprintf(&b, "\tsvc%s %q\n", goExported(s.Name), proj.Module+"/apps/"+s.Name)
 	}
 	b.WriteString(")\n\n")
 
@@ -85,9 +85,14 @@ func buildConfig(cfg fileConfig, name, role string) assembly.Config {
 	if reconnect == "" {
 		reconnect = "1s"
 	}
+	reconnectEvery := time.Duration(0)
+	if d, err := time.ParseDuration(reconnect); err == nil && d > 0 {
+		reconnectEvery = d
+	}
 	return assembly.Config{
 		Service: assembly.ServiceConfig{
-			Name: name, Role: role, Addr: addr, ClientID: sc.ClientID, Reconnect: reconnect,
+			Name: name, Role: role, Addr: addr, ClientID: sc.ClientID,
+			Reconnect: reconnect, ReconnectEvery: reconnectEvery,
 		},
 		Protocol: assembly.ProtocolConfig{Framing: "cmd16", Timeout: timeout},
 		Log:      assembly.LogConfig{Level: cfg.Log.Level},
@@ -100,18 +105,19 @@ func Run(ctx context.Context, opts ...Option) error {
 	for _, fn := range opts {
 		fn(&o)
 	}
-	logger := o.logger
-	if logger == nil {
-		logger = assembly.NewLogger(assembly.LogOptions{Level: slog.LevelInfo})
-	}
-
 	// ① 加载配置
 	cfg, err := loadConfig(o.configPath)
 	if err != nil {
 		return err
 	}
-	if cfg.Log.Level != "" {
-		logger = assembly.NewLogger(assembly.LogOptions{Level: parseLevel(cfg.Log.Level)})
+	// 显式注入的 logger 优先；只有未注入时才按配置构造默认 logger
+	logger := o.logger
+	if logger == nil {
+		level := slog.LevelInfo
+		if cfg.Log.Level != "" {
+			level = parseLevel(cfg.Log.Level)
+		}
+		logger = assembly.NewLogger(assembly.LogOptions{Level: level})
 	}
 
 	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
@@ -125,7 +131,7 @@ func Run(ctx context.Context, opts ...Option) error {
 `)
 
 	for _, s := range services {
-		renderServiceAssembly(&b, proj, s)
+		renderServiceAssembly(&b, proj, s, apiSet)
 	}
 
 	b.WriteString(`
@@ -192,9 +198,7 @@ func Run(ctx context.Context, opts ...Option) error {
 }
 
 // MustRun 是 main 的极简入口，失败直接退出。
-func MustRun(opts ...Option) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+func MustRun(ctx context.Context, opts ...Option) {
 	if err := Run(ctx, opts...); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(os.Stderr, "prism:", err)
 		os.Exit(1)
@@ -249,10 +253,10 @@ func parseLevel(v string) slog.Level {
 }
 
 // renderServiceAssembly 为单个服务生成构建代码。
-func renderServiceAssembly(b *strings.Builder, proj *Project, s Service) {
+func renderServiceAssembly(b *strings.Builder, proj *Project, s Service, apiSet map[string]bool) {
 	spec, _ := proj.ProtoByName(s.Proto)
 	varName := "r" + goExported(s.Name)
-	apiRef := spec.APIPkg
+	apiRef := spec.PkgName
 	newSvc := apiRef + ".NewServerService"
 	connExpr := varName + "RT.PeerConn"
 	loginFields := fmt.Sprintf("\t\tLoginCmd:  %s.LoginCmd,\n\t\tLoginKey:  %s.BindKey,\n", apiRef, apiRef)
@@ -281,9 +285,17 @@ func renderServiceAssembly(b *strings.Builder, proj *Project, s Service) {
 		fmt.Fprintf(b, "\t\tcache.WithMaxEntries(cfg.Services[%q].CacheMax),\n", s.Name)
 		fmt.Fprintf(b, "\t\tcache.WithTTL(parseCacheTTL(cfg.Services[%q].Cache)),\n", s.Name)
 		b.WriteString("\t)\n")
-		fmt.Fprintf(b, "\thandles.%s = &p.%s{Out: %sOut, Cache: %sCache, API: %sInst}\n", goExported(s.Name), s.HandleType(), varName, varName, varName)
+		if apiSet[s.Name] {
+			fmt.Fprintf(b, "\thandles.%s = &p.%s{Out: %sOut, Cache: %sCache, API: %sInst}\n", goExported(s.Name), s.HandleType(), varName, varName, varName)
+		} else {
+			fmt.Fprintf(b, "\thandles.%s = &p.%s{Out: %sOut, Cache: %sCache}\n", goExported(s.Name), s.HandleType(), varName, varName)
+		}
 	} else {
-		fmt.Fprintf(b, "\thandles.%s = &p.%s{Out: %sOut, API: %sInst}\n", goExported(s.Name), s.HandleType(), varName, varName)
+		if apiSet[s.Name] {
+			fmt.Fprintf(b, "\thandles.%s = &p.%s{Out: %sOut, API: %sInst}\n", goExported(s.Name), s.HandleType(), varName, varName)
+		} else {
+			fmt.Fprintf(b, "\thandles.%s = &p.%s{Out: %sOut}\n", goExported(s.Name), s.HandleType(), varName)
+		}
 	}
 
 	fatal := "false"

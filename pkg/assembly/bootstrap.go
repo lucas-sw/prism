@@ -318,18 +318,24 @@ func (r *Runtime) Start(ctx context.Context) error {
 	case "client":
 		peer, err := session.Dial(r.transport, r.cfg.Service.Addr, r.wirer, r.framer, r.protocol, r.cfg.Service.ClientID, build)
 		if err != nil {
-			return fmt.Errorf("step start: %w", err)
+			// 配置了重连时，首次拨号失败不是致命错误：
+			// 记录告警后交给重连循环持续退避，直到对端就绪或 ctx 取消。
+			if r.cfg.Service.ReconnectEvery <= 0 {
+				return fmt.Errorf("step start: %w", err)
+			}
+			r.log.Warn("dial failed, will retry", "addr", r.cfg.Service.Addr, "err", err)
+		} else {
+			r.mu.Lock()
+			r.peer = peer
+			r.mu.Unlock()
+			r.log.Info("dial", "addr", r.cfg.Service.Addr, "role", "client", "client_id", r.cfg.Service.ClientID)
 		}
-		r.mu.Lock()
-		r.peer = peer
-		r.mu.Unlock()
 		r.sched.Start()
 		// 未完成登录前不跑周期任务；有 OnReconnect（即需要登录）时先暂停，
 		// 由 OnReconnect 在重新登录成功后恢复。
 		if r.bp.OnReconnect != nil {
 			r.sched.Pause()
 		}
-		r.log.Info("dial", "addr", r.cfg.Service.Addr, "role", "client", "client_id", r.cfg.Service.ClientID)
 		if r.cfg.Service.ReconnectEvery > 0 {
 			go r.reconnectLoop(ctx, build)
 		}
@@ -461,16 +467,14 @@ func (r *Runtime) reconnectLoop(ctx context.Context, build func(*session.Peer) m
 		r.mu.RLock()
 		p := r.peer
 		r.mu.RUnlock()
-		if p == nil {
-			return
+		if p != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-p.Done():
+			}
+			r.log.Warn("disconnect", "client_id", p.ClientID(), "retry_in", backoff.String())
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-p.Done():
-		}
-
-		r.log.Warn("disconnect", "client_id", p.ClientID(), "retry_in", backoff.String())
 		for {
 			select {
 			case <-ctx.Done():

@@ -35,11 +35,6 @@ func generate(root string, verbose bool) error {
 		return err
 	}
 
-	// 清理已删除协议遗留的 api 目录
-	if err := pruneStaleAPI(proj, verbose); err != nil {
-		return err
-	}
-
 	// ④ Check：架构隔离红线
 	violations, err := checkIsolation(proj.Root)
 	if err != nil {
@@ -57,7 +52,7 @@ func generate(root string, verbose bool) error {
 
 // genProtoAPI 调用 protoc 与 protoc-gen-prism 生成单个协议的 api 包。
 func genProtoAPI(proj *Project, p Proto, verbose bool) error {
-	outDir := filepath.Join(proj.Root, "internal", "api", p.Name)
+	outDir := filepath.Join(proj.Root, "apps", p.Name, "proto")
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return err
 	}
@@ -89,14 +84,14 @@ func genProtoAPI(proj *Project, p Proto, verbose bool) error {
 		"-out=" + outDir,
 		"-module=" + proj.Module,
 		"-api-only",
-		"-api-package=" + p.APIPkg,
-		"-api-file=prism.pb.go",
+		"-api-package=" + p.PkgName,
+		"-api-file=" + p.Name + "_prism.go",
 	}
 	if err := runCmd(plugin, genArgs...); err != nil {
 		return fmt.Errorf("%s: protoc-gen-prism: %w", p.Name, err)
 	}
 	if verbose {
-		fmt.Printf("[prism] api %s -> internal/api/%s\n", p.Name, p.Name)
+		fmt.Printf("[prism] api %s -> apps/%s/proto/%s_prism.go\n", p.Name, p.Name, p.Name)
 	}
 	return nil
 }
@@ -132,34 +127,30 @@ func runCmd(name string, args ...string) error {
 
 // assemble 渲染全部生成物与用户骨架。
 func assemble(proj *Project, verbose bool) error {
+	// 跨服接口由 AST 感知：internal/p 下存在 <Title>API 才暴露 API 字段
+	apiSet, err := detectCrossServiceAPIs(proj)
+	if err != nil {
+		return err
+	}
+
 	// 强制覆盖的生成物
-	if err := writeGenerated(filepath.Join(proj.Root, "internal", "p", "prism.go"), renderPrismGo(proj)); err != nil {
+	if err := writeGenerated(filepath.Join(proj.Root, "internal", "p", "prism.go"), renderPrismGo(proj, apiSet)); err != nil {
 		return err
 	}
-	if err := writeGenerated(filepath.Join(proj.Root, "internal", "app", "run.go"), renderAppRun(proj)); err != nil {
-		return err
-	}
-
-	// 仅首次生成的骨架
-	if err := writeIfAbsent(filepath.Join(proj.Root, "internal", "p", "p.go"), renderPUser()); err != nil {
-		return err
-	}
-	mainSrc := strings.Replace(renderMain(), "<MODULE>", proj.Module, 1)
-	if err := writeIfAbsent(filepath.Join(proj.Root, "main.go"), mainSrc); err != nil {
+	if err := writeGenerated(filepath.Join(proj.Root, "internal", "app", "run.go"), renderAppRun(proj, apiSet)); err != nil {
 		return err
 	}
 
+	// 仅首次生成
+	if err := writeIfAbsent(filepath.Join(proj.Root, "main.go"), renderMain(proj.Module)); err != nil {
+		return err
+	}
+	if err := writeIfAbsent(filepath.Join(proj.Root, "internal", "p", "api.go"), renderAPIOverview()); err != nil {
+		return err
+	}
 	for _, s := range sortedServices(proj) {
-		apiPath := filepath.Join(proj.Root, "internal", "p", strings.ToLower(s.GoName())+"_api.go")
-		if err := writeIfAbsent(apiPath, renderAPIInterface(s)); err != nil {
-			return err
-		}
-		svcDir := filepath.Join(proj.Root, "internal", "service", s.Name)
-		if err := os.MkdirAll(svcDir, 0o755); err != nil {
-			return err
-		}
-		svcPath := filepath.Join(svcDir, s.Name+".go")
-		if err := writeIfAbsent(svcPath, renderService(proj, s)); err != nil {
+		appPath := filepath.Join(proj.Root, "apps", s.Name, "app.go")
+		if err := writeIfAbsent(appPath, renderAppGo(proj, s)); err != nil {
 			return err
 		}
 	}
@@ -167,90 +158,18 @@ func assemble(proj *Project, verbose bool) error {
 	if err := ensurePrismTOML(proj); err != nil {
 		return err
 	}
-	if err := warnOrphanServices(proj); err != nil {
+	if err := warnOrphanApps(proj); err != nil {
 		return err
 	}
 	if verbose {
-		fmt.Println("[prism] assemble: internal/p, internal/app, main.go, internal/service/*")
+		fmt.Println("[prism] assemble: internal/p, internal/app, main.go, apps/*/app.go")
 	}
 	return nil
 }
 
-// ensurePrismTOML 为缺失的服务补上运行期配置条目，不覆盖已有值。
-func ensurePrismTOML(proj *Project) error {
-	path := filepath.Join(proj.Root, "prism.toml")
-	data, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	existing := string(data)
-	changed := false
-	for _, s := range sortedServices(proj) {
-		key := "services." + s.Name
-		if hasTOMLSection(existing, key) {
-			continue
-		}
-		var b strings.Builder
-		b.WriteString("\n[" + key + "]\n")
-		if s.Role == "server" {
-			b.WriteString("listen = \"127.0.0.1:19000\"\n")
-		} else {
-			b.WriteString("dial = \"127.0.0.1:19000\"\n")
-			b.WriteString("client_id = \"" + s.Name + "-001\"\n")
-			b.WriteString("reconnect = \"1s\"\n")
-		}
-		b.WriteString("timeout = 5\n")
-		if s.Cache {
-			b.WriteString("cache = \"10m\"\n")
-		}
-		existing += b.String()
-		changed = true
-	}
-	if !changed {
-		return nil
-	}
-	return writeFile(path, existing)
-}
-
-// hasTOMLSection 判断文件中是否存在未被注释的 [section]。
-func hasTOMLSection(content, section string) bool {
-	want := "[" + section + "]"
-	for _, line := range strings.Split(content, "\n") {
-		if strings.TrimSpace(line) == want {
-			return true
-		}
-	}
-	return false
-}
-
-// pruneStaleAPI 删除已移除协议遗留的 internal/api/<old>/ 目录。
-func pruneStaleAPI(proj *Project, verbose bool) error {
-	apiRoot := filepath.Join(proj.Root, "internal", "api")
-	entries, err := os.ReadDir(apiRoot)
-	if err != nil {
-		return nil
-	}
-	keep := map[string]bool{}
-	for _, p := range proj.Protos {
-		keep[p.Name] = true
-	}
-	for _, e := range entries {
-		if !e.IsDir() || keep[e.Name()] {
-			continue
-		}
-		if err := os.RemoveAll(filepath.Join(apiRoot, e.Name())); err != nil {
-			return err
-		}
-		if verbose {
-			fmt.Printf("[prism] 清理已移除协议 internal/api/%s\n", e.Name())
-		}
-	}
-	return nil
-}
-
-// warnOrphanServices 提示不再属于任何协议的服务目录（不自动删除用户代码）。
-func warnOrphanServices(proj *Project) error {
-	svcRoot := filepath.Join(proj.Root, "internal", "service")
+// warnOrphanApps 提示不再属于任何协议的服务目录（不自动删除用户代码）。
+func warnOrphanApps(proj *Project) error {
+	svcRoot := filepath.Join(proj.Root, "apps")
 	entries, err := os.ReadDir(svcRoot)
 	if err != nil {
 		return nil
@@ -267,7 +186,7 @@ func warnOrphanServices(proj *Project) error {
 	}
 	sort.Strings(orphans)
 	for _, name := range orphans {
-		fmt.Fprintf(os.Stderr, "⚠ 服务 %s 已不在 proto/ 中，保留 internal/service/%s 未删除\n", name, name)
+		fmt.Fprintf(os.Stderr, "⚠ 服务 %s 已不在工程中，保留 apps/%s 未删除\n", name, name)
 	}
 	return nil
 }

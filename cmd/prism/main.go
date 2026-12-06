@@ -44,8 +44,8 @@ func usage() {
 
 用法:
   prism init <module>                     初始化工程骨架
-  prism add <name> --role=server|client    新增协议/服务目录
-                [--cache] [--addr=host:port]
+  prism add <name> --role=server|client    新增服务（apps/<name>/）
+                [--cache] [--addr=host:port] [--proto <base>]
   prism gen                               生成协议代码并装配全部服务
   prism check                             校验服务隔离红线
   prism doctor [-install]                 检查工具链（protoc / protoc-gen-go / protoc-gen-prism）
@@ -82,6 +82,7 @@ func cmdAdd(args []string) int {
 	role := fs.String("role", "server", "server|client")
 	cache := fs.Bool("cache", false, "启用该服务的本地缓存")
 	addr := fs.String("addr", "", "监听地址或拨号地址（留空按角色生成默认值）")
+	base := fs.String("proto", "", "派生服务：复用已有服务的协议目录，如 --proto ceis")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
@@ -89,7 +90,7 @@ func cmdAdd(args []string) int {
 		fmt.Fprintf(os.Stderr, "role 必须是 server 或 client，得到 %q\n", *role)
 		return 2
 	}
-	if err := scaffoldAdd(".", name, *role, *cache, *addr); err != nil {
+	if err := scaffoldAdd(".", name, *role, *cache, *addr, *base); err != nil {
 		fmt.Fprintln(os.Stderr, "add 失败:", err)
 		return 1
 	}

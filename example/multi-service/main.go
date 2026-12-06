@@ -1,5 +1,15 @@
 package main
 
-import "example.com/multi-service/internal/app"
+import (
+	"context"
+	"os/signal"
+	"syscall"
 
-func main() { app.MustRun() }
+	"example.com/multi-service/internal/app"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	app.MustRun(ctx)
+}

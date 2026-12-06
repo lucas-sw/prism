@@ -1,8 +1,10 @@
 package assembly
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -305,4 +307,94 @@ func TestReconnectKeepsPausedOnReloginFailure(t *testing.T) {
 		t.Fatal("重新登录失败后调度器必须保持暂停")
 	}
 	_ = srv.Shutdown(context.Background())
+}
+
+// P0：客户端冷启动时对端未就绪，首次拨号失败不应致命，应自动重连。
+func TestClientColdStartRetriesUntilServerUp(t *testing.T) {
+	tr := pnet.NewInProcessTransport()
+	addr := "mem://cold-start"
+
+	cliCfg := mustParse(t, clientTOML)
+	cliCfg.Service.Addr = addr
+	cliCfg.Service.Reconnect = "20ms"
+
+	var logBuf bytes.Buffer
+	cli, err := Build(cliCfg, Blueprint{
+		Protocol:  newStub(0x80, 0x00),
+		Transport: tr,
+		Handlers:  stubHandlers(),
+		Logger:    slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// 对端未监听时启动客户端：不得返回错误
+	if err := cli.Start(ctx); err != nil {
+		t.Fatalf("首次拨号失败不应致命: %v", err)
+	}
+	defer func() { _ = cli.Shutdown(context.Background()) }()
+
+	time.Sleep(80 * time.Millisecond) // 让重连循环退避几轮
+
+	// 延迟拉起服务端
+	srvCfg := mustParse(t, serverTOML)
+	srvCfg.Service.Addr = addr
+	srv, err := Build(srvCfg, Blueprint{
+		Protocol:  newStub(0x80, 0x00),
+		Transport: tr,
+		LoginCmd:  0x00,
+		LoginKey:  func(m proto.Message) string { return m.(*wrapperspb.StringValue).Value },
+		Handlers:  stubHandlers(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Shutdown(context.Background()) }()
+
+	// 客户端应自动连上
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		// 客户端身份在 Dial 时即确定；服务端侧需登录后才绑定，因此以客户端为准
+		if ps := cli.Peers(); len(ps) > 0 && ps[0].ClientID() == "dev" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("客户端未在重连周期内连上服务端:\n%s", logBuf.String())
+}
+
+// P0：重连等待期间取消 ctx 必须立即干净退出。
+func TestClientColdStartCancelDuringBackoff(t *testing.T) {
+	tr := pnet.NewInProcessTransport()
+	cliCfg := mustParse(t, clientTOML)
+	cliCfg.Service.Addr = "mem://cold-cancel"
+	cliCfg.Service.Reconnect = "30ms"
+
+	cli, err := Build(cliCfg, Blueprint{Protocol: newStub(0x80, 0x00), Transport: tr, Handlers: stubHandlers()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := cli.Start(ctx); err != nil {
+		t.Fatalf("首次拨号失败不应致命: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+
+	done := make(chan struct{})
+	go func() {
+		_ = cli.Shutdown(context.Background())
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("取消后 Shutdown 超时（可能存在 goroutine 泄漏）")
+	}
 }

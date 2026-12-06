@@ -34,47 +34,48 @@ type LogConfig struct {
 
 // ServiceConfig 是单个服务的运行期配置。
 type ServiceConfig struct {
-	Proto       string `toml:"proto"`     // 派生实例时指向已有协议目录
-	Listen      string `toml:"listen"`    // server 角色监听地址
-	Dial        string `toml:"dial"`      // client 角色拨号地址
-	ClientID    string `toml:"client_id"` // client 角色身份
-	Reconnect   string `toml:"reconnect"` // client 角色重连间隔
-	Timeout     int    `toml:"timeout"`   // 单次请求超时（秒）
-	Cache       string `toml:"cache"`     // 缓存默认 TTL，留空表示不启用
-	CacheMax    int    `toml:"cache_max"` // 缓存条数上限
-	CacheShards int    `toml:"cache_shards"`
+	Proto       string `toml:"proto"`        // 派生实例时指向已有协议所属服务
+	Listen      string `toml:"listen"`       // server 角色监听地址
+	Dial        string `toml:"dial"`         // client 角色拨号地址
+	ClientID    string `toml:"client_id"`    // client 角色身份
+	Reconnect   string `toml:"reconnect"`    // client 角色重连间隔
+	Timeout     int    `toml:"timeout"`      // 单次请求超时（秒）
+	Cache       string `toml:"cache"`        // 缓存默认 TTL，留空表示不启用
+	CacheMax    int    `toml:"cache_max"`    // 缓存条数上限
+	CacheShards int    `toml:"cache_shards"` // 缓存分片数
 }
 
-// Proto 是一个协议目录。
+// Proto 是一个协议目录（apps/<name>/proto）。
 type Proto struct {
-	Name      string // 目录名，如 ceis
-	Dir       string // proto/ceis
-	ProtoFile string // proto/ceis/ceis.proto
-	TOMLFile  string // proto/ceis/ceis.toml
+	Name      string // 所属服务名，如 ceis
+	AppDir    string // apps/ceis
+	ProtoDir  string // apps/ceis/proto
+	ProtoFile string // apps/ceis/proto/ceis.proto
+	TOMLFile  string // apps/ceis/proto/ceis.toml
 	Role      string // server | client
 	Cache     bool   // 协议声明是否启用缓存
-	PkgName   string // protobuf package，如 ceis
-	APIPkg    string // 生成的 api 包名，如 ceisapi
+	PkgName   string // 生成包名，如 ceispb
 }
 
 // Service 是运行期服务实例（可与 Proto 一对一，也可同协议派生多实例）。
 type Service struct {
-	Name  string // 服务名，如 ceis 或 ogcp_backup
-	Proto string // 关联的协议目录名
-	Role  string // server | client
-	Cache bool   // 是否启用缓存
+	Name   string // 服务名，如 ceis 或 ogcp_backup
+	Proto  string // 关联协议所属服务名
+	AppDir string // apps/<name>
+	Role   string // server | client
+	Cache  bool   // 是否启用缓存
 }
 
-// GoName 返回服务名对应的 Go 导出名，如 ogcp_backup -> OGCPBackup。
+// GoName 返回服务名对应的 Go 导出名，如 ogcp_backup -> OgcpBackup。
 func (s Service) GoName() string { return goExported(s.Name) }
 
-// SvcVar 返回 p 层全局变量名，如 SvcCEIS。
+// SvcVar 返回 p 层全局变量名，如 SvcCeis。
 func (s Service) SvcVar() string { return "Svc" + goExported(s.Name) }
 
-// HandleType 返回 p 层句柄类型名，如 CEISHandle。
+// HandleType 返回 p 层句柄类型名，如 CeisHandle。
 func (s Service) HandleType() string { return goExported(s.Name) + "Handle" }
 
-// APIType 返回跨服业务接口名，如 CEISAPI。
+// APIType 返回跨服业务接口名，如 CeisAPI。
 func (s Service) APIType() string { return goExported(s.Name) + "API" }
 
 // ProtoByName 查找协议。
@@ -101,8 +102,8 @@ func goExported(s string) string {
 	return b.String()
 }
 
-// apiPkg 返回协议对应的 api 包名。
-func apiPkg(protoName string) string { return strings.ToLower(protoName) + "api" }
+// protoPkg 返回协议生成包名，如 ceis -> ceispb。
+func protoPkg(name string) string { return strings.ToLower(name) + "pb" }
 
 // Discover 解析整个工程，构建 ProjectIR。
 func Discover(root string) (*Project, error) {
@@ -151,9 +152,9 @@ func readModule(root string) (string, error) {
 	return "", errors.New("go.mod: module directive not found")
 }
 
-// scanProtos 扫描 proto/<name>/ 目录。
+// scanProtos 扫描 apps/<name>/proto/<name>.proto。
 func scanProtos(root string) ([]Proto, error) {
-	base := filepath.Join(root, "proto")
+	base := filepath.Join(root, "apps")
 	entries, err := os.ReadDir(base)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -167,22 +168,20 @@ func scanProtos(root string) ([]Proto, error) {
 			continue
 		}
 		name := e.Name()
-		dir := filepath.Join(base, name)
-		protoFile := filepath.Join(dir, name+".proto")
-		tomlFile := filepath.Join(dir, name+".toml")
+		appDir := filepath.Join(base, name)
+		protoDir := filepath.Join(appDir, "proto")
+		protoFile := filepath.Join(protoDir, name+".proto")
 		if _, err := os.Stat(protoFile); err != nil {
-			continue
+			continue // 派生实例没有自己的 proto/
 		}
 		pr := Proto{
-			Name: name, Dir: dir, ProtoFile: protoFile, TOMLFile: tomlFile,
-			PkgName: name, APIPkg: apiPkg(name),
+			Name: name, AppDir: appDir, ProtoDir: protoDir,
+			ProtoFile: protoFile, TOMLFile: filepath.Join(protoDir, name+".toml"),
+			PkgName: protoPkg(name),
 		}
-		if f, err := os.Open(tomlFile); err == nil {
+		if f, err := os.Open(pr.TOMLFile); err == nil {
 			var rt routeMeta
 			if _, err := toml.NewDecoder(f).Decode(&rt); err == nil {
-				if rt.Prism.Name != "" {
-					pr.PkgName = rt.Prism.Name
-				}
 				pr.Role = rt.Service.Role
 				pr.Cache = rt.Cache.Enabled
 			}
@@ -199,22 +198,15 @@ func scanProtos(root string) ([]Proto, error) {
 
 // routeMeta 只读取协议 TOML 的少数字段。
 type routeMeta struct {
-	Prism struct {
-		Name string `toml:"name"`
-	} `toml:"prism"`
 	Service struct {
 		Role string `toml:"role"`
 	} `toml:"service"`
 	Cache struct {
-		Enabled    bool   `toml:"enabled"`
-		DefaultTTL string `toml:"default_ttl"`
+		Enabled bool `toml:"enabled"`
 	} `toml:"cache"`
 }
 
 // deriveServices 由协议目录与 [services.<alias>] 派生服务列表。
-//
-// 默认每个 proto/<name>/ 对应同名服务；[services.<alias>] 通过 proto 指定
-// 复用某个协议目录，从而支持同协议多实例。
 func deriveServices(cfg PrismConfig, protos []Proto) []Service {
 	byProto := map[string]Proto{}
 	for _, p := range protos {
@@ -227,29 +219,30 @@ func deriveServices(cfg PrismConfig, protos []Proto) []Service {
 		if seen[name] {
 			return
 		}
+		pr, ok := byProto[proto]
+		if !ok {
+			return
+		}
 		seen[name] = true
-		pr := byProto[proto]
-		out = append(out, Service{Name: name, Proto: proto, Role: pr.Role, Cache: pr.Cache})
+		out = append(out, Service{
+			Name: name, Proto: proto,
+			AppDir: filepath.Join("apps", name),
+			Role:   pr.Role, Cache: pr.Cache,
+		})
 	}
 
-	// 先按配置声明（字典序稳定）
 	names := make([]string, 0, len(cfg.Services))
 	for name := range cfg.Services {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		sc := cfg.Services[name]
-		proto := sc.Proto
+		proto := cfg.Services[name].Proto
 		if proto == "" {
 			proto = name
 		}
-		if _, ok := byProto[proto]; !ok {
-			continue
-		}
 		claim(name, proto)
 	}
-	// 未被配置声明的协议各生成一个同名服务
 	for _, p := range protos {
 		claim(p.Name, p.Name)
 	}
@@ -257,5 +250,22 @@ func deriveServices(cfg PrismConfig, protos []Proto) []Service {
 	return out
 }
 
-// defaultRole 在协议 TOML 缺失时使用；真实角色由协议 TOML 决定。
+// defaultRole 在协议 TOML 缺失时使用。
 const defaultRole = "server"
+
+// sortedServices 返回按名称排序的服务。
+func sortedServices(proj *Project) []Service {
+	out := append([]Service(nil), proj.Services...)
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// hasCache 报告是否存在启用缓存的服务。
+func hasCache(proj *Project) bool {
+	for _, s := range proj.Services {
+		if s.Cache {
+			return true
+		}
+	}
+	return false
+}
