@@ -19,6 +19,15 @@ level = "info"
 [ui]
 addr = "127.0.0.1:19100"
 
+[cache]
+enabled = true
+default_ttl = "10m"
+
+[db]
+enabled = true
+log_sql = true
+slow_threshold = "100ms"
+
 # ---------------------------- 会话 ----------------------------
 
 # 终端登录：deviceSN 即连接身份

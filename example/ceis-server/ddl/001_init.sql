@@ -1,0 +1,45 @@
+-- CEIS 直流充电站：终端、订单、充电过程、告警
+CREATE TABLE IF NOT EXISTS terminals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_sn TEXT NOT NULL UNIQUE,
+    online INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL DEFAULT '',
+    last_seen_ms INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_sn TEXT NOT NULL,
+    order_no TEXT NOT NULL DEFAULT '',
+    gun_no INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL DEFAULT '',
+    start_soc INTEGER NOT NULL DEFAULT 0,
+    stop_soc INTEGER NOT NULL DEFAULT 0,
+    energy_wh INTEGER NOT NULL DEFAULT 0,
+    amount_fen INTEGER NOT NULL DEFAULT 0,
+    started_at_ms INTEGER NOT NULL DEFAULT 0,
+    stopped_at_ms INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_orders_sn ON orders (device_sn, started_at_ms);
+
+CREATE TABLE IF NOT EXISTS charging_samples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_sn TEXT NOT NULL,
+    gun_no INTEGER NOT NULL DEFAULT 0,
+    soc INTEGER NOT NULL DEFAULT 0,
+    voltage REAL NOT NULL DEFAULT 0,
+    current_a REAL NOT NULL DEFAULT 0,
+    power_kw REAL NOT NULL DEFAULT 0,
+    energy_wh INTEGER NOT NULL DEFAULT 0,
+    sampled_at_ms INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS alarms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_sn TEXT NOT NULL,
+    code TEXT NOT NULL,
+    level TEXT NOT NULL DEFAULT '',
+    happened_at_ms INTEGER NOT NULL DEFAULT 0
+);

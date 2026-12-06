@@ -1,6 +1,6 @@
 MODULE  := example.com/ceis-client
 PROTO   := ceis
-CMD     := client
+CMD     := sim
 GOCACHE ?= /tmp/gocache-prism
 BIN     := .bin
 

@@ -1,6 +1,6 @@
 MODULE  := example.com/ceis-server
 PROTO   := ceis
-CMD     := server
+CMD     := patrol
 GOCACHE ?= /tmp/gocache-prism
 BIN     := .bin
 

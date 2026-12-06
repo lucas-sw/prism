@@ -12,13 +12,15 @@ import (
 	"syscall"
 	"time"
 
+	appcache "example.com/ceis-client/cache"
 	client "example.com/ceis-client/gen/ceis/client"
-	"github.com/lucas-sw/prism/pkg/assembly"
-	"github.com/lucas-sw/prism/pkg/session"
 	handlerRemoteCmd "example.com/ceis-client/handler/remote_cmd"
 	handlerSession "example.com/ceis-client/handler/session"
-	"example.com/ceis-pb/ceis"
 	appp "example.com/ceis-client/p"
+	"example.com/ceis-pb/ceis"
+	"github.com/lucas-sw/prism/pkg/assembly"
+	pkgcache "github.com/lucas-sw/prism/pkg/cache"
+	"github.com/lucas-sw/prism/pkg/session"
 )
 
 func main() {
@@ -44,6 +46,9 @@ func main() {
 		cfg.UI.Enabled = false
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	var svc client.Service
 	rt, err := assembly.Build(cfg, assembly.Blueprint{
 		Protocol:  client.Protocol{},
@@ -56,7 +61,7 @@ func main() {
 			logger.Info("relogin ok", "client_id", cfg.Service.ClientID)
 			return nil
 		},
-		Logger:    logger,
+		Logger: logger,
 	})
 	if err != nil {
 		logger.Error("build", "err", err)
@@ -65,9 +70,17 @@ func main() {
 
 	svc = client.NewService(rt.ClientConn(), rt.Egress())
 
+	kv := pkgcache.New(
+		pkgcache.WithShards(cfg.Cache.Shards),
+		pkgcache.WithTTL(cfg.Cache.DefaultTTLDuration),
+		pkgcache.WithMaxEntries(cfg.Cache.MaxEntries),
+	)
+	cacheStore := appcache.New(kv)
+
 	if err := appp.Init(appp.Options{
-		Log: logger,
-		Svc: svc,
+		Log:   logger,
+		Svc:   svc,
+		Cache: cacheStore,
 	}); err != nil {
 		logger.Error("p init", "err", err)
 		os.Exit(1)
@@ -88,9 +101,6 @@ func main() {
 		logger.Error("register tasks", "err", err)
 		os.Exit(1)
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 
 	if err := rt.Start(ctx); err != nil {
 		logger.Error("start", "err", err)

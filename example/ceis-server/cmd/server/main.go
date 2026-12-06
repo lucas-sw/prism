@@ -12,13 +12,18 @@ import (
 	"syscall"
 	"time"
 
+	appcache "example.com/ceis-server/cache"
+	appdb "example.com/ceis-server/db"
+	appddl "example.com/ceis-server/ddl"
 	server "example.com/ceis-server/gen/ceis/server"
-	"github.com/lucas-sw/prism/pkg/assembly"
-	"github.com/lucas-sw/prism/pkg/session"
 	handlerOrder "example.com/ceis-server/handler/order"
 	handlerSession "example.com/ceis-server/handler/session"
 	handlerTelemetry "example.com/ceis-server/handler/telemetry"
 	appp "example.com/ceis-server/p"
+	"github.com/lucas-sw/prism/pkg/assembly"
+	pkgcache "github.com/lucas-sw/prism/pkg/cache"
+	pkgdb "github.com/lucas-sw/prism/pkg/db"
+	"github.com/lucas-sw/prism/pkg/session"
 )
 
 func main() {
@@ -39,6 +44,9 @@ func main() {
 		cfg.UI.Enabled = false
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	rt, err := assembly.Build(cfg, assembly.Blueprint{
 		Protocol:  server.Protocol{},
 		SetupPeer: server.RegisterSeq,
@@ -53,9 +61,36 @@ func main() {
 
 	svc := server.NewService(rt.PeerConn, rt.Egress())
 
+	kv := pkgcache.New(
+		pkgcache.WithShards(cfg.Cache.Shards),
+		pkgcache.WithTTL(cfg.Cache.DefaultTTLDuration),
+		pkgcache.WithMaxEntries(cfg.Cache.MaxEntries),
+	)
+	cacheStore := appcache.New(kv)
+
+	rawDB, err := pkgdb.Open(cfg.DB.DSN,
+		pkgdb.WithLogger(logger),
+		pkgdb.WithLogSQL(cfg.DB.LogSQL),
+		pkgdb.WithSlowThreshold(cfg.DB.SlowThresholdDuration),
+		pkgdb.WithMaxReadConns(cfg.DB.MaxReadConns),
+		pkgdb.WithBusyTimeout(cfg.DB.BusyTimeoutDuration),
+	)
+	if err != nil {
+		logger.Error("open db", "err", err)
+		os.Exit(1)
+	}
+	if err := rawDB.Migrate(ctx, appddl.FS); err != nil {
+		logger.Error("migrate", "err", err)
+		os.Exit(1)
+	}
+	dbStore := appdb.New(rawDB)
+	defer func() { _ = dbStore.Close() }()
+
 	if err := appp.Init(appp.Options{
-		Log: logger,
-		Svc: svc,
+		Log:   logger,
+		Svc:   svc,
+		Cache: cacheStore,
+		DB:    dbStore,
 	}); err != nil {
 		logger.Error("p init", "err", err)
 		os.Exit(1)
@@ -73,9 +108,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	if err := rt.Start(ctx); err != nil {
 		logger.Error("start", "err", err)
 		os.Exit(1)
@@ -89,7 +121,10 @@ func main() {
 	if *selfcheck {
 		var peer *session.Peer
 		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-			if ps := rt.Peers(); len(ps) > 0 { peer = ps[0]; break }
+			if ps := rt.Peers(); len(ps) > 0 {
+				peer = ps[0]
+				break
+			}
 		}
 		if peer == nil {
 			logger.Error("selfcheck: no peer connected")

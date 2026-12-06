@@ -1,16 +1,16 @@
-// Package session 是 session 组的业务实现。
+// Package session 是 CEIS 终端会话：周期心跳与登录。
 package session
 
 import (
 	"context"
+	"time"
 
-	client "example.com/ceis-client/gen/ceis/client"
+	appp "example.com/ceis-client/p"
 	"example.com/ceis-pb/ceis"
 )
 
-// Handlers 实现 Session 组接口。
+// Handlers 实现 SessionTasks。
 type Handlers struct {
-
 	// ClientID 由生成的 main 注入（来自 [service] client_id 或 -device）。
 	ClientID string
 }
@@ -18,20 +18,23 @@ type Handlers struct {
 // New 构造业务实现。
 func New() *Handlers { return &Handlers{} }
 
-// 编译期断言：本组周期任务必须由本类型实现。
-var _ client.SessionTasks = (*Handlers)(nil)
-
-// Init 周期任务的业务形态初始化，由生成的 main 在注册后调用。
+// Init 周期任务初始化。
 func (h *Handlers) Init() {}
 
-// BuildHeartbeatReqDcps 构造本轮要发送的 HeartbeatReqDcps；返回 nil 表示本轮跳过。
+// BuildHeartbeatReqDcps 构造本轮心跳；身份未就绪时跳过。
 func (h *Handlers) BuildHeartbeatReqDcps(ctx context.Context) (*ceis.HeartbeatReqDcps, error) {
 	if h.ClientID == "" {
 		return nil, nil
 	}
-	return &ceis.HeartbeatReqDcps{}, nil
+	return &ceis.HeartbeatReqDcps{
+		EmsState:    ceis.NetworkSateEnum_NET_STATE_ONLINE,
+		CurrentTime: &ceis.DateTime{Millis: uint64(time.Now().UnixMilli())},
+	}, nil
 }
 
-// OnHeartbeatAnsDcps 在收到应答或失败后回调。
+// OnHeartbeatAnsDcps 心跳回执。
 func (h *Handlers) OnHeartbeatAnsDcps(ctx context.Context, ans *ceis.HeartbeatAnsDcps, err error) {
+	if err != nil {
+		appp.Log.Warn("心跳失败", "err", err)
+	}
 }

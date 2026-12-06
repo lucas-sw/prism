@@ -7,13 +7,15 @@ import (
 	"log/slog"
 	"sync"
 
+	appcache "example.com/ceis-client/cache"
 	client "example.com/ceis-client/gen/ceis/client"
 )
 
 // 托管对象：Init 之后只读共享，域内可直接引用。
 var (
-	Log *slog.Logger
-	Svc client.Service
+	Log   *slog.Logger
+	Svc   client.Service
+	Cache *appcache.Store
 )
 
 var (
@@ -23,8 +25,9 @@ var (
 
 // Options 是 Init 的装配入参，仅由 cmd/<role>/main.go 构造。
 type Options struct {
-	Log *slog.Logger
-	Svc client.Service
+	Log   *slog.Logger
+	Svc   client.Service
+	Cache *appcache.Store
 }
 
 // Init 在服务启动任何协程之前完成域内全局对象的唯一一次初始化。
@@ -43,6 +46,7 @@ func Init(opts Options) error {
 		}
 		Log = opts.Log
 		Svc = opts.Svc
+		Cache = opts.Cache
 		initErr = initUser()
 	})
 	if !called {
