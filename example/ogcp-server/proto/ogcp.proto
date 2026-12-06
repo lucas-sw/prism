@@ -112,6 +112,15 @@ message ConnectorStatusBatchReq {
   repeated StatusNotificationReq connectors = 1;
 }
 
+message ConnectorSnapshotReq {
+  string charge_point_id = 1;
+  ConnectionState state = 2;
+  uint32 connector_count = 3;
+  repeated StatusNotificationReq connectors = 4;
+  MeterSample last_sample = 5;
+  Timestamp snapshot_at = 6;
+}
+
 message DiagnosticsLogReq {
   string charge_point_id = 1;
   uint32 upload_id = 2;

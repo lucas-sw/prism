@@ -23,8 +23,8 @@ func TestParseDefaults(t *testing.T) {
 	if c.Log.Level != "info" {
 		t.Fatalf("log level = %q", c.Log.Level)
 	}
-	if c.Service.Device != "" {
-		t.Fatalf("device should default empty: %q", c.Service.Device)
+	if c.Service.ClientID != "" {
+		t.Fatalf("device should default empty: %q", c.Service.ClientID)
 	}
 }
 
@@ -33,13 +33,13 @@ func TestParseClientDevice(t *testing.T) {
 name = "dcps"
 role = "client"
 addr = "127.0.0.1:9000"
-device = "DCPS-001"
+client_id = "DCPS-001"
 `))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Service.Device != "DCPS-001" {
-		t.Fatalf("device = %q", c.Service.Device)
+	if c.Service.ClientID != "DCPS-001" {
+		t.Fatalf("client_id = %q", c.Service.ClientID)
 	}
 }
 

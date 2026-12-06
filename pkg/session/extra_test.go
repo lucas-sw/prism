@@ -9,8 +9,8 @@ import (
 	pnet "example.com/prism/pkg/net"
 )
 
-func TestMaskMatcher(t *testing.T) {
-	m := NewMaskMatcher(0x80, 0x00, 0x03)
+func TestTableMatcher(t *testing.T) {
+	m := NewTableMatcher(map[uint32]uint32{0x00: 0x80, 0x03: 0x83})
 	if !m.IsReply(0x80) || m.IsReply(0x00) {
 		t.Fatal("IsReply")
 	}
@@ -36,7 +36,7 @@ func TestRegistryBindRules(t *testing.T) {
 	c1, c2 := net.Pipe()
 	defer c1.Close()
 	defer c2.Close()
-	m := NewMaskMatcher(0x80, 0x00)
+	m := NewTableMatcher(map[uint32]uint32{0x00: 0x80})
 
 	p1 := newPeer(c1, pnet.LengthPrefixWirer{}, pframe.CmdPrefixFramer{}, m)
 	p2 := newPeer(c2, pnet.LengthPrefixWirer{}, pframe.CmdPrefixFramer{}, m)
@@ -75,7 +75,7 @@ func TestRegistryBindRules(t *testing.T) {
 func TestPeerSendRules(t *testing.T) {
 	c1, c2 := net.Pipe()
 	defer c2.Close()
-	m := NewMaskMatcher(0x80, 0x00)
+	m := NewTableMatcher(map[uint32]uint32{0x00: 0x80})
 	p := newPeer(c1, pnet.LengthPrefixWirer{}, pframe.CmdPrefixFramer{}, m)
 
 	// 未声明的命令：既不是请求也没有应答 → ErrNoReply

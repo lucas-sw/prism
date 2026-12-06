@@ -34,7 +34,7 @@ func main() {
 		logger.Error("load config", "err", err)
 		os.Exit(1)
 	}
-	cfg.Service.Device = *cpID
+	cfg.Service.ClientID = *cpID
 	cfg.UI.Addr = ""
 
 	remote := handlerremote.New(logger)
@@ -44,10 +44,13 @@ func main() {
 	var mu sync.Mutex
 	var svc client.Service
 	var rt *assembly.Runtime
+	snap := &snapshotTask{}
+	hb := &heartbeatTask{}
 	rt, err = assembly.Build(cfg, assembly.Blueprint{
 		Protocol:  client.Protocol{},
 		SetupPeer: client.RegisterSeq,
 		Handlers:  probe.Handlers(),
+		Tasks:     []interaction.Task{hb, snap},
 		Logger:    logger,
 		OnReconnect: func(ctx context.Context, peer *session.Peer) {
 			s := client.NewService(peer, rt.Egress())
@@ -62,6 +65,10 @@ func main() {
 				return
 			}
 			logger.Info("重连后重新注册成功", "cp", *cpID)
+			hb.Set(func(c context.Context) error {
+				_, err := s.Session().HeartbeatReq(c, &ogcp.HeartbeatReq{ChargePointId: *cpID})
+				return err
+			})
 		},
 	})
 	if err != nil {
@@ -102,6 +109,35 @@ func main() {
 			UpdatedAt: &ogcp.Timestamp{Millis: uint64(time.Now().UnixMilli())},
 		})
 	}
+
+	// 心跳：周期 + 有应答
+	hb.Set(func(c context.Context) error {
+		_, err := first.Session().HeartbeatReq(c, &ogcp.HeartbeatReq{ChargePointId: *cpID})
+		return err
+	})
+
+	// 定时单推：每 4s 上报一次连接器快照（单向，不等应答）
+	snap.Set(func(c context.Context) error {
+		mu.Lock()
+		s := svc
+		mu.Unlock()
+		if s == nil {
+			return nil
+		}
+		conns := make([]*ogcp.StatusNotificationReq, 0, *connectors)
+		for i := 1; i <= *connectors; i++ {
+			conns = append(conns, &ogcp.StatusNotificationReq{
+				ConnectorId: uint32(i), Status: ogcp.ConnectorStatus_CONNECTOR_IDLE, ErrorCode: "NoError",
+			})
+		}
+		return s.Telemetry().ConnectorSnapshotReq(c, &ogcp.ConnectorSnapshotReq{
+			ChargePointId:  *cpID,
+			State:          ogcp.ConnectionState_CONN_AVAILABLE,
+			ConnectorCount: uint32(*connectors),
+			Connectors:     conns,
+			SnapshotAt:     &ogcp.Timestamp{Millis: uint64(time.Now().UnixMilli())},
+		})
+	})
 
 	tick := time.NewTicker(*every)
 	defer tick.Stop()
@@ -195,4 +231,56 @@ func runTransaction(ctx context.Context, svc client.Service, log *slog.Logger, c
 	}); err != nil {
 		log.Warn("结算上报失败", "err", err)
 	}
+}
+
+// snapshotTask 是定时单推任务：每 4s 发一次连接器快照，不等应答。
+type snapshotTask struct {
+	mu   sync.Mutex
+	fn   func(context.Context) error
+}
+
+func (t *snapshotTask) Name() string { return "connector-snapshot" }
+
+func (t *snapshotTask) Interval() time.Duration { return 4 * time.Second }
+
+func (t *snapshotTask) Set(fn func(context.Context) error) {
+	t.mu.Lock()
+	t.fn = fn
+	t.mu.Unlock()
+}
+
+func (t *snapshotTask) Run(c *interaction.Context) error {
+	t.mu.Lock()
+	fn := t.fn
+	t.mu.Unlock()
+	if fn == nil {
+		return nil
+	}
+	return fn(c.Ctx())
+}
+
+// heartbeatTask 是周期心跳任务（有应答），间隔取自 proto 的 periodic 声明。
+type heartbeatTask struct {
+	mu  sync.Mutex
+	fn  func(context.Context) error
+}
+
+func (t *heartbeatTask) Name() string { return "heartbeat" }
+
+func (t *heartbeatTask) Interval() time.Duration { return 3 * time.Second }
+
+func (t *heartbeatTask) Set(fn func(context.Context) error) {
+	t.mu.Lock()
+	t.fn = fn
+	t.mu.Unlock()
+}
+
+func (t *heartbeatTask) Run(c *interaction.Context) error {
+	t.mu.Lock()
+	fn := t.fn
+	t.mu.Unlock()
+	if fn == nil {
+		return nil
+	}
+	return fn(c.Ctx())
 }

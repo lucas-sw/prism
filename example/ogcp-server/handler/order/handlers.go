@@ -41,7 +41,7 @@ func (h *Handlers) AuthorizeReq(c *interaction.Context, req *ogcp.AuthorizeReq) 
 	ref := fmt.Sprintf("AUTH-%05d", h.auth)
 	h.mu.Unlock()
 
-	h.Log.Info("业务: 授权校验", "cp", c.DeviceID, "idTag", req.IdTag, "connector", req.ConnectorId, "ref", ref)
+	h.Log.Info("业务: 授权校验", "cp", c.ClientID, "idTag", req.IdTag, "connector", req.ConnectorId, "ref", ref)
 	return &ogcp.AuthorizeAns{Result: ogcp.RequestResult_REQUEST_ACCEPTED, AuthRef: ref}, nil
 }
 
@@ -49,13 +49,13 @@ func (h *Handlers) StartTransactionReq(c *interaction.Context, req *ogcp.StartTr
 	h.mu.Lock()
 	h.txSeq++
 	tx := &Transaction{
-		ID: h.txSeq, CP: c.DeviceID, Connector: req.ConnectorId,
+		ID: h.txSeq, CP: c.ClientID, Connector: req.ConnectorId,
 		IDTag: req.IdTag, MeterStart: req.MeterStartWh, StartedAt: time.Now(),
 	}
 	h.txs[tx.ID] = tx
 	h.mu.Unlock()
 
-	h.Log.Info("业务: 开始交易", "tx", tx.ID, "cp", c.DeviceID,
+	h.Log.Info("业务: 开始交易", "tx", tx.ID, "cp", c.ClientID,
 		"connector", req.ConnectorId, "idTag", req.IdTag, "meterStart", req.MeterStartWh)
 	return &ogcp.StartTransactionAns{TransactionId: tx.ID, Result: ogcp.RequestResult_REQUEST_ACCEPTED}, nil
 }
@@ -79,7 +79,7 @@ func (h *Handlers) StopTransactionReq(c *interaction.Context, req *ogcp.StopTran
 }
 
 func (h *Handlers) TransactionSettledReq(c *interaction.Context, req *ogcp.TransactionSettledReq) error {
-	h.Log.Info("业务: 交易结算", "cp", c.DeviceID, "tx", req.TransactionId,
+	h.Log.Info("业务: 交易结算", "cp", c.ClientID, "tx", req.TransactionId,
 		"total", fmt.Sprintf("%.3fkWh", float64(req.TotalWh)/1000),
 		"cost", fmt.Sprintf("%.2f", float64(req.TotalCost)/100),
 		"duration", time.Duration(req.DurationS)*time.Second)

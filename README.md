@@ -6,6 +6,8 @@
 
 **声明式物联网通讯框架 · 一份 proto + 一份 TOML，生成整条协议链路**
 
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 [![Go](https://img.shields.io/badge/Go-1.21+-00ADD8?logo=go&logoColor=white)](https://go.dev)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Tests](https://img.shields.io/badge/tests-8%20packages%20passing-brightgreen)]()
@@ -32,9 +34,9 @@ group     = "remote_cmd"
 initiator = "server"
 req_cmd   = 0x40
 req_msg   = "RemoteStartTransactionReq"
-resp_cmd  = 0xC0
+resp_cmd  = 0xC0            # 任意指定，不必是掩码关系
 resp_msg  = "RemoteStartTransactionAns"
-seq_field = "request_id"     # 并发请求按业务流水号配对
+seq_field = "request_id"    # 并发请求按业务流水号配对
 ```
 
 ---
@@ -143,7 +145,7 @@ make build        # 自动 protoc + 生成 + 编译
 ```
 proto/ogcp.toml
 ├── [prism]              ← 生成器读：角色、掩码、命令路由
-│   ├── roles / reply_mask / framing
+│   ├── roles / framing
 │   ├── [prism.client] / [prism.server]
 │   └── [[command]] × N
 └── [service] / [protocol] / [log] / [ui]   ← 运行时读
@@ -159,7 +161,7 @@ proto/ogcp.toml
 | `seq_field` | 并发配对用的业务流水号 |
 | `periodic = "3s"` | 自动生成定时任务（心跳等） |
 
-生成期会做 **8 项强校验**（消息存在、seq 类型一致、命令号唯一、掩码一致、分组白名单、应答完整性…），任何一条不满足直接失败。
+生成期会做 **7 项强校验**（消息存在、seq 类型一致、命令号唯一、分组白名单、应答完整性…），任何一条不满足直接失败。
 
 ---
 

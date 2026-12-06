@@ -12,56 +12,59 @@ type Matcher interface {
 	ReplyOf(reqCmd uint32) (replyCmd uint32, ok bool)
 }
 
-// MaskMatcher 用异或掩码判定应答：
+// TableMatcher 用显式配对表判定应答：每条命令自己声明收发关系。
 //
-//	resp_cmd = req_cmd ^ Mask（0x80 时 0xCC ^ 0x80 == 0x4C）
-//
-// 仅靠掩码无法区分「请求」与「应答」，因此必须同时提供请求命令号集合：
-// IsReply(c) 为真当且仅当 c^Mask 是已知请求，且 c 本身不是已知请求。
-type MaskMatcher struct {
-	Mask     uint32
-	Requests map[uint32]struct{}
+// 不使用掩码，因此任意命令号组合都能表达。
+type TableMatcher struct {
+	requests  map[uint32]struct{} // 全部请求号
+	replyOf   map[uint32]uint32   // 请求号 → 应答号
+	requestOf map[uint32]uint32   // 应答号 → 请求号
 }
 
-// NewMaskMatcher 由请求命令号列表构造。
-func NewMaskMatcher(mask uint32, requests ...uint32) *MaskMatcher {
-	m := &MaskMatcher{Mask: mask, Requests: make(map[uint32]struct{}, len(requests))}
-	for _, c := range requests {
-		m.Requests[c] = struct{}{}
+// NewTableMatcher 由「请求号 → 应答号」表构造；配对为 0 表示该请求无应答。
+func NewTableMatcher(pairs map[uint32]uint32) *TableMatcher {
+	m := &TableMatcher{
+		requests:  make(map[uint32]struct{}, len(pairs)),
+		replyOf:   make(map[uint32]uint32, len(pairs)),
+		requestOf: make(map[uint32]uint32, len(pairs)),
+	}
+	for req, resp := range pairs {
+		m.requests[req] = struct{}{}
+		if resp != 0 {
+			m.replyOf[req] = resp
+			m.requestOf[resp] = req
+		}
 	}
 	return m
 }
 
-func (m *MaskMatcher) isRequest(cmd uint32) bool {
-	_, ok := m.Requests[cmd]
+func (m *TableMatcher) isRequest(cmd uint32) bool {
+	_, ok := m.requests[cmd]
 	return ok
 }
 
 // IsReply 实现 Matcher。
-func (m *MaskMatcher) IsReply(cmd uint32) bool {
+func (m *TableMatcher) IsReply(cmd uint32) bool {
 	if m.isRequest(cmd) {
 		return false
 	}
-	return m.isRequest(cmd ^ m.Mask)
+	_, ok := m.requestOf[cmd]
+	return ok
 }
 
 // RequestOf 实现 Matcher。
-func (m *MaskMatcher) RequestOf(replyCmd uint32) (uint32, bool) {
-	if !m.IsReply(replyCmd) {
-		return 0, false
-	}
-	return replyCmd ^ m.Mask, true
+func (m *TableMatcher) RequestOf(replyCmd uint32) (uint32, bool) {
+	req, ok := m.requestOf[replyCmd]
+	return req, ok
 }
 
 // ReplyOf 实现 Matcher。
-func (m *MaskMatcher) ReplyOf(reqCmd uint32) (uint32, bool) {
-	if !m.isRequest(reqCmd) {
-		return 0, false
-	}
-	return reqCmd ^ m.Mask, true
+func (m *TableMatcher) ReplyOf(reqCmd uint32) (uint32, bool) {
+	resp, ok := m.replyOf[reqCmd]
+	return resp, ok
 }
 
 // String 便于诊断。
-func (m *MaskMatcher) String() string {
-	return fmt.Sprintf("MaskMatcher(mask=0x%02X, requests=%d)", m.Mask, len(m.Requests))
+func (m *TableMatcher) String() string {
+	return fmt.Sprintf("TableMatcher(requests=%d, pairs=%d)", len(m.requests), len(m.replyOf))
 }

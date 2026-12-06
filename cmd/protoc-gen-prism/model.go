@@ -47,7 +47,7 @@ type Command struct {
 type roleRuntime struct {
 	Name      string `toml:"name"`
 	Addr      string `toml:"addr"`
-	Device    string `toml:"device"`
+	ClientID  string `toml:"client_id"`
 	Reconnect string `toml:"reconnect"`
 	Timeout   int    `toml:"timeout"`
 	LogLevel  string `toml:"log_level"`
@@ -78,7 +78,7 @@ type FieldInfo struct {
 type RuntimeDefaults struct {
 	Name      string
 	Addr      string
-	Device    string
+	ClientID  string
 	Reconnect string
 	Timeout   int
 	LogLevel  string
@@ -97,7 +97,6 @@ type EnumValue struct {
 type Protocol struct {
 	Source    string
 	Roles     []string
-	ReplyMask uint32
 	Framing   string
 
 	PkgName string
@@ -179,12 +178,11 @@ func (p *Protocol) commandsFor(role, direction, group string) []Command {
 type routeTable struct {
 	Prism struct {
 		Roles     []string `toml:"roles"`
-		ReplyMask uint32   `toml:"reply_mask"`
 		Framing   string   `toml:"framing"`
 		// 运行时参数（可选）：合并到生成的角色配置中
 		Name      string `toml:"name"`
 		Addr      string `toml:"addr"`
-		Device    string `toml:"device"`
+		ClientID  string `toml:"client_id"`
 		Reconnect string `toml:"reconnect"`
 		Timeout   int    `toml:"timeout"`
 		LogLevel  string `toml:"log_level"`
@@ -243,9 +241,6 @@ func buildModel(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*Protocol
 	if len(cfg.Prism.Roles) == 0 {
 		return nil, fmt.Errorf("prism/gen: protocol.roles is required")
 	}
-	if cfg.Prism.ReplyMask == 0 {
-		return nil, fmt.Errorf("prism/gen: protocol.reply_mask is required")
-	}
 	if cfg.Prism.Framing == "" {
 		cfg.Prism.Framing = "cmd16"
 	}
@@ -269,14 +264,13 @@ func buildModel(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*Protocol
 	r := cfg.Prism
 	p := &Protocol{
 		Runtime: RuntimeDefaults{
-			Name: r.Name, Addr: r.Addr, Device: r.Device, Reconnect: r.Reconnect,
+			Name: r.Name, Addr: r.Addr, ClientID: r.ClientID, Reconnect: r.Reconnect,
 			Timeout: r.Timeout, LogLevel: r.LogLevel, UIAddr: r.UIAddr,
 			Client: r.ClientRole, Server: r.ServerRole,
 		},
 		Enums:     enums,
 		Source:    fd.GetName(),
 		Roles:     cfg.Prism.Roles,
-		ReplyMask: cfg.Prism.ReplyMask,
 		Framing:   cfg.Prism.Framing,
 		PkgName:   pkgName,
 		PkgPath:   pkgPath,
@@ -285,7 +279,7 @@ func buildModel(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*Protocol
 	seenReq := map[uint32]string{}
 	seenResp := map[uint32]string{}
 	for _, rc := range cfg.Command {
-		if err := validateRoute(rc, cfg.Prism.ReplyMask); err != nil {
+		if err := validateRoute(rc); err != nil {
 			return nil, err
 		}
 		reqMd, ok := msgs[rc.ReqMsg]
@@ -400,7 +394,7 @@ func buildModel(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*Protocol
 	return p, nil
 }
 
-func validateRoute(rc routeConfig, mask uint32) error {
+func validateRoute(rc routeConfig) error {
 	if _, ok := allowedGroups[rc.Group]; !ok {
 		return fmt.Errorf("prism/gen: group %q not allowed (session|telemetry|order|remote_cmd)", rc.Group)
 	}
@@ -418,9 +412,6 @@ func validateRoute(rc routeConfig, mask uint32) error {
 	}
 	if rc.RespCmd == 0 || rc.RespMsg == "" {
 		return fmt.Errorf("prism/gen: %s must declare resp_cmd and resp_msg, or set no_reply", rc.ReqMsg)
-	}
-	if got := rc.ReqCmd ^ mask; got != rc.RespCmd {
-		return fmt.Errorf("prism/gen: %s resp_cmd 0x%02X != req_cmd^mask 0x%02X", rc.ReqMsg, rc.RespCmd, got)
 	}
 	return nil
 }

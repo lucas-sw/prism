@@ -41,8 +41,8 @@ type Blueprint struct {
 	Middleware  []interaction.Middleware
 
 	// 在线状态回调：框架只提供事件，不做持久化补传。
-	OnOnline  func(device string)
-	OnOffline func(device string)
+	OnOnline  func(clientID string)
+	OnOffline func(clientID string)
 }
 
 // Steps 是精简后的装配步骤（5 步）。
@@ -91,15 +91,21 @@ func Build(cfg Config, bp Blueprint) (*Runtime, error) {
 	}); ok {
 		periodic = pr.Periodic()
 	}
+	oneway := map[uint32]bool{}
 	meta := map[uint32]interaction.CommandMeta{}
 	if m, ok := bp.Protocol.(interface {
 		Meta() map[uint32]interaction.CommandMeta
 	}); ok {
 		meta = m.Meta()
+		for cmd, cm := range meta {
+			if cm.NoReply {
+				oneway[cmd] = true
+			}
+		}
 	}
 	hook := bp.Hook
 	if hook == nil {
-		hook = NewSlogHook(logger, periodic)
+		hook = NewSlogHook(logger, periodic, oneway)
 	}
 	uiState := ui.NewState(periodic)
 	if cfg.UI.Addr != "" {
@@ -186,7 +192,7 @@ func (r *Runtime) banner() {
 		"app", r.cfg.Service.Name,
 		"role", r.cfg.Service.Role,
 		"addr", r.cfg.Service.Addr,
-		"device", r.cfg.Service.Device,
+		"client_id", r.cfg.Service.ClientID,
 		"commands", cmds,
 		"hook", "slog",
 		"steps", len(Steps),
@@ -206,7 +212,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 				body = msg
 			}
 			r.hook.OnFrame(interaction.Event{
-				Dir: "in", Cmd: f.Cmd, Seq: f.Seq, Device: f.Device,
+				Dir: "in", Cmd: f.Cmd, Seq: f.Seq, ClientID: f.ClientID,
 				Msg: interaction.MessageName(body), Body: body,
 			})
 		})
@@ -223,7 +229,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 				if pipe == nil {
 					return nil, interaction.ErrUnknownCommand
 				}
-				c := interaction.NewContext(parent, p, f.Device, f.Cmd, f.Seq, f.Payload)
+				c := interaction.NewContext(parent, p, f.ClientID, f.Cmd, f.Seq, f.Payload)
 				if err := pipe.Serve(c); err != nil {
 					return nil, err
 				}
@@ -242,7 +248,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 							body = msg
 						}
 						r.hook.OnFrame(interaction.Event{
-							Dir: "out", Cmd: replyCmd, Seq: f.Seq, Device: p.Device(),
+							Dir: "out", Cmd: replyCmd, Seq: f.Seq, ClientID: p.ClientID(),
 							Msg: interaction.MessageName(body), Body: body, Dur: time.Since(start),
 						})
 					}
@@ -264,7 +270,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 		r.sched.Pause() // 登录成功前不跑定时任务
 		r.log.Info("listen", "addr", srv.Addr(), "role", "server")
 	case "client":
-		peer, err := session.Dial(r.transport, r.cfg.Service.Addr, r.wirer, r.framer, r.protocol, r.cfg.Service.Device, build)
+		peer, err := session.Dial(r.transport, r.cfg.Service.Addr, r.wirer, r.framer, r.protocol, r.cfg.Service.ClientID, build)
 		if err != nil {
 			return fmt.Errorf("step start: %w", err)
 		}
@@ -272,7 +278,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 		r.peer = peer
 		r.mu.Unlock()
 		r.sched.Start()
-		r.log.Info("dial", "addr", r.cfg.Service.Addr, "role", "client", "device", r.cfg.Service.Device)
+		r.log.Info("dial", "addr", r.cfg.Service.Addr, "role", "client", "client_id", r.cfg.Service.ClientID)
 		if r.cfg.Service.ReconnectEvery > 0 {
 			go r.reconnectLoop(ctx, build)
 		}
@@ -289,7 +295,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 
 func (r *Runtime) onLogin(p *session.Peer, device string) {
 	r.sched.Resume()
-	r.log.Info("online", "device", device)
+	r.log.Info("online", "client_id", device)
 	if r.bp.OnOnline != nil {
 		r.bp.OnOnline(device)
 	}
@@ -297,11 +303,11 @@ func (r *Runtime) onLogin(p *session.Peer, device string) {
 
 func (r *Runtime) onDisconnect(p *session.Peer) {
 	r.sched.Pause()
-	device := p.Device()
+	device := p.ClientID()
 	if r.ui != nil {
-		r.ui.DropDevice(device)
+		r.ui.DropClient(device)
 	}
-	r.log.Info("offline", "device", device)
+	r.log.Info("offline", "client_id", device)
 	if device != "" && r.bp.OnOffline != nil {
 		r.bp.OnOffline(device)
 	}
@@ -344,11 +350,11 @@ func (r *Runtime) Peers() []*session.Peer {
 }
 
 // To 按设备身份寻址。
-func (r *Runtime) To(deviceID string) (*session.Peer, bool) { return r.reg.To(deviceID) }
+func (r *Runtime) To(clientID string) (*session.Peer, bool) { return r.reg.To(clientID) }
 
 // Peer 按设备身份取连接；不在线返回 ErrOffline。
-func (r *Runtime) Peer(deviceID string) (*session.Peer, error) {
-	p, ok := r.reg.To(deviceID)
+func (r *Runtime) Peer(clientID string) (*session.Peer, error) {
+	p, ok := r.reg.To(clientID)
 	if !ok {
 		return nil, session.ErrOffline
 	}
@@ -414,14 +420,14 @@ func (r *Runtime) reconnectLoop(ctx context.Context, build func(*session.Peer) m
 		case <-p.Done():
 		}
 
-		r.log.Warn("disconnect", "device", p.Device(), "retry_in", backoff.String())
+		r.log.Warn("disconnect", "client_id", p.ClientID(), "retry_in", backoff.String())
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-time.After(backoff):
 			}
-			np, err := session.Dial(r.transport, r.cfg.Service.Addr, r.wirer, r.framer, r.protocol, r.cfg.Service.Device, build)
+			np, err := session.Dial(r.transport, r.cfg.Service.Addr, r.wirer, r.framer, r.protocol, r.cfg.Service.ClientID, build)
 			if err != nil {
 				backoff *= 2
 				if backoff > 5*time.Second {
@@ -434,7 +440,7 @@ func (r *Runtime) reconnectLoop(ctx context.Context, build func(*session.Peer) m
 			r.peer = np
 			r.mu.Unlock()
 			backoff = base
-			r.log.Info("reconnected", "addr", r.cfg.Service.Addr, "device", np.Device())
+			r.log.Info("reconnected", "addr", r.cfg.Service.Addr, "client_id", np.ClientID())
 			if r.bp.OnReconnect != nil {
 				r.bp.OnReconnect(ctx, np)
 			}

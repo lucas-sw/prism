@@ -17,6 +17,7 @@ import (
 type slogHook struct {
 	log      *slog.Logger
 	periodic map[uint32]time.Duration
+	oneway   map[uint32]bool
 
 	mu    sync.Mutex
 	pulse map[uint32]*beatTrack
@@ -29,8 +30,9 @@ type beatTrack struct {
 }
 
 func (h *slogHook) OnFrame(e interaction.Event) {
+	// 只有「周期 + 有应答」才按心跳渲染；周期单向仍走普通帧日志。
 	if h.periodic != nil {
-		if period, ok := h.periodic[e.Cmd]; ok && period > 0 {
+		if period, ok := h.periodic[e.Cmd]; ok && period > 0 && !h.oneway[e.Cmd] {
 			h.pulseLine(e, period)
 			return
 		}
@@ -45,7 +47,7 @@ func (h *slogHook) OnFrame(e interaction.Event) {
 		"dir", e.Dir,
 		"cmd", fmt.Sprintf("0x%02X", e.Cmd),
 		"msg_name", e.Msg,
-		"device", e.Device,
+		"client_id", e.ClientID,
 		"seq", e.Seq,
 		"dur_ms", float64(e.Dur.Microseconds())/1000.0,
 		"outcome", outcome,
@@ -97,7 +99,7 @@ func (h *slogHook) pulseLine(e interaction.Event, period time.Duration) {
 		"interval", intervalStr,
 		"bpm", fmt.Sprintf("%.1f", bpm),
 		"jitter", jitterStr,
-		"device", e.Device,
+		"client_id", e.ClientID,
 		"dir", e.Dir,
 		"cmd", fmt.Sprintf("0x%02X", e.Cmd),
 		"dur_ms", float64(e.Dur.Microseconds())/1000.0,
@@ -122,6 +124,6 @@ func stddev(xs []float64) float64 {
 
 // NewSlogHook 暴露默认日志 Hook，便于业务组合。
 // periodic 为空时退化为普通 frame 日志。
-func NewSlogHook(log *slog.Logger, periodic map[uint32]time.Duration) interaction.Hook {
-	return &slogHook{log: log, periodic: periodic}
+func NewSlogHook(log *slog.Logger, periodic map[uint32]time.Duration, oneway map[uint32]bool) interaction.Hook {
+	return &slogHook{log: log, periodic: periodic, oneway: oneway}
 }

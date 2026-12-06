@@ -36,7 +36,7 @@ type fakeConn struct {
 	sent    [][]byte
 }
 
-func (f *fakeConn) Device() string { return "dev-1" }
+func (f *fakeConn) ClientID() string { return "dev-1" }
 
 func (f *fakeConn) Call(_ context.Context, _ uint32, _ uint64, _ []byte) ([]byte, error) {
 	n := f.calls.Add(1)

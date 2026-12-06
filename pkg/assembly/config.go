@@ -26,7 +26,7 @@ type ServiceConfig struct {
 	Name      string `toml:"name"`
 	Role      string `toml:"role"` // server | client
 	Addr      string `toml:"addr"`
-	Device    string `toml:"device"`    // 客户端本端身份；服务端留空，由 bind 写入
+	ClientID  string `toml:"client_id"` // 客户端唯一业务身份；服务端留空，由 bind 写入
 	Reconnect string `toml:"reconnect"` // 客户端断线重拨间隔，如 "1s"；"0" 关闭
 
 	ReconnectEvery time.Duration `toml:"-"`

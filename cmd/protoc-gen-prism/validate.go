@@ -7,9 +7,6 @@ func validate(p *Protocol) error {
 	if len(p.Roles) == 0 {
 		return fmt.Errorf("%s: protocol.roles is empty", p.Source)
 	}
-	if p.ReplyMask == 0 {
-		return fmt.Errorf("%s: protocol.reply_mask must be non-zero", p.Source)
-	}
 
 	seen := make(map[uint32]string, len(p.Commands))
 	for _, c := range p.Commands {
@@ -19,11 +16,7 @@ func validate(p *Protocol) error {
 		}
 		seen[c.Code] = c.Name
 
-		// 2. reply_of 与 reply_mask 冲突
-		if c.IsReply && c.ReplyOf != c.Code^p.ReplyMask {
-			return fmt.Errorf("%s: %s reply_of=0x%02X conflicts with reply_mask 0x%02X (expected 0x%02X)",
-				p.Source, c.Name, c.ReplyOf, p.ReplyMask, c.Code^p.ReplyMask)
-		}
+		// 2. 应答号允许共用：暂不区分，由业务自行保证语义
 	}
 
 	for _, c := range p.Commands {

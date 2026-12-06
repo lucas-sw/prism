@@ -23,7 +23,7 @@ type pair struct {
 func newPair(t *testing.T, reqs []uint32, build func(*session.Peer) map[uint32]session.HandlerFunc) pair {
 	t.Helper()
 	tr := pnet.NewInProcessTransport()
-	matcher := session.NewMaskMatcher(0x80, reqs...)
+	matcher := session.NewTableMatcher(table(reqs))
 
 	srv, err := session.Listen(tr, addr, pnet.LengthPrefixWirer{}, pframe.CmdPrefixFramer{}, matcher, build)
 	if err != nil {
@@ -188,4 +188,13 @@ func TestOrderedShutdown(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("shutdown did not finish")
 	}
+}
+
+// table 由请求号列表生成「请求 → 应答」表（应答号 = 请求号 ^ 0x80）。
+func table(reqs []uint32) map[uint32]uint32 {
+	m := make(map[uint32]uint32, len(reqs))
+	for _, r := range reqs {
+		m[r] = r ^ 0x80
+	}
+	return m
 }

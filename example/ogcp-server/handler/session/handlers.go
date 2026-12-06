@@ -68,15 +68,15 @@ func (h *Handlers) HeartbeatReq(c *interaction.Context, req *ogcp.HeartbeatReq) 
 
 func (h *Handlers) StatusNotificationReq(c *interaction.Context, req *ogcp.StatusNotificationReq) error {
 	h.mu.Lock()
-	info := h.cps[c.DeviceID]
+	info := h.cps[c.ClientID]
 	if info == nil {
 		info = &cpInfo{Connectors: map[uint32]ogcp.ConnectorStatus{}}
-		h.cps[c.DeviceID] = info
+		h.cps[c.ClientID] = info
 	}
 	info.Connectors[req.ConnectorId] = req.Status
 	h.mu.Unlock()
 
-	h.Log.Info("业务: 状态变更", "cp", c.DeviceID,
+	h.Log.Info("业务: 状态变更", "cp", c.ClientID,
 		"connector", req.ConnectorId, "status", req.Status.String(), "error", req.ErrorCode)
 	return nil
 }

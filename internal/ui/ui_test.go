@@ -19,10 +19,10 @@ func TestUIStateRecordSnapshot(t *testing.T) {
 	st := newUIState()
 	st.periodic = map[uint32]time.Duration{0x03: 2 * time.Second}
 
-	st.record(interaction.Event{Dir: "in", Cmd: 0x03, Msg: "hb", Device: "D1", Dur: time.Millisecond})
-	st.record(interaction.Event{Dir: "in", Cmd: 0x03, Msg: "hb", Device: "D1", Dur: time.Millisecond})
-	st.record(interaction.Event{Dir: "in", Cmd: 0x07, Msg: "apps", Device: "D2", Dur: 2 * time.Millisecond})
-	st.record(interaction.Event{Dir: "out", Cmd: 0x87, Msg: "appsAns", Device: "D2", Dur: 3 * time.Millisecond, Err: errBoom})
+	st.record(interaction.Event{Dir: "in", Cmd: 0x03, Msg: "hb", ClientID: "D1", Dur: time.Millisecond})
+	st.record(interaction.Event{Dir: "in", Cmd: 0x03, Msg: "hb", ClientID: "D1", Dur: time.Millisecond})
+	st.record(interaction.Event{Dir: "in", Cmd: 0x07, Msg: "apps", ClientID: "D2", Dur: 2 * time.Millisecond})
+	st.record(interaction.Event{Dir: "out", Cmd: 0x87, Msg: "appsAns", ClientID: "D2", Dur: 3 * time.Millisecond, Err: errBoom})
 
 	st.mu.Lock()
 	if len(st.events) != 4 {
@@ -60,10 +60,10 @@ func TestUIStateRecordSnapshot(t *testing.T) {
 	}
 }
 
-func TestUIDropDevice(t *testing.T) {
+func TestUIDropClient(t *testing.T) {
 	st := newUIState()
-	st.record(interaction.Event{Dir: "in", Cmd: 1, Device: "A"})
-	st.record(interaction.Event{Dir: "in", Cmd: 1, Device: "B"})
+	st.record(interaction.Event{Dir: "in", Cmd: 1, ClientID: "A"})
+	st.record(interaction.Event{Dir: "in", Cmd: 1, ClientID: "B"})
 	st.dropDevice("A")
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -111,5 +111,5 @@ func TestCompactBody(t *testing.T) {
 
 func TestUIDeviceDropNil(t *testing.T) {
 	var u *Server
-	u.DropDevice("x") // 不应 panic
+	u.DropClient("x") // 不应 panic
 }

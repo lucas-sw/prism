@@ -27,7 +27,7 @@ type SeqExtractor func(payload []byte) (uint64, bool)
 type Frame struct {
 	Cmd     uint32
 	Seq     uint64
-	Device  string
+	ClientID string
 	Payload []byte
 }
 
@@ -81,13 +81,13 @@ func (p *Peer) start(handlers map[uint32]HandlerFunc) {
 func (p *Peer) Done() <-chan struct{} { return p.done }
 
 // Device 返回连接持有的设备身份（服务端由 Bind 写入，客户端由 Dial 注入）。
-func (p *Peer) Device() string {
+func (p *Peer) ClientID() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.key
 }
 
-func (p *Peer) setDevice(k string) {
+func (p *Peer) setClientID(k string) {
 	p.mu.Lock()
 	p.key = k
 	p.mu.Unlock()
@@ -169,7 +169,7 @@ func (p *Peer) readLoop() {
 			obs := p.observer
 			p.mu.Unlock()
 			if obs != nil {
-				obs(Frame{Cmd: cmd, Seq: seq, Device: p.Device(), Payload: payload})
+				obs(Frame{Cmd: cmd, Seq: seq, ClientID: p.ClientID(), Payload: payload})
 			}
 			p.deliver(cmd, seq, payload)
 			continue
@@ -180,7 +180,7 @@ func (p *Peer) readLoop() {
 		p.mu.Unlock()
 		if h != nil {
 			p.inflight.Add(1)
-			go p.serve(Frame{Cmd: cmd, Seq: seq, Device: p.Device(), Payload: payload}, h)
+			go p.serve(Frame{Cmd: cmd, Seq: seq, ClientID: p.ClientID(), Payload: payload}, h)
 		}
 	}
 }

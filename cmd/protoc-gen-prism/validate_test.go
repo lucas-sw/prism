@@ -6,7 +6,7 @@ func protoWith(cmds ...Command) *Protocol {
 	p := &Protocol{
 		Source:    "test.proto",
 		Roles:     []string{"client", "server"},
-		ReplyMask: 0x80,
+		
 		PkgName:   "testv1",
 		PkgPath:   "example.com/prism/internal/pb/testv1",
 		Commands:  cmds,
@@ -42,15 +42,6 @@ func TestValidateDuplicateCode(t *testing.T) {
 	}
 }
 
-func TestValidateReplyMaskConflict(t *testing.T) {
-	p := protoWith(
-		Command{Name: "Req", Code: 0x10, Initiator: "client", Group: "g"},
-		Command{Name: "Ans", Code: 0x80, Initiator: "server", Group: "g", IsReply: true, ReplyOf: 0x10},
-	)
-	if err := validate(p); err == nil {
-		t.Fatal("expected reply_mask conflict")
-	}
-}
 
 func TestValidateNoReplyWithReply(t *testing.T) {
 	p := protoWith(

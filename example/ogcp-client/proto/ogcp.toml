@@ -7,13 +7,12 @@
 
 [prism]
 roles      = ["client", "server"]
-reply_mask = 0x80
 framing    = "cmd16"
 
 
 [prism.client]
 name      = "ogcp-cp"
-device    = "CP-0001"
+client_id = "CP-0001"
 reconnect = "1s"
 ui_addr   = "127.0.0.1:19301"
 
@@ -27,7 +26,7 @@ ui_addr   = "127.0.0.1:19300"
 name = "ogcp-cp"
 role = "client"
 addr = "127.0.0.1:19200"
-device = "CP-0001"
+client_id = "CP-0001"
 reconnect = "1s"
 
 [protocol]
@@ -87,6 +86,15 @@ initiator = "client"
 req_cmd   = 0x22
 req_msg   = "DiagnosticsLogReq"
 no_reply  = true
+
+# 周期 + 单向：定时推送连接器快照（既不等应答，也由框架定时触发）
+[[command]]
+group     = "telemetry"
+initiator = "client"
+req_cmd   = 0x23
+req_msg   = "ConnectorSnapshotReq"
+no_reply  = true
+periodic  = "4s"
 
 # ---------------------------- order ----------------------------
 [[command]]

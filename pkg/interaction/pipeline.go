@@ -60,7 +60,7 @@ func (p *Pipeline) Serve(c *Context) error {
 		Dir:    "in",
 		Cmd:    c.Cmd,
 		Seq:    c.Seq,
-		Device: c.DeviceID,
+		ClientID: c.ClientID,
 		Msg:    MessageName(c.Req),
 		Body:   c.Req,
 		Dur:    time.Since(start),

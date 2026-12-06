@@ -37,7 +37,7 @@ func main() {
 	}
 
 	if *device != "" {
-		cfg.Service.Device = *device
+		cfg.Service.ClientID = *device
 	}
 	if *noUI {
 		cfg.UI.Addr = ""
@@ -46,6 +46,7 @@ func main() {
 	probe := client.NewService(nil, interaction.NewEgress(client.Protocol{}, 5*time.Second, interaction.RetryPolicy{}, nil))
 	probe.RegisterRemoteCmdHandler(handlerRemoteCmd.New(logger))
 	heartbeatReqTask := &client.HeartbeatReqTask{}
+	connectorSnapshotReqTask := &client.ConnectorSnapshotReqTask{}
 
 	var rt *assembly.Runtime
 	var svc client.Service
@@ -53,17 +54,20 @@ func main() {
 		Protocol:  client.Protocol{},
 		SetupPeer: client.RegisterSeq,
 		Handlers:  probe.Handlers(),
-		Tasks:     []interaction.Task{heartbeatReqTask},
+		Tasks:     []interaction.Task{heartbeatReqTask, connectorSnapshotReqTask},
 		OnReconnect: func(ctx context.Context, peer *session.Peer) {
 			svc = client.NewService(peer, rt.Egress())
-			if _, err := svc.Session().BootNotificationReq(ctx, &ogcp.BootNotificationReq{ChargePointId: cfg.Service.Device}); err != nil {
+			if _, err := svc.Session().BootNotificationReq(ctx, &ogcp.BootNotificationReq{ChargePointId: cfg.Service.ClientID}); err != nil {
 				logger.Error("重连登录失败", "err", err)
 				return
 			}
-			logger.Info("重连成功", "device", cfg.Service.Device)
+			logger.Info("重连成功", "device", cfg.Service.ClientID)
 			heartbeatReqTask.Send = func(c context.Context) error {
 				_, err := svc.Session().HeartbeatReq(c, &ogcp.HeartbeatReq{})
 				return err
+			}
+			connectorSnapshotReqTask.Send = func(c context.Context) error {
+				return svc.Telemetry().ConnectorSnapshotReq(c, &ogcp.ConnectorSnapshotReq{})
 			}
 		},
 		Logger:    logger,
@@ -87,14 +91,17 @@ func main() {
 	}()
 
 	svc = client.NewService(rt.Peers()[0], rt.Egress())
-	if _, err := svc.Session().BootNotificationReq(ctx, &ogcp.BootNotificationReq{ChargePointId: cfg.Service.Device}); err != nil {
+	if _, err := svc.Session().BootNotificationReq(ctx, &ogcp.BootNotificationReq{ChargePointId: cfg.Service.ClientID}); err != nil {
 		logger.Error("login", "err", err)
 		os.Exit(1)
 	}
-	logger.Info("login ok", "device", cfg.Service.Device)
+	logger.Info("login ok", "device", cfg.Service.ClientID)
 	heartbeatReqTask.Send = func(ctx context.Context) error {
 		_, err := svc.Session().HeartbeatReq(ctx, &ogcp.HeartbeatReq{})
 		return err
+	}
+	connectorSnapshotReqTask.Send = func(ctx context.Context) error {
+		return svc.Telemetry().ConnectorSnapshotReq(ctx, &ogcp.ConnectorSnapshotReq{})
 	}
 
 	if *selfcheck {

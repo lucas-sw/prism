@@ -21,7 +21,6 @@ message ReportReq { uint32 terminal = 1; }
 
 const fixtureToml = `[prism]
 roles = ["client", "server"]
-reply_mask = 0x80
 framing = "cmd16"
 
 [[command]]
@@ -165,9 +164,9 @@ func TestRunGenBadConfig(t *testing.T) {
 		"bad_group":     strings.Replace(fixtureToml, `group = "session"`, `group = "scheduler"`, 1),
 		"bad_msg":       strings.Replace(fixtureToml, `req_msg = "LoginReq"`, `req_msg = "Nope"`, 1),
 		"bad_seq":       strings.Replace(fixtureToml, `seq_field = "msg_id"`, `seq_field = "nope"`, 1),
-		"bad_mask":      strings.Replace(fixtureToml, "resp_cmd = 0x80", "resp_cmd = 0x81", 1),
+		
 		"incomplete":    strings.Replace(fixtureToml, "resp_msg = \"LoginAns\"", "", 1),
-		"no_roles":      "[prism]\nreply_mask=0x80\n",
+		"no_roles":      "[prism]\n",
 		"bad_framing":   strings.Replace(fixtureToml, `framing = "cmd16"`, `framing = "envelope"`, 1),
 		"bad_initiator": strings.Replace(fixtureToml, `initiator = "client"`, `initiator = "gateway"`, 1),
 	}

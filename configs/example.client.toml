@@ -3,7 +3,7 @@
 name    = "my-client"        # 日志与横幅里的服务名
 role    = "client"           # client | server
 addr    = "127.0.0.1:9000"   # 对端地址
-device  = "DEVICE-001"       # 本端设备身份；服务端配置删除此行
+client_id = "CLIENT-001"      # 客户端唯一业务身份；服务端配置删除此行
 
 [protocol]
 framing = "cmd16"            # 目前仅支持 cmd16（2 字节长度 + 1 字节命令 + 载荷）

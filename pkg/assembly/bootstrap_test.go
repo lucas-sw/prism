@@ -176,8 +176,8 @@ addr = "mem://hook"
 	if ev.Cmd != 0x00 {
 		t.Fatalf("hook event = %+v", ev)
 	}
-	if ev.Device != "" && ev.Device != "dev-9" {
-		t.Fatalf("device = %q", ev.Device)
+	if ev.ClientID != "" && ev.ClientID != "dev-9" {
+		t.Fatalf("device = %q", ev.ClientID)
 	}
 }
 

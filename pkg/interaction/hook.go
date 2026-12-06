@@ -11,7 +11,7 @@ type Event struct {
 	Dir    string // in | out
 	Cmd    uint32
 	Seq    uint64
-	Device string
+	ClientID string
 	Msg    string
 	Body   proto.Message // 请求/应答消息体，可为 nil
 	Dur    time.Duration

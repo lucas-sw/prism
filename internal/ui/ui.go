@@ -27,7 +27,7 @@ type uiEvent struct {
 	Dir     string    `json:"dir"`
 	Cmd     uint32    `json:"cmd"`
 	Msg     string    `json:"msg"`
-	Device  string    `json:"device"`
+	ClientID string    `json:"client_id"`
 	Seq     uint64    `json:"seq"`
 	DurMs   float64   `json:"dur_ms"`
 	Outcome string    `json:"outcome"`
@@ -87,7 +87,7 @@ func (u *uiState) record(e interaction.Event) {
 	defer u.mu.Unlock()
 
 	ev := uiEvent{
-		At: time.Now(), Dir: e.Dir, Cmd: e.Cmd, Msg: e.Msg, Device: e.Device,
+		At: time.Now(), Dir: e.Dir, Cmd: e.Cmd, Msg: e.Msg, ClientID: e.ClientID,
 		Seq: e.Seq, DurMs: float64(e.Dur.Microseconds()) / 1000, Outcome: "ok",
 	}
 	if e.Err != nil {
@@ -102,11 +102,11 @@ func (u *uiState) record(e interaction.Event) {
 	u.events = append(u.events, ev)
 
 	u.names[e.Cmd] = e.Msg
-	if e.Device != "" {
-		d := u.devices[e.Device]
+	if e.ClientID != "" {
+		d := u.devices[e.ClientID]
 		if d == nil {
 			d = &uiDevice{}
-			u.devices[e.Device] = d
+			u.devices[e.ClientID] = d
 		}
 		d.Frames++
 		d.Last = ev.At
@@ -129,8 +129,8 @@ func (u *uiState) record(e interaction.Event) {
 		p.Beats++
 
 		// 设备维度按各自的击拍时间算间隔，避免多设备混算
-		if e.Device != "" {
-			if d := u.devices[e.Device]; d != nil {
+		if e.ClientID != "" {
+			if d := u.devices[e.ClientID]; d != nil {
 				if !d.LastBeat.IsZero() {
 					ms := float64(now.Sub(d.LastBeat).Microseconds()) / 1000
 					d.Intervals = append(d.Intervals, ms)
@@ -221,7 +221,7 @@ func (u *Server) Start(addr string) error {
 }
 
 // dropDevice 让面板立刻移除离线设备。
-func (u *Server) DropDevice(id string) {
+func (u *Server) DropClient(id string) {
 	if u == nil || id == "" {
 		return
 	}

@@ -31,20 +31,20 @@ func (r *PeerRegistry) Remove(p *Peer) {
 			break
 		}
 	}
-	if k := p.Device(); k != "" && r.byID[k] == p {
+	if k := p.ClientID(); k != "" && r.byID[k] == p {
 		delete(r.byID, k)
 	}
 }
 
 // Bind 把设备身份绑定到连接。重复绑定、空身份均被拒绝。
-func (r *PeerRegistry) Bind(p *Peer, deviceID string) error {
-	if deviceID == "" {
+func (r *PeerRegistry) Bind(p *Peer, clientID string) error {
+	if clientID == "" {
 		return ErrReservedKey
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if old := r.byID[deviceID]; old != nil && old != p {
+	if old := r.byID[clientID]; old != nil && old != p {
 		select {
 		case <-old.Done():
 			// 旧连接已断开，允许接替
@@ -52,19 +52,19 @@ func (r *PeerRegistry) Bind(p *Peer, deviceID string) error {
 			return ErrKeyInUse
 		}
 	}
-	if cur := p.Device(); cur != "" && cur != deviceID {
+	if cur := p.ClientID(); cur != "" && cur != clientID {
 		return ErrKeyInUse
 	}
-	r.byID[deviceID] = p
-	p.setDevice(deviceID)
+	r.byID[clientID] = p
+	p.setClientID(clientID)
 	return nil
 }
 
 // To 按设备身份寻址。
-func (r *PeerRegistry) To(deviceID string) (*Peer, bool) {
+func (r *PeerRegistry) To(clientID string) (*Peer, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	p, ok := r.byID[deviceID]
+	p, ok := r.byID[clientID]
 	return p, ok
 }
 

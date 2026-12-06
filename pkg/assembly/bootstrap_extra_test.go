@@ -42,7 +42,7 @@ level = "info"
 name = "cli"
 role = "client"
 addr = "mem://rt"
-device = "dev"
+client_id = "dev"
 reconnect = "50ms"
 [protocol]
 framing = "cmd16"

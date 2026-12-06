@@ -212,7 +212,6 @@ func renderProtocol(p *Protocol, role string) string {
 	b.WriteString("\t\"example.com/prism/pkg/session\"\n")
 	b.WriteString(")\n\n")
 
-	fmt.Fprintf(&b, "// ReplyMask 来自文件级注解。\nconst ReplyMask uint32 = 0x%02X\n\n", p.ReplyMask)
 
 	b.WriteString("// NewMessage 按命令号构造空消息（编译期工厂，零反射）。\nfunc NewMessage(cmd uint32) proto.Message {\n\tswitch cmd {\n")
 	for _, c := range p.Commands {
@@ -248,9 +247,31 @@ func renderProtocol(p *Protocol, role string) string {
 
 	b.WriteString("func isRequest(cmd uint32) bool { _, ok := requests[cmd]; return ok }\n\n")
 	b.WriteString("// Protocol 实现 session.Matcher 与 interaction.Codec。\ntype Protocol struct{}\n\n")
-	b.WriteString("func (Protocol) IsReply(cmd uint32) bool {\n\tif isRequest(cmd) {\n\t\treturn false\n\t}\n\treturn isRequest(cmd ^ ReplyMask)\n}\n\n")
-	b.WriteString("func (Protocol) RequestOf(replyCmd uint32) (uint32, bool) {\n\tif !(Protocol{}).IsReply(replyCmd) {\n\t\treturn 0, false\n\t}\n\treturn replyCmd ^ ReplyMask, true\n}\n\n")
-	b.WriteString("func (Protocol) ReplyOf(reqCmd uint32) (uint32, bool) {\n\tif !isRequest(reqCmd) {\n\t\treturn 0, false\n\t}\n\treturn reqCmd ^ ReplyMask, true\n}\n\n")
+	b.WriteString("var (\n\trequestSet = map[uint32]struct{}{\n")
+	for _, c := range p.Commands {
+		if !c.IsReply {
+			fmt.Fprintf(&b, "\t\t0x%02X: {},\n", c.Code)
+		}
+	}
+	b.WriteString("\t}\n\tpairs = map[uint32]uint32{\n")
+	for _, c := range p.Commands {
+		if !c.IsReply {
+			var resp uint32
+			if c.HasReply {
+				if r, ok := p.ReplyOf(c.Code); ok {
+					resp = r
+				}
+			}
+			fmt.Fprintf(&b, "\t\t0x%02X: 0x%02X,\n", c.Code, resp)
+		}
+	}
+	b.WriteString("\t}\n)\n\n")
+
+	b.WriteString("// Matcher 用显式配对表判定应答（无掩码）。\n")
+	b.WriteString("func (Protocol) Matcher() session.Matcher { return session.NewTableMatcher(pairs) }\n\n")
+	b.WriteString("func (Protocol) IsReply(cmd uint32) bool {\n\tif _, ok := requestSet[cmd]; ok {\n\t\treturn false\n\t}\n\tfor _, resp := range pairs {\n\t\tif resp == cmd {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}\n\n")
+	b.WriteString("func (Protocol) RequestOf(replyCmd uint32) (uint32, bool) {\n\tfor req, resp := range pairs {\n\t\tif resp != 0 && resp == replyCmd {\n\t\t\treturn req, true\n\t\t}\n\t}\n\treturn 0, false\n}\n\n")
+	b.WriteString("func (Protocol) ReplyOf(reqCmd uint32) (uint32, bool) {\n\tresp, ok := pairs[reqCmd]\n\tif !ok || resp == 0 {\n\t\treturn 0, false\n\t}\n\treturn resp, true\n}\n\n")
 
 	b.WriteString("// Decode 解码本端会收到的请求。\nfunc (Protocol) Decode(cmd uint32, payload []byte) (proto.Message, error) {\n\tvar m proto.Message\n\tswitch cmd {\n")
 	for _, c := range p.Commands {
@@ -661,7 +682,7 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 	b.WriteString("\tlogger := assembly.NewLogger(assembly.LogOptions{Level: slog.LevelInfo})\n\n")
 	b.WriteString("\tcfg, err := assembly.Load(*cfgPath)\n\tif err != nil {\n\t\tlogger.Error(\"load config\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n\n")
 	if role == "client" {
-		b.WriteString("\tif *device != \"\" {\n\t\tcfg.Service.Device = *device\n\t}\n")
+		b.WriteString("\tif *device != \"\" {\n\t\tcfg.Service.ClientID = *device\n\t}\n")
 	}
 	b.WriteString("\tif *noUI {\n\t\tcfg.UI.Addr = \"\"\n\t}\n\n")
 	egress := fmt.Sprintf("interaction.NewEgress(%s.Protocol{}, 5*time.Second, interaction.RetryPolicy{}, nil)", role)
@@ -706,11 +727,16 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 		bind := bindCommand(p)
 		b.WriteString("\t\tOnReconnect: func(ctx context.Context, peer *session.Peer) {\n")
 		fmt.Fprintf(&b, "\t\t\tsvc = %s.NewService(peer, rt.Egress())\n", role)
-		fmt.Fprintf(&b, "\t\t\tif _, err := svc.%s().%s(ctx, &%s.%s{%s: cfg.Service.Device}); err != nil {\n", groupAPI(bind.Group), bind.GoName, p.PkgName, bind.GoName, goField(bind.Bind))
+		fmt.Fprintf(&b, "\t\t\tif _, err := svc.%s().%s(ctx, &%s.%s{%s: cfg.Service.ClientID}); err != nil {\n", groupAPI(bind.Group), bind.GoName, p.PkgName, bind.GoName, goField(bind.Bind))
 		b.WriteString("\t\t\t\tlogger.Error(\"重连登录失败\", \"err\", err)\n\t\t\t\treturn\n\t\t\t}\n")
-		b.WriteString("\t\t\tlogger.Info(\"重连成功\", \"device\", cfg.Service.Device)\n")
+		b.WriteString("\t\t\tlogger.Info(\"重连成功\", \"device\", cfg.Service.ClientID)\n")
 		for _, c := range periodicCommands(p, role) {
-			fmt.Fprintf(&b, "\t\t\t%s.Send = func(c context.Context) error {\n\t\t\t\t_, err := svc.%s().%s(c, &%s.%s{})\n\t\t\t\treturn err\n\t\t\t}\n", taskVar(c), groupAPI(c.Group), c.GoName, p.PkgName, c.GoName)
+			lines := periodicCall(p, c, "c")
+			fmt.Fprintf(&b, "\t\t\t%s.Send = func(c context.Context) error {\n\t\t\t\t%s\n", taskVar(c), lines[0])
+			if !c.NoReply {
+				fmt.Fprintf(&b, "\t\t\t\t%s\n", lines[1])
+			}
+			b.WriteString("\t\t\t}\n")
 		}
 		b.WriteString("\t\t},\n")
 	}
@@ -727,12 +753,17 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 			fmt.Fprintf(&b, "\tsvc := %s.NewService(rt.Peers()[0], rt.Egress())\n", role)
 		}
 		if bind != nil {
-			fmt.Fprintf(&b, "\tif _, err := svc.%s().%s(ctx, &%s.%s{%s: cfg.Service.Device}); err != nil {\n", groupAPI(bind.Group), bind.GoName, p.PkgName, bind.GoName, goField(bind.Bind))
+			fmt.Fprintf(&b, "\tif _, err := svc.%s().%s(ctx, &%s.%s{%s: cfg.Service.ClientID}); err != nil {\n", groupAPI(bind.Group), bind.GoName, p.PkgName, bind.GoName, goField(bind.Bind))
 			b.WriteString("\t\tlogger.Error(\"login\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n")
-			b.WriteString("\tlogger.Info(\"login ok\", \"device\", cfg.Service.Device)\n")
+			b.WriteString("\tlogger.Info(\"login ok\", \"device\", cfg.Service.ClientID)\n")
 		}
 		for _, c := range periodic {
-			fmt.Fprintf(&b, "\t%s.Send = func(ctx context.Context) error {\n\t\t_, err := svc.%s().%s(ctx, &%s.%s{})\n\t\treturn err\n\t}\n", taskVar(c), groupAPI(c.Group), c.GoName, p.PkgName, c.GoName)
+			lines := periodicCall(p, c, "ctx")
+			fmt.Fprintf(&b, "\t%s.Send = func(ctx context.Context) error {\n\t\t%s\n", taskVar(c), lines[0])
+			if !c.NoReply {
+				fmt.Fprintf(&b, "\t\t%s\n", lines[1])
+			}
+			b.WriteString("\t}\n")
 		}
 		if hasSelfCheck(p, role) {
 			b.WriteString("\n\tif *selfcheck {\n\t\tif !report(\"SELFCHECK client\", " + role + ".SelfCheck(ctx, svc)) {\n\t\t\tos.Exit(1)\n\t\t}\n\t\treturn\n\t}\n")
@@ -830,7 +861,7 @@ func renderConfig(p *Protocol, role, module string) string {
 	fmt.Fprintf(&b, "role = %q\n", role)
 	fmt.Fprintf(&b, "addr = %q\n", addr)
 	if role == "client" {
-		fmt.Fprintf(&b, "device = %q\n", pick(rr.Device, r.Device, "DEVICE-001"))
+		fmt.Fprintf(&b, "device = %q\n", pick(rr.ClientID, r.ClientID, "DEVICE-001"))
 		fmt.Fprintf(&b, "reconnect = %q\n", pick(rr.Reconnect, r.Reconnect, "1s"))
 	}
 	b.WriteString("\n[protocol]\n")
@@ -1002,4 +1033,13 @@ func renderSelfCheck(p *Protocol, role string) string {
 	}
 	b.WriteString("\treturn out\n}\n")
 	return b.String()
+}
+
+// periodicCall 返回周期任务的两行调用体（不含缩进）。
+func periodicCall(p *Protocol, c Command, ctxVar string) [2]string {
+	call := fmt.Sprintf("svc.%s().%s(%s, &%s.%s{})", groupAPI(c.Group), c.GoName, ctxVar, p.PkgName, c.GoName)
+	if c.NoReply {
+		return [2]string{"return " + call, "}"}
+	}
+	return [2]string{"_, err := " + call, "return err"}
 }

@@ -44,7 +44,7 @@ func (e *Egress) Call(ctx context.Context, conn Conn, cmd uint32, req, resp prot
 	seq := e.codec.Seq(cmd, req)
 	start := time.Now()
 	err := e.call(ctx, conn, cmd, seq, req, resp)
-	e.hook.OnFrame(Event{Dir: "out", Cmd: cmd, Seq: seq, Device: conn.Device(), Msg: MessageName(req), Body: req, Dur: time.Since(start), Err: err})
+	e.hook.OnFrame(Event{Dir: "out", Cmd: cmd, Seq: seq, ClientID: conn.ClientID(), Msg: MessageName(req), Body: req, Dur: time.Since(start), Err: err})
 	return err
 }
 
@@ -84,7 +84,7 @@ func (e *Egress) Send(ctx context.Context, conn Conn, cmd uint32, req proto.Mess
 	if err == nil {
 		err = conn.Send(cmd, seq, payload)
 	}
-	e.hook.OnFrame(Event{Dir: "out", Cmd: cmd, Seq: seq, Device: conn.Device(), Msg: MessageName(req), Body: req, Dur: time.Since(start), Err: err})
+	e.hook.OnFrame(Event{Dir: "out", Cmd: cmd, Seq: seq, ClientID: conn.ClientID(), Msg: MessageName(req), Body: req, Dur: time.Since(start), Err: err})
 	return err
 }
 
@@ -95,6 +95,6 @@ func (e *Egress) Reply(ctx context.Context, conn Conn, cmd uint32, resp proto.Me
 	if err == nil {
 		err = conn.Send(cmd, 0, payload)
 	}
-	e.hook.OnFrame(Event{Dir: "out", Cmd: cmd, Device: conn.Device(), Msg: MessageName(resp), Body: resp, Dur: time.Since(start), Err: err})
+	e.hook.OnFrame(Event{Dir: "out", Cmd: cmd, ClientID: conn.ClientID(), Msg: MessageName(resp), Body: resp, Dur: time.Since(start), Err: err})
 	return err
 }

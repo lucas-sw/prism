@@ -89,10 +89,10 @@ func (s *Server) WaitPeer(ctx context.Context) (*Peer, error) {
 }
 
 // Bind 绑定设备身份。
-func (s *Server) Bind(p *Peer, deviceID string) error { return s.reg.Bind(p, deviceID) }
+func (s *Server) Bind(p *Peer, clientID string) error { return s.reg.Bind(p, clientID) }
 
 // To 按设备身份寻址。
-func (s *Server) To(deviceID string) (*Peer, bool) { return s.reg.To(deviceID) }
+func (s *Server) To(clientID string) (*Peer, bool) { return s.reg.To(clientID) }
 
 // StopAccept 停止接收新连接（有序关闭第 1 步）。
 func (s *Server) StopAccept() error {
@@ -136,7 +136,7 @@ func Dial(t pnet.Transport, addr string, w pnet.Wirer, f pframe.Framer, m Matche
 		return nil, err
 	}
 	p := newPeer(conn, w, f, m)
-	p.setDevice(device)
+	p.setClientID(device)
 	p.start(build(p))
 	return p, nil
 }

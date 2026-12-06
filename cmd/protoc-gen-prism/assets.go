@@ -14,7 +14,6 @@ type schemaDoc struct {
 	Proto       string          `json:"proto"`
 	GeneratedAt string          `json:"generated_at"`
 	Source      string          `json:"source"`
-	ReplyMask   uint32          `json:"reply_mask"`
 	Framing     string          `json:"framing"`
 	Roles       []string        `json:"roles"`
 	Groups      []string        `json:"groups"`
@@ -46,7 +45,6 @@ func renderSchema(p *Protocol) ([]byte, error) {
 		Proto:       protoDirName(p.Source),
 		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
 		Source:      p.Source,
-		ReplyMask:   p.ReplyMask,
 		Framing:     p.Framing,
 		Roles:       p.Roles,
 		Commands:    []schemaCommand{},
@@ -162,7 +160,7 @@ func renderFlow(p *Protocol) ([]byte, error) {
 
 		expect := map[string]any{"no_reply": true}
 		if c.HasReply {
-			expect = map[string]any{"reply_cmd": c.Code ^ p.ReplyMask, "timeout_ms": 1000}
+			expect = map[string]any{"reply_cmd": replyCode(p, c), "timeout_ms": 1000}
 		}
 		sample := exampleOf(c.ReqFields, p.Enums, c.Bind)
 
@@ -176,7 +174,7 @@ func renderFlow(p *Protocol) ([]byte, error) {
 				"type": "concurrent_send", "from": c.Initiator, "cmd": c.Code, "count": 5,
 				"payload": sample,
 				"seq":     map[string]any{"field": c.Seq, "values": vals},
-				"expect":  map[string]any{"reply_cmd": c.Code ^ p.ReplyMask, "match": "seq", "all_ok": true},
+				"expect":  map[string]any{"reply_cmd": replyCode(p, c), "match": "seq", "all_ok": true},
 			})
 		default:
 			steps = append(steps, map[string]any{
@@ -201,6 +199,14 @@ func renderFlow(p *Protocol) ([]byte, error) {
 		"teardown": map[string]any{"stop": []string{"client", "server"}, "clear": []string{"stubs", "ephemeral"}},
 	}
 	return json.MarshalIndent(flow, "", "  ")
+}
+
+// replyCode 返回请求对应的应答号，无应答返回 0。
+func replyCode(p *Protocol, c Command) uint32 {
+	if r, ok := p.ReplyOf(c.Code); ok {
+		return r
+	}
+	return 0
 }
 
 func loginCode(p *Protocol) uint32 {

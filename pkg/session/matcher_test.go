@@ -6,8 +6,8 @@ import (
 	"example.com/prism/pkg/session"
 )
 
-func TestMaskMatcherXOR(t *testing.T) {
-	m := session.NewMaskMatcher(0x80, 0x00, 0x03, 0x06, 0x0C, 0xCC, 0xCF)
+func TestTableMatcherExplicit(t *testing.T) {
+	m := session.NewTableMatcher(map[uint32]uint32{0x00: 0x80, 0x03: 0x83, 0x06: 0, 0x0C: 0x8C, 0xCC: 0x4C, 0xCF: 0x4F})
 
 	cases := []struct {
 		req, reply uint32

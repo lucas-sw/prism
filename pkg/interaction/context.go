@@ -14,14 +14,14 @@ import (
 type Conn interface {
 	Call(ctx context.Context, cmd uint32, seq uint64, payload []byte) ([]byte, error)
 	Send(cmd uint32, seq uint64, payload []byte) error
-	Device() string
+	ClientID() string
 }
 
 // Context 是一次交互的统一上下文。
 type Context struct {
 	Base       context.Context
 	Conn       Conn
-	DeviceID   string
+	ClientID   string
 	Cmd        uint32
 	Seq        uint64
 	RawPayload []byte
@@ -34,14 +34,14 @@ type Context struct {
 }
 
 // NewContext 构造一次交互上下文。
-func NewContext(parent context.Context, conn Conn, deviceID string, cmd uint32, seq uint64, payload []byte) *Context {
+func NewContext(parent context.Context, conn Conn, clientID string, cmd uint32, seq uint64, payload []byte) *Context {
 	if parent == nil {
 		parent = context.Background()
 	}
 	return &Context{
 		Base:       parent,
 		Conn:       conn,
-		DeviceID:   deviceID,
+		ClientID:   clientID,
 		Cmd:        cmd,
 		Seq:        seq,
 		RawPayload: payload,
