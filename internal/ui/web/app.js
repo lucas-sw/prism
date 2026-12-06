@@ -20,8 +20,8 @@ function jsonHtml(p){
 }
 function dirLabel(dir, role){
  const clientSide = role === 'client';
- if(dir === 'out') return clientSide ? 'DCPS → CEIS' : 'CEIS → DCPS';
- return clientSide ? 'CEIS → DCPS' : 'DCPS → CEIS';
+ const up = (clientSide && dir === 'out') || (!clientSide && dir === 'in');
+ return up ? 'CP → CSMS' : 'CSMS → CP';
 }
 function hex2(c){return '0x'+c.toString(16).toUpperCase().padStart(2,'0')}
 function cmdPair(req,resp){

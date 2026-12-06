@@ -1,0 +1,211 @@
+syntax = "proto3";
+
+package ogcp;
+
+option go_package = "example.com/ogcp-server/internal/pb/ogcp;ogcp";
+
+// ---------------------------------------------------------------------------
+// 基础类型
+// ---------------------------------------------------------------------------
+
+message Timestamp {
+  uint64 millis = 1;
+}
+
+enum ConnectionState {
+  CONN_DEFAULT = 0;
+  CONN_BOOTING = 1;
+  CONN_AVAILABLE = 2;
+  CONN_CHARGING = 3;
+  CONN_FAULTED = 4;
+  CONN_UNAVAILABLE = 5;
+}
+
+enum ConnectorStatus {
+  CONNECTOR_DEFAULT = 0;
+  CONNECTOR_IDLE = 1;
+  CONNECTOR_PREPARING = 2;
+  CONNECTOR_CHARGING = 3;
+  CONNECTOR_SUSPENDED = 4;
+  CONNECTOR_FINISHING = 5;
+  CONNECTOR_FAULTED = 6;
+}
+
+enum StopReason {
+  STOP_REASON_DEFAULT = 0;
+  STOP_REASON_LOCAL = 1;
+  STOP_REASON_REMOTE = 2;
+  STOP_REASON_EV_DISCONNECTED = 3;
+  STOP_REASON_GROUND_FAULT = 4;
+  STOP_REASON_OVER_TEMPERATURE = 5;
+  STOP_REASON_RESET = 6;
+}
+
+enum RequestResult {
+  REQUEST_DEFAULT = 0;
+  REQUEST_ACCEPTED = 1;
+  REQUEST_REJECTED = 2;
+}
+
+message ChargingProfile {
+  uint32 profile_id = 1;
+  uint32 stack_level = 2;
+  uint32 limit_amps = 3;
+  uint64 limit_watts = 4;
+  Timestamp valid_from = 5;
+  Timestamp valid_to = 6;
+}
+
+message MeterSample {
+  uint64 energy_wh = 1;
+  uint32 power_w = 2;
+  uint32 voltage = 3;
+  uint32 current_ma = 4;
+  uint32 soc = 5;
+  Timestamp sampled_at = 6;
+}
+
+// ---------------------------------------------------------------------------
+// session：连接、注册、心跳
+// ---------------------------------------------------------------------------
+
+message BootNotificationReq {
+  string charge_point_id = 1;
+  string charge_point_vendor = 2;
+  string charge_point_model = 3;
+  string firmware_version = 4;
+  string serial_number = 5;
+}
+
+message BootNotificationAns {
+  ConnectionState state = 1;
+  uint32 heartbeat_interval_s = 2;
+  Timestamp server_time = 3;
+}
+
+message HeartbeatReq {
+  string charge_point_id = 1;
+}
+
+message HeartbeatAns {
+  Timestamp server_time = 1;
+}
+
+message StatusNotificationReq {
+  uint32 connector_id = 1;
+  ConnectorStatus status = 2;
+  string error_code = 3;
+  Timestamp updated_at = 4;
+}
+
+// ---------------------------------------------------------------------------
+// telemetry：计量数据与状态上报（单向）
+// ---------------------------------------------------------------------------
+
+message MeterValuesReq {
+  uint32 connector_id = 1;
+  uint32 transaction_id = 2;
+  repeated MeterSample samples = 3;
+}
+
+message ConnectorStatusBatchReq {
+  repeated StatusNotificationReq connectors = 1;
+}
+
+message DiagnosticsLogReq {
+  string charge_point_id = 1;
+  uint32 upload_id = 2;
+  string log_text = 3;
+}
+
+// ---------------------------------------------------------------------------
+// order：交易生命周期
+// ---------------------------------------------------------------------------
+
+message AuthorizeReq {
+  string id_tag = 1;
+  uint32 connector_id = 2;
+}
+
+message AuthorizeAns {
+  RequestResult result = 1;
+  string auth_ref = 2;
+}
+
+message StartTransactionReq {
+  uint32 connector_id = 1;
+  string id_tag = 2;
+  uint32 meter_start_wh = 3;
+  Timestamp started_at = 4;
+}
+
+message StartTransactionAns {
+  uint32 transaction_id = 1;
+  RequestResult result = 2;
+}
+
+message StopTransactionReq {
+  uint32 transaction_id = 1;
+  uint32 meter_stop_wh = 2;
+  StopReason reason = 3;
+  Timestamp stopped_at = 4;
+}
+
+message StopTransactionAns {
+  RequestResult result = 1;
+}
+
+message TransactionSettledReq {
+  uint32 transaction_id = 1;
+  uint64 total_wh = 2;
+  uint32 total_cost = 3;
+  uint32 duration_s = 4;
+}
+
+// ---------------------------------------------------------------------------
+// remote_cmd：服务端下发（按 request_id 配对）
+// ---------------------------------------------------------------------------
+
+message RemoteStartTransactionReq {
+  uint32 request_id = 1;
+  uint32 connector_id = 2;
+  string id_tag = 3;
+  ChargingProfile profile = 4;
+}
+
+message RemoteStartTransactionAns {
+  uint32 request_id = 1;
+  RequestResult result = 2;
+  uint32 transaction_id = 3;
+}
+
+message RemoteStopTransactionReq {
+  uint32 request_id = 1;
+  uint32 transaction_id = 2;
+}
+
+message RemoteStopTransactionAns {
+  uint32 request_id = 1;
+  RequestResult result = 2;
+}
+
+message SetChargingProfileReq {
+  uint32 request_id = 1;
+  uint32 connector_id = 2;
+  ChargingProfile profile = 3;
+}
+
+message SetChargingProfileAns {
+  uint32 request_id = 1;
+  RequestResult result = 2;
+}
+
+message ResetReq {
+  uint32 request_id = 1;
+  bool hard = 2;
+}
+
+message ResetAns {
+  uint32 request_id = 1;
+  RequestResult result = 2;
+}

@@ -177,18 +177,8 @@ func renderRole(p *Protocol, role string) (files, skeletons map[string]string, e
 	if sc := renderSelfCheck(p, role); sc != "" {
 		files["z_selfcheck.pb.go"] = sc
 	}
-	skeletons = map[string]string{}
-	for _, g := range p.groups(role) {
-		cmds := p.commandsFor(role, "in-request", g)
-		if len(cmds) == 0 {
-			continue
-		}
-		skeletons[g+"_service.go"] = renderGroupService(role, g)
-		for _, c := range cmds {
-			skeletons[fmt.Sprintf("%s_0x%02X_%s.go", g, c.Code, c.Name)] = renderSkeleton(role, g, c, p)
-		}
-	}
-	return files, skeletons, nil
+	// gen/ 只放协议胶水：业务骨架统一落在 handler/<group>/
+	return files, nil, nil
 }
 
 func goType(p *Protocol, name string) string {
@@ -377,7 +367,7 @@ func renderService(p *Protocol, role string) string {
 	if bindCmd != nil {
 		fmt.Fprintf(&b, "// LoginCmd 是声明了 bind 的登录命令。\nconst LoginCmd uint32 = Cmd%s\n\n", bindCmd.Name)
 		fmt.Fprintf(&b, "// BindKey 从登录请求提取连接身份。\nfunc BindKey(m proto.Message) string {\n\tr, ok := m.(*%s)\n\tif !ok {\n\t\treturn \"\"\n\t}\n\treturn r.%s\n}\n\n",
-			goType(p, bindCmd.Name), exportName(bindCmd.Bind))
+			goType(p, bindCmd.Name), goField(bindCmd.Bind))
 	}
 
 	outGroups := groupsWith(p, role, "out-initiate")
@@ -563,13 +553,6 @@ func goName(group string) string {
 	return strings.Join(parts, "")
 }
 
-func exportName(s string) string {
-	if s == "" {
-		return ""
-	}
-	return strings.ToUpper(s[:1]) + s[1:]
-}
-
 // ---------------------------------------------------------------------------
 // 可运行工程：main / handler / config / go.mod / Makefile
 // ---------------------------------------------------------------------------
@@ -596,10 +579,14 @@ func genProject(p *Protocol, role, outDir, module, protoDir string, verbose bool
 		filepath.Join("cmd", role, "main.go"): renderMain(p, role, module, protoDir),
 	}
 	skels := map[string]string{
-		filepath.Join("handler", "handlers.go"): renderHandlerPackage(p, role, module),
-		filepath.Join("configs", role+".toml"):  renderConfig(p, role, module),
-		"go.mod":                                renderGoMod(module),
-		"Makefile":                              renderMakefile(role, module, protoDir),
+		"go.mod":   renderGoMod(module),
+		"Makefile": renderMakefile(role, module, protoDir),
+	}
+	for _, g := range p.groups(role) {
+		if len(p.commandsFor(role, "in-request", g)) == 0 {
+			continue
+		}
+		skels[filepath.Join("handler", g, "handlers.go")] = renderGroupHandlerPackage(p, role, module, g)
 	}
 
 	for _, name := range sortedKeys(files) {
@@ -645,7 +632,12 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 	if role == "server" && hasSelfCheck(p, role) {
 		b.WriteString("\t\"example.com/prism/pkg/session\"\n")
 	}
-	b.WriteString("\t\"" + module + "/handler\"\n")
+	for _, g := range p.groups(role) {
+		if len(p.commandsFor(role, "in-request", g)) == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "\thandler%s %q\n", groupAPI(g), module+"/handler/"+g)
+	}
 	periodic := periodicCommands(p, role)
 	if role == "client" && (bindCommand(p) != nil || len(periodic) > 0) {
 		fmt.Fprintf(&b, "\t%q\n", p.PkgPath)
@@ -656,7 +648,7 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 	b.WriteString(")\n\n")
 
 	b.WriteString("func main() {\n")
-	fmt.Fprintf(&b, "\tcfgPath := flag.String(\"config\", \"configs/%s.toml\", \"runtime config path\")\n", role)
+	fmt.Fprintf(&b, "\tcfgPath := flag.String(\"config\", \"proto/%s\", \"runtime config path\")\n", p.ProtoTOMLPath())
 	b.WriteString("\tselfcheck := flag.Bool(\"selfcheck\", false, \"send every declared command once and report\")\n")
 	b.WriteString("\tnoUI := flag.Bool(\"no-ui\", false, \"disable built-in UI\")\n")
 	if role == "client" && hasSelfCheck(p, role) {
@@ -672,7 +664,6 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 		b.WriteString("\tif *device != \"\" {\n\t\tcfg.Service.Device = *device\n\t}\n")
 	}
 	b.WriteString("\tif *noUI {\n\t\tcfg.UI.Addr = \"\"\n\t}\n\n")
-	b.WriteString("\th := handler.New(logger)\n")
 	egress := fmt.Sprintf("interaction.NewEgress(%s.Protocol{}, 5*time.Second, interaction.RetryPolicy{}, nil)", role)
 	if role == "client" {
 		fmt.Fprintf(&b, "\tprobe := %s.NewService(nil, %s)\n", role, egress)
@@ -683,7 +674,7 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 		if len(p.commandsFor(role, "in-request", g)) == 0 {
 			continue
 		}
-		fmt.Fprintf(&b, "\tprobe.Register%sHandler(h)\n", groupAPI(g))
+		fmt.Fprintf(&b, "\tprobe.Register%sHandler(handler%s.New(logger))\n", groupAPI(g), groupAPI(g))
 	}
 	for _, c := range periodic {
 		fmt.Fprintf(&b, "\t%s := &%s.%sTask{}\n", taskVar(c), role, c.GoName)
@@ -776,29 +767,30 @@ func bindCommand(p *Protocol) *Command {
 	return nil
 }
 
-func renderHandlerPackage(p *Protocol, role, module string) string {
+// renderGroupHandlerPackage 生成某个分组的业务骨架包。
+func renderGroupHandlerPackage(p *Protocol, role, module, group string) string {
+	pkg := group
 	var b strings.Builder
-	b.WriteString("// Package handler 是业务实现入口：方法由生成器按路由表生成，函数体归你。\n")
-	b.WriteString("package handler\n\nimport (\n\t\"log/slog\"\n\n")
+	fmt.Fprintf(&b, "// Package %s 是 %s 组的业务实现。\n", pkg, group)
+	fmt.Fprintf(&b, "package %s\n\nimport (\n\t\"log/slog\"\n\n", pkg)
 	fmt.Fprintf(&b, "\t%q\n", p.PkgPath)
 	b.WriteString("\t\"example.com/prism/pkg/interaction\"\n)\n\n")
-	b.WriteString("// Handlers 汇总本端需要处理的全部请求。\ntype Handlers struct {\n\tLog *slog.Logger\n}\n\n")
-	b.WriteString("// New 构造业务实现。\nfunc New(log *slog.Logger) *Handlers { return &Handlers{Log: log} }\n")
-	for _, g := range p.groups(role) {
-		for _, c := range p.commandsFor(role, "in-request", g) {
-			res := c.ResType
-			b.WriteString("\n")
-			if c.NoReply {
-				fmt.Fprintf(&b, "func (h *Handlers) %s(ctx *interaction.Context, req *%s.%s) error {\n\t// TODO: %s\n\treturn nil\n}\n", c.GoName, p.PkgName, c.GoName, c.Group)
-			} else {
-				fmt.Fprintf(&b, "func (h *Handlers) %s(ctx *interaction.Context, req *%s.%s) (*%s.%s, error) {\n\t// TODO: %s\n\treturn &%s.%s{}, nil\n}\n", c.GoName, p.PkgName, c.GoName, p.PkgName, res, c.Group, p.PkgName, res)
-			}
+	fmt.Fprintf(&b, "// Handlers 实现 %s 组接口。\ntype Handlers struct {\n\tLog *slog.Logger\n}\n\n", groupAPI(group))
+	fmt.Fprintf(&b, "// New 构造业务实现。\nfunc New(log *slog.Logger) *Handlers { return &Handlers{Log: log} }\n")
+
+	for _, c := range p.commandsFor(role, "in-request", group) {
+		b.WriteString("\n")
+		if c.NoReply {
+			fmt.Fprintf(&b, "func (h *Handlers) %s(ctx *interaction.Context, req *%s.%s) error {\n\treturn nil\n}\n",
+				c.GoName, p.PkgName, c.GoName)
+		} else {
+			fmt.Fprintf(&b, "func (h *Handlers) %s(ctx *interaction.Context, req *%s.%s) (*%s.%s, error) {\n\treturn &%s.%s{}, nil\n}\n",
+				c.GoName, p.PkgName, c.GoName, p.PkgName, c.ResType, p.PkgName, c.ResType)
 		}
 	}
 	return b.String()
 }
 
-// renderConfig 生成角色配置文件：内容全部来自路由表的 [protocol] 段。
 func renderConfig(p *Protocol, role, module string) string {
 	r := p.Runtime
 	rr := r.Server

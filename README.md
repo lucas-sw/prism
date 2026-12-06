@@ -1,196 +1,303 @@
+<div align="center">
+
+<img src="docs/logo.svg" width="96" height="96" alt="Prism">
+
 # Prism
 
-声明式物联网通讯框架。**一份 proto + 一份 TOML 声明**，生成协议胶水与可运行工程；业务只写 handler。
+**声明式物联网通讯框架 · 一份 proto + 一份 TOML，生成整条协议链路**
+
+[![Go](https://img.shields.io/badge/Go-1.21+-00ADD8?logo=go&logoColor=white)](https://go.dev)
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Tests](https://img.shields.io/badge/tests-8%20packages%20passing-brightgreen)]()
+
+[快速开始](#快速开始) · [架构](#架构设计) · [示例](#示例ogcp) · [观测面板](#观测面板) · [设计取舍](#设计取舍)
+
+</div>
+
+---
+
+## 为什么
+
+写给设备端和服务端的协议胶水，通常是这样的循环：
 
 ```
-proto/ceis.proto + proto/ceis.toml
-        │
-        ▼  make prism
-┌───────────────────────────────────────────────────┐
-│ gen/<proto>/{client,server}/   z_*.go 协议胶水     │
-│ cmd/{client,server}/main.go    可运行装配          │
-│ handler/handlers.go            业务骨架            │
-│ configs/{client,server}.toml   运行配置            │
-│ prism_test/                    schema + 默认测试流 │
-└───────────────────────────────────────────────────┘
+改 proto → 手抄命令号 → 手写编解码 → 手写配对 → 手写重连 → 手写日志 → 出 bug → 回到第一步
 ```
 
-## 七层结构
+Prism 把这一圈压成一次代码生成。你只需要声明**协议长什么样**，剩下的链路由框架生成：
 
-| 层 | 包 | 职责 |
-| --- | --- | --- |
-| L1 | `pkg/net` | 字节流 ↔ 完整帧（Wirer / Transport） |
-| L2 | `pkg/frame` | 零拷贝定位命令号（Framer） |
-| L3 | `pkg/session` | 连接、配对、寻址、有序关闭 |
-| L4 | `pkg/interaction` | Context、中间件、Egress、Scheduler、Hook |
-| L5 | `cmd/protoc-gen-prism` | TOML 路由表 → 代码生成 |
-| L6 | `pkg/assembly` | 装配、配置、日志、观测面板 |
-| L7 | 业务项目 | handler 实现 |
+```toml
+[[command]]
+group     = "remote_cmd"
+initiator = "server"
+req_cmd   = 0x40
+req_msg   = "RemoteStartTransactionReq"
+resp_cmd  = 0xC0
+resp_msg  = "RemoteStartTransactionAns"
+seq_field = "request_id"     # 并发请求按业务流水号配对
+```
 
-L(n) 只依赖 L(n-1)；`pkg/frame`、`pkg/session` 不 import protobuf。架构断言见 `internal/arch`。
+---
+
+## 架构设计
+
+### 分层
+
+```
+┌──────────────────────────────────────────────────────────────────┐
+│  L7  业务          handler/<group>/handlers.go                     │
+├──────────────────────────────────────────────────────────────────┤
+│  L6  装配          pkg/assembly   配置 → 实例，Build 不联网        │
+├──────────────────────────────────────────────────────────────────┤
+│  L5  生成          protoc-gen-prism   TOML + descriptor → 代码     │
+├──────────────────────────────────────────────────────────────────┤
+│  L4  交互          pkg/interaction  Context · 中间件 · Egress · Hook│
+├──────────────────────────────────────────────────────────────────┤
+│  L3  会话          pkg/session      配对表 · 身份 · 有序关闭        │
+├──────────────────────────────────────────────────────────────────┤
+│  L2  分帧          pkg/frame        零拷贝定位命令号                │
+├──────────────────────────────────────────────────────────────────┤
+│  L1  传输          pkg/net          字节流 ↔ 完整帧体               │
+└──────────────────────────────────────────────────────────────────┘
+        L(n) 只依赖 L(n-1)，由 internal/arch 编译期断言
+```
+
+### 一次收发的完整链路
+
+```
+                    ┌──────────── 出站 ────────────┐
+业务  ──►  Egress.Call(cmd, seq, payload)
+              │
+              ├─ Codec.Seq(cmd, req)        // 编译期生成，零反射
+              └─ L3.Call ──► 等 {replyCmd, seq}
+
+                    ┌──────────── 入站 ────────────┐
+socket ──► L1.Split          // 剥长度前缀，交出完整帧体
+        ──► L2.Locate        // 零拷贝取 cmd + payloadStart
+        ──► L3 分支
+              ├─ IsReply(cmd)?  ──► 唤醒等待者
+              └─ 否              ──► L4.Pipeline
+                                      ├─ Codec.Decode
+                                      ├─ middleware（单层，无洋葱）
+                                      ├─ handler
+                                      └─ Codec.Encode ──► 回包
+```
+
+### 关键决策
+
+<table>
+<tr><td width="180"><b>零反射</b></td><td>
+
+`Codec.Seq(cmd, msg)` 由生成器直接产出类型断言，不用 `reflect` 取 `msgId`。
+
+</td></tr>
+<tr><td><b>单层中间件</b></td><td>
+
+只有一层 `Middleware`，不做 raw/typed 双层洋葱——调用链一眼看穿。
+
+</td></tr>
+<tr><td><b>Build 不联网</b></td><td>
+
+`assembly.Build` 只做校验与装配，Listen/Dial 全在 `Start`；可测试、可预览。
+
+</td></tr>
+<tr><td><b>身份单一来源</b></td><td>
+
+`Peer.device` 是唯一身份：服务端由登录 `bind` 写入，客户端由配置注入。
+
+</td></tr>
+<tr><td><b>观测即插拔</b></td><td>
+
+唯一钩子 `Hook`，面板、日志、业务指标都挂在它上面，不进核心。
+
+</td></tr>
+</table>
+
+---
 
 ## 快速开始
 
 ```bash
-# 1. 构建生成器
-make plugin
+git clone git@github.com:lucas-sw/prism.git
+cd prism && make plugin          # 构建生成器
 
-# 2. 协议项目（每个 proto 一份 TOML）
-cd ceis-server
-make gen     # protoc + protoc-gen-prism
-make run     # 或直接跑二进制
+cd example/ogcp-server && make build && make run
+cd example/ogcp-client && make build && ./cmd/sim/...   # 另开终端
 ```
 
-两端独立构建时：
+打开 <http://127.0.0.1:19300> 看实时报文。
+
+**从零新建一个协议项目**（约 3 步）：
 
 ```bash
-prism-test gen-client   # 只生成客户端
-prism-test gen-server   # 只生成服务端
+mkdir myservice && cd myservice
+cp -r ../example/ogcp-server/{proto,handler,go.mod,go.sum,Makefile} .
+# 改 proto/ogcp.toml 的命令路由与 [service] 运行参数
+make build        # 自动 protoc + 生成 + 编译
 ```
 
-## 协议声明
+---
 
-一个协议的**全部声明**集中在一份 TOML：
+## 配置：一份 TOML 两个读者
 
-```toml
-[protocol]
-roles      = ["client", "server"]
-reply_mask = 0x80        # resp_cmd = req_cmd ^ reply_mask
-framing    = "cmd16"
-
-# 运行参数（生成两端 configs）
-addr      = "127.0.0.1:19000"
-timeout   = 5
-log_level = "info"
-
-[protocol.client]
-device    = "DEVICE-001"
-reconnect = "1s"
-ui_addr   = "127.0.0.1:19101"
-
-[protocol.server]
-ui_addr   = "127.0.0.1:19100"
-
-[[command]]
-group      = "session"
-initiator  = "client"
-req_cmd    = 0x00
-req_msg    = "loginReqDCPS"
-resp_cmd   = 0x80
-resp_msg   = "loginAnsDcps"
-bind_field = "deviceSN"   # 登录身份字段
-
-[[command]]
-group     = "telemetry"
-initiator = "client"
-req_cmd   = 0x06
-req_msg   = "DcpspTermStateV3Req"
-no_reply  = true          # 单发不回
-
-[[command]]
-group     = "session"
-initiator = "client"
-req_cmd   = 0x03
-req_msg   = "heartbeatReqDcps"
-resp_cmd  = 0x83
-resp_msg  = "heartbeatAnsDcps"
-periodic  = "5s"          # 自动生成心跳任务
-
-[[command]]
-group     = "remote_cmd"
-initiator = "server"
-req_cmd   = 0xCC
-req_msg   = "rcmdDcpsConfigReq"
-resp_cmd  = 0x4C
-resp_msg  = "rcmdDcpsConfigAns"
-seq_field = "msgId"       # 按流水号并发配对
+```
+proto/ogcp.toml
+├── [prism]              ← 生成器读：角色、掩码、命令路由
+│   ├── roles / reply_mask / framing
+│   ├── [prism.client] / [prism.server]
+│   └── [[command]] × N
+└── [service] / [protocol] / [log] / [ui]   ← 运行时读
 ```
 
-**生成期强校验**：消息存在性、`seq_field` 双端类型一致、命令号不重复、掩码一致性、分组白名单、应答完整性、`framing` 是否已实现。任一不满足，生成直接失败。
+两边各忽略对方的段，因此可以共存于一份文件：**改一处，生成与运行同时生效**。
 
-## 业务开发
+| 声明 | 作用 |
+| --- | --- |
+| `req_cmd` / `resp_cmd` | 命令号与应答号 |
+| `no_reply = true` | 单向消息，不等应答 |
+| `bind_field` | 登录报文里的身份字段 |
+| `seq_field` | 并发配对用的业务流水号 |
+| `periodic = "3s"` | 自动生成定时任务（心跳等） |
 
-生成的 `handler/handlers.go` 已列出全部方法，只填函数体：
+生成期会做 **8 项强校验**（消息存在、seq 类型一致、命令号唯一、掩码一致、分组白名单、应答完整性…），任何一条不满足直接失败。
+
+---
+
+## 生成的产物
+
+```
+myservice/
+├── gen/ogcp/server/          z_*.go          协议胶水（只读）
+├── handler/
+│   ├── session/handlers.go   按 group 分包，编译期强制实现
+│   ├── telemetry/handlers.go
+│   └── order/handlers.go
+├── cmd/server/main.go        装配 + 信号 + 优雅关闭
+└── prism_test/
+    ├── z_ogcp_schema.json    协议元数据（字段、示例值）
+    └── z_ogcp_default.flow.json  默认测试流
+```
+
+业务只实现接口方法：
 
 ```go
-func (h *Handlers) DcpspOcpsStartOrderReq(c *interaction.Context, req *ceis.DcpspOcpsStartOrderReq) (*ceis.DcpspOcpsStartOrderAns, error) {
-    id := h.newOrder(req.TerminalID)
-    return &ceis.DcpspOcpsStartOrderAns{OrderID: id}, nil
+func (h *Handlers) StartTransactionReq(c *interaction.Context, req *ogcp.StartTransactionReq) (*ogcp.StartTransactionAns, error) {
+    tx := h.nextTx(req.ConnectorId, req.MeterStartWh)
+    h.Log.Info("业务: 开始交易", "tx", tx.ID, "meterStart", req.MeterStartWh)
+    return &ogcp.StartTransactionAns{TransactionId: tx.ID, Result: ogcp.RequestResult_REQUEST_ACCEPTED}, nil
 }
 ```
 
-业务对象里的能力：
-
-| 能力 | 用法 |
-| --- | --- |
-| 主动下发 | `svc.RemoteCmd().XxxReq(ctx, peer, req)` |
-| 按设备寻址 | `rt.To("DCPS-001")` |
-| 在线判断 | `rt.Peer(device)` → `session.ErrOffline` |
-| 定时任务 | `interaction.Task`（心跳已自动生成） |
-| 观测 | `interaction.Hook` |
+---
 
 ## 观测面板
 
 ```toml
 [ui]
-addr = "127.0.0.1:19100"
+addr = "127.0.0.1:19300"
 ```
 
-浏览器打开即见：
+<div align="center">
+<img src="docs/screenshot.png" width="900" alt="Prism 观测面板">
+</div>
 
-- **FRAMES**：请求/应答同行（`0x0A ⇄ 0x8A`），JSON 内容、收发时间、耗时、状态；列宽可拖
-- **DEVICES**：在线设备卡、每台 BPM 与帧数
+- **请求 / 应答同行**：`0x40 ⇄ 0xC0`，JSON 内容、收发时间、RTT、状态点
+- **设备视图**：在线充电点卡片，各自心跳与帧数
 - **PULSE**：心跳 ECG 曲线、节拍刻度、抖动
+- **列宽可拖**，宽度本地记忆
 
-面板只消费 `Hook`，不参与业务；`addr` 留空即不启动。
+面板只消费 `Hook`，`addr` 留空即完全关闭。
 
-## 客户端重连
+---
 
-```toml
-[service]
-reconnect = "1s"   # "0" 关闭
-```
+## 示例：OGCP
 
-断线后退避重拨（1s → 2s → 4s，上限 5s），成功后回调 `OnReconnect`，生成的 main 会自动重新登录并重挂心跳。
+`example/` 下是一套完整的电动汽车充电协议实现（CP ↔ CSMS）：
 
-## 离线边界
+| 分组 | 命令 |
+| --- | --- |
+| `session` | 注册 `0x10` · 心跳 `0x11` · 状态 `0x12` |
+| `telemetry` | 计量 `0x20` · 连接器批量 `0x21` · 诊断 `0x22` |
+| `order` | 授权 `0x30` · 开始 `0x31` · 停止 `0x32` · 结算 `0x33` |
+| `remote_cmd` | 远程启动 `0x40` · 停止 `0x41` · 充电档案 `0x42` · 复位 `0x43` |
 
-框架只保证两件事，不做持久化补传：
-
-1. 发送即判定：对端不在线返回 `session.ErrOffline`
-2. 状态回调：`OnOnline(device)` / `OnOffline(device)`
-
-持久化补传属于业务语义，未来作为独立扩展包接入。
-
-## 命令
+一键跑起来：
 
 ```bash
-make plugin   # 构建 protoc-gen-prism
-make build    # 编译框架
-make test     # go test ./... -race
-make arch     # 架构断言
+# 终端 1
+cd example/ogcp-server && make build && ./.bin/ogcp-server -config=proto/ogcp.toml
+
+# 终端 2 / 3
+cd example/ogcp-client && ./.bin/ogcp-cp -cp CP-0001
+cd example/ogcp-client && ./.bin/ogcp-cp -cp CP-0002
 ```
 
-## 明确不做
+服务端业务日志：
 
-| 能力 | 说明 |
+```
+业务: 充电点接入 cp=CP-0001 vendor=PrismEV model=CP-X1 online=1
+业务: 授权校验 idTag=EV-0001 ref=AUTH-00001
+业务: 开始交易 tx=1 connector=1 meterStart=1777
+业务: 计量上报 tx=1 soc=28% power=12.2kW energy=2.677kWh
+业务: 结束交易 tx=1 usedWh=2700 duration=2s
+业务: 交易结算 tx=1 total=2.700kWh cost=8.10
+```
+
+---
+
+## 设计取舍
+
+<table>
+<tr><td width="200"><b>做</b></td><td>
+
+- 生成协议胶水、装配、配置、业务骨架
+- 声明式路由 + 编译期校验
+- 内置只读观测面板
+- 客户端断线退避重连
+
+</td></tr>
+<tr><td><b>不做</b></td><td>
+
+| 能力 | 原因 |
 | --- | --- |
-| `envelope` 分帧 | 需要 L1/L2 新实现，当前配置出来会报错 |
-| 帧头身份 / 请求号配对 | 需要扩展 L3 |
+| `envelope` 分帧 | 需要 L1/L2 新实现，配出来直接报错 |
+| 帧头身份 / 请求号配对 | 需要扩展 L3 的 Matcher |
 | metrics / ratelimit / serialize | 属 L7，业务自行实现 |
-| 生成 main / mock / sim | 业务项目里手写或由模拟器提供 |
+| 持久化离线补传 | 业务语义，未来作为独立扩展包 |
+| 生成 mock / sim | 示例项目里手写，核心不介入 |
+
+</td></tr>
+</table>
+
+---
 
 ## 目录
 
 ```
 prism/
-├── pkg/{net,frame,session,interaction,assembly}/   框架
-├── internal/{ui,arch}/                            观测面板、架构断言
-├── cmd/protoc-gen-prism/                          生成器
-├── ceis-server/  ceis-client/                    示例业务（CEIS 充电协议）
-└── docs/ARCHITECTURE.md                           架构基线
+├── pkg/
+│   ├── net/            L1 传输与分帧
+│   ├── frame/          L2 命令号定位
+│   ├── session/        L3 会话与配对
+│   ├── interaction/    L4 交互原语
+│   └── assembly/       L6 装配与配置
+├── internal/
+│   ├── ui/             观测面板（含内嵌前端）
+│   └── arch/           分层依赖断言
+├── cmd/protoc-gen-prism/   代码生成器
+├── example/ogcp-{server,client}/
+└── docs/ARCHITECTURE.md
 ```
 
-## License
+## 命令
+
+```bash
+make plugin    # 构建生成器
+make build     # 编译框架
+make test      # go test ./... -race
+make arch      # 分层断言
+```
+
+## 许可
 
 MIT

@@ -6,6 +6,7 @@ package assembly
 
 import (
 	"fmt"
+	"strings"
 	"os"
 	"time"
 
@@ -58,6 +59,30 @@ func Load(path string) (Config, error) {
 }
 
 // Parse 严格解析：出现未知字段立即失败。
+// isProtocolDeclKey 判断该键是否属于协议声明（[protocol] 下的路由与生成期字段）。
+// 运行时会读取 [service]/[log]/[ui] 与 [protocol] 的运行参数，其余段一律忽略。
+func isProtocolDeclKey(key string) bool {
+	if key == "command" || strings.HasPrefix(key, "command.") ||
+		strings.HasPrefix(key, "command[") {
+		return true
+	}
+	// 生成期声明段 [prism]（角色、掩码、路由）
+	if key == "prism" || strings.HasPrefix(key, "prism.") {
+		return true
+	}
+	if strings.HasPrefix(key, "protocol.") {
+		rest := strings.TrimPrefix(key, "protocol.")
+		// 运行时认识的字段
+		for _, k := range []string{"framing", "timeout"} {
+			if rest == k {
+				return false
+			}
+		}
+		return true // roles/reply_mask/addr/client.xxx/server.xxx 等生成期字段
+	}
+	return false
+}
+
 func Parse(data []byte) (Config, error) {
 	var c Config
 	md, err := toml.Decode(string(data), &c)
@@ -67,9 +92,15 @@ func Parse(data []byte) (Config, error) {
 	if und := md.Undecoded(); len(und) > 0 {
 		keys := make([]string, 0, len(und))
 		for _, k := range und {
+			// 协议声明段（路由/生成期字段）由生成器消费，运行时可忽略
+			if isProtocolDeclKey(k.String()) {
+				continue
+			}
 			keys = append(keys, k.String())
 		}
-		return Config{}, fmt.Errorf("prism/assembly: validate: unknown keys %v", keys)
+		if len(keys) > 0 {
+			return Config{}, fmt.Errorf("prism/assembly: validate: unknown keys %v", keys)
+		}
 	}
 	c.applyDefaults()
 	if err := c.Validate(); err != nil {

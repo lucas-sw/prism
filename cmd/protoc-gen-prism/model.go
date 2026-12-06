@@ -54,6 +54,16 @@ type roleRuntime struct {
 	UIAddr    string `toml:"ui_addr"`
 }
 
+// isRuntimeKey 判断该键是否属于运行时段（由 pkg/assembly 消费）。
+func isRuntimeKey(k string) bool {
+	for _, p := range []string{"service", "protocol", "log", "ui"} {
+		if k == p || strings.HasPrefix(k, p+".") {
+			return true
+		}
+	}
+	return false
+}
+
 // FieldInfo 描述一个消息字段，供 schema.json 使用。
 type FieldInfo struct {
 	Name     string `json:"name"`
@@ -113,6 +123,11 @@ func (p *Protocol) byCodeOf(code uint32) *Command {
 	return p.byCode[code]
 }
 
+// ProtoTOMLPath 返回协议 TOML 的路径（与 proto 同目录同名）。
+func (p *Protocol) ProtoTOMLPath() string {
+	return strings.TrimSuffix(p.Source, ".proto") + ".toml"
+}
+
 func (p *Protocol) directionOf(c Command, role string) string {
 	switch {
 	case !c.IsReply && c.Initiator == role:
@@ -162,7 +177,7 @@ func (p *Protocol) commandsFor(role, direction, group string) []Command {
 // ---------------------------------------------------------------------------
 
 type routeTable struct {
-	Protocol struct {
+	Prism struct {
 		Roles     []string `toml:"roles"`
 		ReplyMask uint32   `toml:"reply_mask"`
 		Framing   string   `toml:"framing"`
@@ -177,7 +192,7 @@ type routeTable struct {
 		// 角色级运行时覆盖
 		ClientRole roleRuntime `toml:"client"`
 		ServerRole roleRuntime `toml:"server"`
-	} `toml:"protocol"`
+	} `toml:"prism"`
 	Command []routeConfig `toml:"command"`
 }
 
@@ -207,9 +222,15 @@ func loadRouteTable(path string) (*routeTable, error) {
 	if und := md.Undecoded(); len(und) > 0 {
 		keys := make([]string, 0, len(und))
 		for _, k := range und {
+			// 同一份 TOML 也承载运行时段，生成器忽略它们
+			if isRuntimeKey(k.String()) {
+				continue
+			}
 			keys = append(keys, k.String())
 		}
-		return nil, fmt.Errorf("prism/gen: config %s: unknown keys %v", path, keys)
+		if len(keys) > 0 {
+			return nil, fmt.Errorf("prism/gen: config %s: unknown keys %v", path, keys)
+		}
 	}
 	return &rt, nil
 }
@@ -219,17 +240,17 @@ func loadRouteTable(path string) (*routeTable, error) {
 // ---------------------------------------------------------------------------
 
 func buildModel(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*Protocol, error) {
-	if len(cfg.Protocol.Roles) == 0 {
+	if len(cfg.Prism.Roles) == 0 {
 		return nil, fmt.Errorf("prism/gen: protocol.roles is required")
 	}
-	if cfg.Protocol.ReplyMask == 0 {
+	if cfg.Prism.ReplyMask == 0 {
 		return nil, fmt.Errorf("prism/gen: protocol.reply_mask is required")
 	}
-	if cfg.Protocol.Framing == "" {
-		cfg.Protocol.Framing = "cmd16"
+	if cfg.Prism.Framing == "" {
+		cfg.Prism.Framing = "cmd16"
 	}
-	if cfg.Protocol.Framing != "cmd16" {
-		return nil, fmt.Errorf("prism/gen: framing %q not implemented (only cmd16)", cfg.Protocol.Framing)
+	if cfg.Prism.Framing != "cmd16" {
+		return nil, fmt.Errorf("prism/gen: framing %q not implemented (only cmd16)", cfg.Prism.Framing)
 	}
 	if len(cfg.Command) == 0 {
 		return nil, fmt.Errorf("prism/gen: no [[command]] declared")
@@ -245,7 +266,7 @@ func buildModel(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*Protocol
 	}
 
 	enums := collectEnums(fd)
-	r := cfg.Protocol
+	r := cfg.Prism
 	p := &Protocol{
 		Runtime: RuntimeDefaults{
 			Name: r.Name, Addr: r.Addr, Device: r.Device, Reconnect: r.Reconnect,
@@ -254,9 +275,9 @@ func buildModel(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*Protocol
 		},
 		Enums:     enums,
 		Source:    fd.GetName(),
-		Roles:     cfg.Protocol.Roles,
-		ReplyMask: cfg.Protocol.ReplyMask,
-		Framing:   cfg.Protocol.Framing,
+		Roles:     cfg.Prism.Roles,
+		ReplyMask: cfg.Prism.ReplyMask,
+		Framing:   cfg.Prism.Framing,
 		PkgName:   pkgName,
 		PkgPath:   pkgPath,
 	}
@@ -264,7 +285,7 @@ func buildModel(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*Protocol
 	seenReq := map[uint32]string{}
 	seenResp := map[uint32]string{}
 	for _, rc := range cfg.Command {
-		if err := validateRoute(rc, cfg.Protocol.ReplyMask); err != nil {
+		if err := validateRoute(rc, cfg.Prism.ReplyMask); err != nil {
 			return nil, err
 		}
 		reqMd, ok := msgs[rc.ReqMsg]

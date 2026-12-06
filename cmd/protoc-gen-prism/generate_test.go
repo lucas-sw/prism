@@ -19,7 +19,7 @@ message PingAns { uint32 msg_id = 1; }
 message ReportReq { uint32 terminal = 1; }
 `
 
-const fixtureToml = `[protocol]
+const fixtureToml = `[prism]
 roles = ["client", "server"]
 reply_mask = 0x80
 framing = "cmd16"
@@ -83,9 +83,8 @@ func TestRunGenBothRoles(t *testing.T) {
 		"gen/fixture/server/z_protocol.pb.go",
 		"cmd/client/main.go",
 		"cmd/server/main.go",
-		"handler/handlers.go",
-		"configs/client.toml",
-		"configs/server.toml",
+		"handler/session/handlers.go",
+		"handler/remote_cmd/handlers.go",
 		"go.mod",
 		"Makefile",
 	} {
@@ -122,7 +121,7 @@ func TestRunGenBothRoles(t *testing.T) {
 	// 二次生成：z_* 不变，骨架保留
 	zpath := filepath.Join(out, "gen/fixture/client/z_protocol.pb.go")
 	before, _ := os.ReadFile(zpath)
-	skel := filepath.Join(out, "handler/handlers.go")
+	skel := filepath.Join(out, "handler/session/handlers.go")
 	if err := os.Chmod(skel, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +167,7 @@ func TestRunGenBadConfig(t *testing.T) {
 		"bad_seq":       strings.Replace(fixtureToml, `seq_field = "msg_id"`, `seq_field = "nope"`, 1),
 		"bad_mask":      strings.Replace(fixtureToml, "resp_cmd = 0x80", "resp_cmd = 0x81", 1),
 		"incomplete":    strings.Replace(fixtureToml, "resp_msg = \"LoginAns\"", "", 1),
-		"no_roles":      "[protocol]\nreply_mask=0x80\n",
+		"no_roles":      "[prism]\nreply_mask=0x80\n",
 		"bad_framing":   strings.Replace(fixtureToml, `framing = "cmd16"`, `framing = "envelope"`, 1),
 		"bad_initiator": strings.Replace(fixtureToml, `initiator = "client"`, `initiator = "gateway"`, 1),
 	}
