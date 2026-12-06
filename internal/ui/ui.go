@@ -174,9 +174,11 @@ func (h Hook) OnFrame(e interaction.Event) {
 
 // Options 描述面板要展示的静态信息与外部查询钩子。
 type Options struct {
-	App     string
-	Role    string
-	Addr    string
+	App         string
+	Role        string
+	Addr        string
+	ClientLabel string // 流向显示名，缺省 client
+	ServerLabel string // 缺省 server
 	Groups  map[uint32]string
 	Meta    map[uint32]interaction.CommandMeta
 	Peers   func() int
@@ -259,8 +261,10 @@ func (u *Server) routes() http.Handler {
 }
 
 type uiSnapshot struct {
-	App      string         `json:"app"`
-	Role     string         `json:"role"`
+	App         string         `json:"app"`
+	ClientLabel string         `json:"client_label"`
+	ServerLabel string         `json:"server_label"`
+	Role        string         `json:"role"`
 	Addr     string         `json:"addr"`
 	UptimeS  float64        `json:"uptime_s"`
 	Frames   int            `json:"frames"`
@@ -314,9 +318,11 @@ func (u *Server) snapshot() uiSnapshot {
 	defer u.state.mu.Unlock()
 
 	s := uiSnapshot{
-		App:     u.opts.App,
-		Role:    u.opts.Role,
-		Addr:    u.opts.Addr,
+		App:         u.opts.App,
+		ClientLabel: orDefault(u.opts.ClientLabel, "client"),
+		ServerLabel: orDefault(u.opts.ServerLabel, "server"),
+		Role:        u.opts.Role,
+		Addr:        u.opts.Addr,
 		UptimeS: time.Since(u.state.started).Seconds(),
 		Frames:  len(u.state.events),
 	}
@@ -411,4 +417,12 @@ func compactBody(m proto.Message) string {
 		txt = txt[:max] + " …"
 	}
 	return txt
+}
+
+// orDefault 返回 s，为空时返回 def。
+func orDefault(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
 }

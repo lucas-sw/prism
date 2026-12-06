@@ -42,7 +42,9 @@ type ProtocolConfig struct {
 // LogConfig 是日志级别。
 // UIConfig 是内置观测面板配置；Addr 为空表示不启动。
 type UIConfig struct {
-	Addr string `toml:"addr"`
+	Addr        string `toml:"addr"`
+	ClientLabel string `toml:"client_label"` // 流向显示用，缺省 client
+	ServerLabel string `toml:"server_label"` // 缺省 server
 }
 
 type LogConfig struct {

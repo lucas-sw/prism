@@ -18,10 +18,12 @@ function jsonHtml(p){
  const esc0=esc(p);
  return esc0.replace(/"([^"]+)":/g,'<span class="k">"$1"</span>:').replace(/:\s*"([^"]*)"/g,': <span class="s">"$1"</span>');
 }
+let CLIENT_LABEL = 'client', SERVER_LABEL = 'server';
 function dirLabel(dir, role){
  const clientSide = role === 'client';
  const up = (clientSide && dir === 'out') || (!clientSide && dir === 'in');
- return up ? 'CP → CSMS' : 'CSMS → CP';
+ const c = CLIENT_LABEL, s = SERVER_LABEL;
+ return up ? (c + ' → ' + s) : (s + ' → ' + c);
 }
 function hex2(c){return '0x'+c.toString(16).toUpperCase().padStart(2,'0')}
 function cmdPair(req,resp){
@@ -111,7 +113,7 @@ function pairEvents(evs){
   let best=null,bestDt=Infinity;
   reqs.forEach(function(q){
    if(q.cmd!==ro || q.seq!==r.seq) return;
-   if(q.device && r.device && q.device!==r.device) return;
+   if(q.client_id && r.client_id && q.client_id!==r.client_id) return;
    if(usedReq.has(q)) return;
    const dt=Math.abs(tms(r.at)-tms(q.at));
    if(dt>5000 || dt>=bestDt) return;
@@ -133,7 +135,7 @@ function renderFrames(){
  const dir=document.getElementById('fdir').value;
  const sort=document.getElementById('fsort').value;
  let evs=(LAST.events||[]).filter(function(e){
-  if(dev && e.device!==dev) return false;
+  if(dev && e.client_id!==dev) return false;
   if(kind && kindOfCmd(e.cmd)!==kind) return false;
   if(dir && e.dir!==dir) return false;
   return true;
@@ -169,7 +171,7 @@ function renderFrames(){
   const dur=it.resp? rtt : e.dur_ms;
   const outcome=(it.resp||m.is_reply||m.no_reply)? 'ok' : (timedOut? 'timeout' : 'wait');
   return '<tr>'+
-   '<td><span style="color:'+devColor(e.device||'')+'">'+esc(e.device||'-')+'</span></td>'+
+   '<td><span style="color:'+devColor(e.client_id||'')+'">'+esc(e.client_id||'-')+'</span></td>'+
    '<td style="color:'+(e.dir==='out'?'#43c6ff':'#ff9f43')+'">'+dirLabel(e.dir,LAST.role)+'</td>'+
    '<td title="'+k[3]+'">'+cmdPair(e,it.resp)+'<div class="msgname">'+esc(e.msg)+'</div></td>'+
    '<td class="content">'+cell+'</td>'+
@@ -186,6 +188,8 @@ async function tick(){
   const r=await fetch('/api/state',{cache:'no-store'});const s=await r.json();
   document.getElementById('meta').innerHTML=
    'app <b>'+esc(s.app)+'</b> · role <b>'+esc(s.role)+'</b> · addr <b>'+esc(s.addr)+'</b> · peers <b>'+s.peers+'</b> · uptime <b>'+s.uptime_s.toFixed(1)+'s</b>';
+  if(s.client_label) CLIENT_LABEL = s.client_label;
+  if(s.server_label) SERVER_LABEL = s.server_label;
   (s.meta||[]).forEach(function(m){META[m.cmd]=m});
   document.getElementById('dcount').textContent=(s.devices||[]).length+' 台';
   document.getElementById('devices').innerHTML=(s.devices||[]).map(function(d){
