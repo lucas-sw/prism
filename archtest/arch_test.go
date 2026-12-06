@@ -190,3 +190,72 @@ func TestFrameworkDoesNotDependOnDB(t *testing.T) {
 		}
 	}
 }
+
+// TestCoreStackDoesNotImportOptionalOrAssembly 红线：
+// L1–L5 核心通信栈不得依赖可选基础设施（cache/db）、装配层或 CLI。
+func TestCoreStackDoesNotImportOptionalOrAssembly(t *testing.T) {
+	forbidden := []string{
+		mod + "/pkg/cache",
+		mod + "/pkg/db",
+		mod + "/pkg/assembly",
+		mod + "/cmd/prism",
+	}
+	for _, pkg := range []string{
+		mod + "/pkg/net",
+		mod + "/pkg/frame",
+		mod + "/pkg/session",
+		mod + "/pkg/interaction",
+		mod + "/cmd/protoc-gen-prism",
+	} {
+		deps := depsOf(t, pkg)
+		for _, bad := range forbidden {
+			if deps[bad] {
+				t.Fatalf("%s 依赖了禁止的 %s", pkg, bad)
+			}
+		}
+	}
+}
+
+// TestOptionalInfraHasNoReverseCoupling 红线：可选基础设施与通信核心零耦合。
+func TestOptionalInfraHasNoReverseCoupling(t *testing.T) {
+	core := []string{
+		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
+		mod + "/pkg/interaction", mod + "/pkg/assembly",
+		mod + "/cmd/prism", mod + "/cmd/protoc-gen-prism",
+	}
+	for _, infra := range []string{mod + "/pkg/cache", mod + "/pkg/db"} {
+		deps := depsOf(t, infra)
+		for _, bad := range core {
+			if deps[bad] {
+				t.Fatalf("%s 反向依赖了 %s", infra, bad)
+			}
+		}
+	}
+}
+
+// TestLayerOrderIsStrictlyBottomUp 红线：L1→L4 严格自底向上，无逆向依赖。
+func TestLayerOrderIsStrictlyBottomUp(t *testing.T) {
+	layers := []string{
+		mod + "/pkg/net",
+		mod + "/pkg/frame",
+		mod + "/pkg/session",
+		mod + "/pkg/interaction",
+	}
+	for i, pkg := range layers {
+		deps := depsOf(t, pkg)
+		// 只允许依赖更低的层（索引更小）；同层以上（含自身）一律禁止
+		for j := i; j < len(layers); j++ {
+			if pkg == layers[j] {
+				continue
+			}
+			if deps[layers[j]] {
+				t.Fatalf("%s（L%d）依赖了同层或更高的 %s（L%d）", pkg, i+1, layers[j], j+1)
+			}
+		}
+		for dep := range deps {
+			if strings.HasPrefix(dep, mod+"/cmd/") || dep == mod+"/archtest" {
+				t.Fatalf("%s 依赖了业务/命令包 %s", pkg, dep)
+			}
+		}
+	}
+}

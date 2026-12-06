@@ -64,44 +64,51 @@ type Options struct {
 }
 
 var (
-	initOnce sync.Once
-	initErr  error
+	initMu  sync.Mutex
+	inited  bool
+	initErr error
 )
 
 // Init 在启动任何服务之前完成全局门面的唯一一次初始化。
 func Init(opts Options) error {
-	called := false
-	initOnce.Do(func() {
-		called = true
-		if opts.Log == nil {
-			initErr = errors.New("p: Log is required")
-			return
-		}
-		Log = opts.Log
-		SvcCeis = opts.Ceis
-		SvcDevice = opts.Device
-		SvcMonitor = opts.Monitor
-		SvcOgcp = opts.Ogcp
-		SvcOgcpBackup = opts.OgcpBackup
-		initErr = initUser()
-	})
-	if !called {
+	initMu.Lock()
+	defer initMu.Unlock()
+	if inited {
 		return errors.New("p: already initialized")
 	}
-	return initErr
+	if opts.Log == nil {
+		initErr = errors.New("p: Log is required")
+		return initErr
+	}
+	Log = opts.Log
+	SvcCeis = opts.Ceis
+	SvcDevice = opts.Device
+	SvcMonitor = opts.Monitor
+	SvcOgcp = opts.Ogcp
+	SvcOgcpBackup = opts.OgcpBackup
+	inited = true
+	return nil
 }
 
 // Close 释放用户自定义资源；各服务由 app 统一关闭。
 // 关闭后允许重新 Init（便于测试中重复启动整个应用）。
 func Close() error {
-	err := closeUser()
-	initOnce = sync.Once{}
+	initMu.Lock()
+	defer initMu.Unlock()
+	if !inited {
+		return nil
+	}
+	var err error
+	inited = false
+	initErr = nil
 	return err
 }
 
 // ResetForTest 仅用于测试：重置初始化状态后重新装配。
 func ResetForTest(opts Options) error {
-	initOnce = sync.Once{}
+	initMu.Lock()
+	inited = false
 	initErr = nil
+	initMu.Unlock()
 	return Init(opts)
 }

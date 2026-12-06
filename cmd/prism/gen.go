@@ -133,8 +133,22 @@ func assemble(proj *Project, verbose bool) error {
 		return err
 	}
 
+	// 仅首次生成（先落盘，后续 AST 检测才能看到用户钩子）
+	if err := writeIfAbsent(filepath.Join(proj.Root, "main.go"), renderMain(proj.Module)); err != nil {
+		return err
+	}
+	if err := writeIfAbsent(filepath.Join(proj.Root, "internal", "p", "api.go"), renderAPIOverview()); err != nil {
+		return err
+	}
+
+	// 可选生命周期钩子（initUser/closeUser 或 OnInit/OnClose）
+	hooks, err := detectPHooks(proj)
+	if err != nil {
+		return err
+	}
+
 	// 强制覆盖的生成物
-	if err := writeGenerated(filepath.Join(proj.Root, "internal", "p", "prism.go"), renderPrismGo(proj, apiSet)); err != nil {
+	if err := writeGenerated(filepath.Join(proj.Root, "internal", "p", "prism.go"), renderPrismGo(proj, apiSet, hooks)); err != nil {
 		return err
 	}
 	if err := writeGenerated(filepath.Join(proj.Root, "internal", "app", "run.go"), renderAppRun(proj, apiSet)); err != nil {
@@ -142,12 +156,6 @@ func assemble(proj *Project, verbose bool) error {
 	}
 
 	// 仅首次生成
-	if err := writeIfAbsent(filepath.Join(proj.Root, "main.go"), renderMain(proj.Module)); err != nil {
-		return err
-	}
-	if err := writeIfAbsent(filepath.Join(proj.Root, "internal", "p", "api.go"), renderAPIOverview()); err != nil {
-		return err
-	}
 	for _, s := range sortedServices(proj) {
 		appPath := filepath.Join(proj.Root, "apps", s.Name, "app.go")
 		if err := writeIfAbsent(appPath, renderAppGo(proj, s)); err != nil {

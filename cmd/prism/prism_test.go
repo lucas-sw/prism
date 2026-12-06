@@ -132,6 +132,30 @@ func TestCheckIsolation(t *testing.T) {
 		{"internal/p 引用 proto 允许", map[string]string{
 			"internal/p/ok.go": "package p\n\nimport _ \"example.com/demo/apps/ceis/proto\"\n",
 		}, 0},
+		{"business imports internal/app 拦截", map[string]string{
+			"apps/ceis/x.go": "package ceis\n\nimport _ \"example.com/demo/internal/app\"\n",
+		}, 1},
+		{"service subpackage imports internal/app 拦截", map[string]string{
+			"apps/ceis/state/s.go": "package state\n\nimport _ \"example.com/demo/internal/app\"\n",
+		}, 1},
+		{"apps imports internal/p 允许", map[string]string{
+			"apps/ceis/y.go": "package ceis\n\nimport _ \"example.com/demo/internal/p\"\n",
+		}, 0},
+		{"proto imports own business 拦截", map[string]string{
+			"apps/ceis/proto/p.go": "package ceis\n\nimport _ \"example.com/demo/apps/ceis\"\n",
+		}, 1},
+		{"proto imports internal/p 拦截", map[string]string{
+			"apps/ceis/proto/q.go": "package ceis\n\nimport _ \"example.com/demo/internal/p\"\n",
+		}, 1},
+		{"proto imports internal/app 拦截", map[string]string{
+			"apps/ceis/proto/r.go": "package ceis\n\nimport _ \"example.com/demo/internal/app\"\n",
+		}, 1},
+		{"proto imports other proto 拦截", map[string]string{
+			"apps/ceis/proto/s.go": "package ceis\n\nimport _ \"example.com/demo/apps/ogcp/proto\"\n",
+		}, 1},
+		{"proto imports prism runtime 允许", map[string]string{
+			"apps/ceis/proto/t.go": "package ceis\n\nimport _ \"github.com/lucas-sw/prism/pkg/interaction\"\n",
+		}, 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -208,7 +232,7 @@ func TestAssembleIdempotent(t *testing.T) {
 	}
 	for _, f := range genFiles {
 		if got := readFileT(t, filepath.Join(root, f)); got != before[f] {
-			t.Fatalf("%s 生成不稳定", f)
+			t.Fatalf("%s 生成不稳定\n--- before ---\n%s\n--- after ---\n%s", f, before[f], got)
 		}
 	}
 }
@@ -440,5 +464,76 @@ func TestGeneratedLoggerPriority(t *testing.T) {
 	}
 	if !strings.Contains(out, "if logger == nil {") {
 		t.Fatal("未注入时才应按配置构造 logger")
+	}
+}
+
+// TestPHookDetection 验证 internal/p 可选生命周期钩子的 AST 感知。
+func TestPHookDetection(t *testing.T) {
+	base := func(apiGo string) *Project {
+		root := writeProject(t, map[string]string{
+			"go.mod":                     "module example.com/demo\n\ngo 1.21\n",
+			"apps/ceis/proto/ceis.proto": "x",
+			"apps/ceis/proto/ceis.toml":  "[prism]\nroles=[\"server\"]\n[service]\nrole=\"server\"\n",
+			"internal/p/api.go":          apiGo,
+			"prism.toml":                 "[log]\nlevel = \"info\"\n",
+		})
+		proj, err := Discover(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return proj
+	}
+
+	none := base("package p\n")
+	hooks, err := detectPHooks(none)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hooks.Init != "" || hooks.Close != "" {
+		t.Fatalf("无钩子时不应生成调用: %+v", hooks)
+	}
+	src := renderPrismGo(none, nil, hooks)
+	if strings.Contains(src, "initUser") || strings.Contains(src, "closeUser") {
+		t.Fatal("无钩子时不应引用 initUser/closeUser")
+	}
+	if !strings.Contains(src, "initMu") {
+		t.Fatal("应使用 initMu 保护初始化状态")
+	}
+	if strings.Contains(src, "sync.Once") {
+		t.Fatal("不应再使用 sync.Once")
+	}
+
+	funcs := base("package p\n\nfunc initUser() error { return nil }\n\nfunc closeUser() error { return nil }\n")
+	hooks, _ = detectPHooks(funcs)
+	if hooks.Init != "func" || hooks.Close != "func" {
+		t.Fatalf("函数钩子识别失败: %+v", hooks)
+	}
+	src = renderPrismGo(funcs, nil, hooks)
+	if !strings.Contains(src, "initUser()") || !strings.Contains(src, "closeUser()") {
+		t.Fatal("应生成函数钩子调用")
+	}
+
+	vars := base("package p\n\nvar OnInit func() error\n\nvar OnClose func() error\n")
+	hooks, _ = detectPHooks(vars)
+	if hooks.Init != "var" || hooks.Close != "var" {
+		t.Fatalf("变量钩子识别失败: %+v", hooks)
+	}
+	src = renderPrismGo(vars, nil, hooks)
+	if !strings.Contains(src, "OnInit()") || !strings.Contains(src, "OnClose()") {
+		t.Fatal("应生成变量钩子调用")
+	}
+}
+
+// TestGeneratedAppOmitsFraming 验证生成代码不写死 framing。
+func TestGeneratedAppOmitsFraming(t *testing.T) {
+	proj := &Project{Module: "example.com/demo", Services: []Service{
+		{Name: "ceis", Proto: "ceis", Role: "server"},
+	}, Protos: []Proto{{Name: "ceis", PkgName: "ceispb"}}}
+	src := renderAppRun(proj, nil)
+	if strings.Contains(src, `Framing: "cmd16"`) {
+		t.Fatal("生成代码不应硬编码 framing")
+	}
+	if !strings.Contains(src, "apps/") {
+		t.Fatal("注释应指向 apps/* 目录")
 	}
 }

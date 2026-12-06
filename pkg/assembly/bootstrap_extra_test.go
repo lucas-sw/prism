@@ -398,3 +398,18 @@ func TestClientColdStartCancelDuringBackoff(t *testing.T) {
 		t.Fatal("取消后 Shutdown 超时（可能存在 goroutine 泄漏）")
 	}
 }
+
+// Framing 留空表示由协议描述符决定：程序化 Config 不写死分帧方式也能装配。
+func TestBuildFramingFromProtocol(t *testing.T) {
+	cfg := mustParse(t, serverTOML)
+	cfg.Protocol.Framing = "" // 模拟生成代码不写死 framing
+	protoWithFraming := &framedStub{stubProtocol: newStub(0x80, 0x00), framing: "cmd16"}
+
+	rt, err := Build(cfg, Blueprint{Protocol: protoWithFraming, Transport: pnet.NewInProcessTransport()})
+	if err != nil {
+		t.Fatalf("空 framing 应回落到协议声明: %v", err)
+	}
+	if err := rt.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}

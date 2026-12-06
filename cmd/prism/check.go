@@ -19,12 +19,17 @@ type importRef struct {
 	Pkg   string // 被 import 的完整包路径
 }
 
-// checkIsolation 静态扫描 import，校验「目录即服务」的隔离红线。
+// checkIsolation 静态扫描 import，校验单向 DAG：
 //
-//  1. apps/<A>（含子包）不得 import apps/<B> 业务包；唯一白名单是 apps/<B>/proto。
-//     同服务内部子包互引放行。
-//  2. internal/p 不得 import apps/<svc> 业务包或 internal/app；
-//     允许 import apps/<svc>/proto。
+//		main.go → internal/app → apps/<svc> → internal/p → apps/<svc>/proto
+//
+//	 1. apps/<A>（含子包）不得 import apps/<B> 业务包；唯一白名单是 apps/<B>/proto。
+//	    同服务内部子包互引放行。
+//	 2. apps/<svc>（含子包）不得反向 import internal/app。
+//	 3. apps/<svc>/proto 是协议契约层，只允许标准库、protobuf 与 prism 运行时（pkg/*）；
+//	    不得 import 任何 module 内 apps/* 或 internal/*。
+//	 4. internal/p 不得 import apps/<svc> 业务包或 internal/app；
+//	    允许 import apps/<svc>/proto。
 func checkIsolation(root string) ([]string, error) {
 	module, err := readModule(root)
 	if err != nil {
@@ -43,8 +48,24 @@ func checkIsolation(root string) ([]string, error) {
 		imp := strings.TrimPrefix(ref.Pkg, module+"/")
 
 		switch {
+		case isProtoOwner(ref.Owner):
+			// 协议契约层：仅允许标准库、protobuf 与 pkg/* 运行时
+			if strings.HasPrefix(imp, "apps/") || strings.HasPrefix(imp, "internal/") {
+				violations = append(violations, fmt.Sprintf(
+					"%s: 协议契约层 apps/%s/proto 不得 import 工程内部包 %s",
+					ref.File, secondSegment(ref.Owner), ref.Pkg))
+			}
+
 		case strings.HasPrefix(ref.Owner, "apps/"):
 			ownerSvc := secondSegment(ref.Owner)
+
+			// 业务层不得反向依赖装配层
+			if imp == "internal/app" || strings.HasPrefix(imp, "internal/app/") {
+				violations = append(violations, fmt.Sprintf(
+					"%s: 服务 %s 不得 import internal/app", ref.File, ownerSvc))
+				continue
+			}
+
 			impSvc, impRest, isApp := splitAppPath(imp)
 			if !isApp {
 				continue
@@ -76,6 +97,12 @@ func checkIsolation(root string) ([]string, error) {
 	}
 	sort.Strings(violations)
 	return violations, nil
+}
+
+// isProtoOwner 判断目录是否属于协议契约层 apps/<svc>/proto（含其子包）。
+func isProtoOwner(owner string) bool {
+	parts := strings.Split(owner, "/")
+	return len(parts) >= 3 && parts[0] == "apps" && parts[2] == "proto"
 }
 
 // secondSegment 返回 "apps/ceis/state" -> "ceis"。

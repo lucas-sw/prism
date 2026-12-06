@@ -92,7 +92,8 @@ func buildConfig(cfg fileConfig, name, role string) assembly.Config {
 			Name: name, Role: role, Addr: addr, ClientID: sc.ClientID,
 			Reconnect: reconnect, ReconnectEvery: reconnectEvery,
 		},
-		Protocol: assembly.ProtocolConfig{Framing: "cmd16", Timeout: timeout},
+		// 分帧方式由协议描述符（Protocol.Framing）决定，配置不写死
+		Protocol: assembly.ProtocolConfig{Timeout: timeout},
 		Log:      assembly.LogConfig{Level: cfg.Log.Level},
 	}
 }

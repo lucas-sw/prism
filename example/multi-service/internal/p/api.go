@@ -4,6 +4,10 @@ import "context"
 
 // 跨服业务接口总览：只声明真正需要跨服调用的能力。
 // prism gen 检测到接口后，会在对应句柄上生成 API 字段，由 Go 编译器强校验实现。
+// 需要生命周期钩子时，在同包内声明（可选，二选一）：
+//
+//	func initUser() error / var OnInit func() error
+//	func closeUser() error / var OnClose func() error
 
 // CeisAPI 是 ceis 暴露给其他服务的能力。
 type CeisAPI interface {
@@ -22,7 +26,3 @@ type MonitorAPI interface {
 	// EventCount 返回事件计数。
 	EventCount(src string) int64
 }
-
-func initUser() error { return nil }
-
-func closeUser() error { return nil }

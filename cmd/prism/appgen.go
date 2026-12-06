@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// renderAppRun 生成 internal/app/run.go：唯一同时 import p 与 service/* 的装配器。
+// renderAppRun 生成 internal/app/run.go：唯一同时 import p 与 apps/* 的装配器。
 func renderAppRun(proj *Project, apiSet map[string]bool) string {
 	services := sortedServices(proj)
 	var b strings.Builder
@@ -94,7 +94,8 @@ func buildConfig(cfg fileConfig, name, role string) assembly.Config {
 			Name: name, Role: role, Addr: addr, ClientID: sc.ClientID,
 			Reconnect: reconnect, ReconnectEvery: reconnectEvery,
 		},
-		Protocol: assembly.ProtocolConfig{Framing: "cmd16", Timeout: timeout},
+		// 分帧方式由协议描述符（Protocol.Framing）决定，配置不写死
+		Protocol: assembly.ProtocolConfig{Timeout: timeout},
 		Log:      assembly.LogConfig{Level: cfg.Log.Level},
 	}
 }
