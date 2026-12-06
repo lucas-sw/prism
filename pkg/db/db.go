@@ -334,20 +334,20 @@ func (d *DB) logSQLf(op, sqlText string, args []any, dur time.Duration, err erro
 	d.opts.logger.Info("sql", attrs...)
 }
 
-// oneLine 把多行 SQL 压成一行，避免日志跨行打散。
+// oneLine 把 SQL 压成单行并折叠连续空白，避免日志出现大段空格或换行。
 func oneLine(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	space := false
 	for _, r := range s {
-		if r == '\n' || r == '\r' || r == '\t' {
+		if r == '\n' || r == '\r' || r == '\t' || r == ' ' {
 			space = true
 			continue
 		}
 		if space && b.Len() > 0 {
 			b.WriteByte(' ')
-			space = false
 		}
+		space = false
 		b.WriteRune(r)
 	}
 	return b.String()

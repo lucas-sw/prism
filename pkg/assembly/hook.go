@@ -89,24 +89,26 @@ func (h *slogHook) pulseLine(e interaction.Event, period time.Duration) {
 		bpm = 60000 / float64(period.Milliseconds())
 	}
 
-	intervalStr, jitterStr := "--", "--"
-	if interval > 0 {
-		intervalStr = fmt.Sprintf("%.0fms", interval)
-	}
-	if jitter > 0 {
-		jitterStr = fmt.Sprintf("%.1fms", jitter)
-	}
-	h.log.Info("♥ pulse",
+	// 数值字段直接以数字输出，JSON 日志才能被采集端按数值聚合
+	attrs := []any{
 		"beat", beats,
-		"interval", intervalStr,
-		"bpm", fmt.Sprintf("%.1f", bpm),
-		"jitter", jitterStr,
+		"bpm", round1(bpm),
 		"client_id", e.ClientID,
 		"dir", e.Dir,
 		"cmd", fmt.Sprintf("0x%02X", e.Cmd),
-		"dur_ms", float64(e.Dur.Microseconds())/1000.0,
-	)
+		"dur_ms", float64(e.Dur.Microseconds()) / 1000.0,
+	}
+	if interval > 0 {
+		attrs = append(attrs, "interval_ms", round1(interval))
+	}
+	if jitter > 0 {
+		attrs = append(attrs, "jitter_ms", round1(jitter))
+	}
+	h.log.Info("♥ pulse", attrs...)
 }
+
+// round1 保留一位小数。
+func round1(v float64) float64 { return math.Round(v*10) / 10 }
 
 func stddev(xs []float64) float64 {
 	if len(xs) < 2 {

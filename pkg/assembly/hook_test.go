@@ -19,8 +19,11 @@ func TestSlogHookFrame(t *testing.T) {
 	h.OnFrame(interaction.Event{Dir: "in", Cmd: 0x07, Msg: "apps", ClientID: "D1", Dur: time.Millisecond})
 	h.OnFrame(interaction.Event{Dir: "in", Cmd: 0x07, Msg: "apps", ClientID: "D1", Err: errBoom})
 	out := buf.String()
-	if !strings.Contains(out, "frame") || !strings.Contains(out, "outcome=sys_err") {
+	if !strings.Contains(out, `"msg":"frame"`) || !strings.Contains(out, `"outcome":"sys_err"`) {
 		t.Fatalf("hook output = %q", out)
+	}
+	if !strings.Contains(out, `"level":"INFO"`) {
+		t.Fatalf("应为标准 slog JSON: %q", out)
 	}
 }
 
@@ -35,8 +38,14 @@ func TestSlogHookPulse(t *testing.T) {
 	h.OnFrame(interaction.Event{Cmd: 0x03, Dir: "in", ClientID: "D1"})
 	h.OnFrame(interaction.Event{Cmd: 0x03, Dir: "in", ClientID: "D1"})
 	out := buf.String()
-	if !strings.Contains(out, "pulse") || !strings.Contains(out, "beat=") || !strings.Contains(out, "bpm=") {
-		t.Fatalf("pulse output = %q", out)
+	for _, want := range []string{`"msg":"♥ pulse"`, `"beat":`, `"bpm":`, `"interval_ms":`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("pulse output 缺少 %q: %q", want, out)
+		}
+	}
+	// 数值字段应是数字而不是字符串，便于采集端聚合
+	if strings.Contains(out, `"bpm":"`) {
+		t.Fatalf("bpm 应为数字: %q", out)
 	}
 }
 
