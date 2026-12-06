@@ -28,4 +28,4 @@ run: bin
 	./$(BIN)/ogcp-server -config=proto/ogcp.toml
 
 clean:
-	rm -rf $(BIN) gen internal/pb prism_test
+	rm -rf $(BIN) gen pb prism_test

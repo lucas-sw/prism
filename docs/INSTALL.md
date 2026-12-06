@@ -145,7 +145,7 @@ mkdir myservice && cd myservice
 cat > proto/myservice.proto <<'PROTO'
 syntax = "proto3";
 package myservice;
-option go_package = "example.com/myservice/internal/pb/myservice;myservice";
+option go_package = "example.com/myservice/pb/myservice;myservice";
 
 message HelloReq  { string client_id = 1; }
 message HelloAns  { string greeting = 1; }

@@ -26,7 +26,7 @@
 └─────────────────────────────────────────────────────────────┘
 ```
 
-L(n) 只依赖 L(n-1)，由 `internal/arch` 用 `go list -deps` 断言。
+L(n) 只依赖 L(n-1)，由 `archtest` 用 `go list -deps` 断言。
 
 ## 一次收发
 
@@ -108,7 +108,7 @@ proto/<name>.toml
 2. L3 不 `proto.Unmarshal` 业务消息；seq 由 wire 扫描提取
 3. `Build` 严禁 Listen/Dial；网络副作用只在 `Start`
 4. 有序关闭：停接收 → 等在途 → 停调度 → 关连接
-5. 框架不反向依赖业务；核心不含面板（`TestFrameworkHasNoPanel` 断言无 `internal/ui`、无 `httptest`）
+5. 框架不反向依赖业务；核心不含面板（`TestFrameworkHasNoPanel` 断言核心不渲染页面、不带 httptest）
 
 ## 离线边界
 

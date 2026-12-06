@@ -13,7 +13,7 @@ test:
 	GOCACHE=$(GOCACHE) go test ./... -race -count=1 -timeout 120s
 
 arch:
-	GOCACHE=$(GOCACHE) go test ./internal/arch/ -v -count=1
+	GOCACHE=$(GOCACHE) go test ./archtest -v -count=1
 
 # 给业务项目构建生成器二进制
 plugin: $(BIN)/protoc-gen-prism

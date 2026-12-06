@@ -1,5 +1,5 @@
-// Package arch 用 go list -deps 断言七层单向依赖（红线 1）。
-package arch
+// Package archtest 用 go list -deps 断言七层单向依赖与组件隔离红线。
+package archtest
 
 import (
 	"os/exec"
@@ -62,7 +62,7 @@ func TestLayerDependencies(t *testing.T) {
 			name: "L6 assembly 不依赖生成物与命令",
 			pkg:  mod + "/pkg/assembly",
 			forbidden: []string{
-				mod + "/internal/gen", mod + "/cmd",
+				mod + "/cmd",
 			},
 		},
 	}
@@ -101,7 +101,7 @@ func TestFrameworkDoesNotImportBusiness(t *testing.T) {
 	} {
 		deps := depsOf(t, pkg)
 		for dep := range deps {
-			if strings.HasPrefix(dep, mod+"/internal/") || strings.HasPrefix(dep, mod+"/cmd/") {
+			if strings.HasPrefix(dep, mod+"/cmd/") || dep == mod+"/archtest" {
 				t.Fatalf("%s 反向依赖了业务/命令包 %s", pkg, dep)
 			}
 		}
@@ -112,8 +112,8 @@ func TestFrameworkDoesNotImportBusiness(t *testing.T) {
 // 面板（Web 页面、静态资源）由工具层（prismtt）负责；核心只暴露 Hook 与观测端点。
 func TestFrameworkHasNoPanel(t *testing.T) {
 	forbidden := map[string]bool{
-		mod + "/internal/ui": true,
-		"net/http/httptest":  true,
+		"html/template":     true, // 框架核心不渲染任何页面
+		"net/http/httptest": true,
 	}
 	for _, pkg := range []string{
 		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
@@ -134,7 +134,7 @@ func TestCacheIsIsolated(t *testing.T) {
 	forbidden := []string{
 		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
 		mod + "/pkg/interaction", mod + "/pkg/assembly",
-		mod + "/internal/", mod + "/cmd/",
+		mod + "/cmd/", mod + "/archtest",
 		"google.golang.org/protobuf",
 	}
 	deps := depsOf(t, mod+"/pkg/cache")
@@ -165,7 +165,7 @@ func TestDBIsIsolated(t *testing.T) {
 	forbidden := []string{
 		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
 		mod + "/pkg/interaction", mod + "/pkg/assembly",
-		mod + "/internal/", mod + "/cmd/",
+		mod + "/cmd/", mod + "/archtest",
 		"google.golang.org/protobuf",
 	}
 	deps := depsOf(t, mod+"/pkg/db")

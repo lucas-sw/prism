@@ -41,7 +41,7 @@ jobs:
         run: go test ./... -race -count=1 -timeout 120s
 
       - name: Architecture assertions
-        run: go test ./internal/arch -v
+        run: go test ./archtest -v
 
   example:
     runs-on: ubuntu-latest

@@ -991,7 +991,7 @@ run: bin
 	./$(BIN)/$(notdir $(MODULE)) -config=proto/$(PROTO).toml
 
 clean:
-	rm -rf $(BIN) gen internal/pb
+	rm -rf $(BIN) gen pb
 `
 }
 
