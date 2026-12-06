@@ -1,4 +1,4 @@
-// OGCP 云连接协议：登录主云、转发上报、接收云端控制。
+// OGCP 云连接协议：登录云、转发上报、接收云端控制。
 syntax = "proto3";
 
 package ogcp;
@@ -16,9 +16,7 @@ message ForwardReq {
   string device_id = 2;
   string payload = 3;
 }
-message ForwardAns {
-  bool ok = 1;
-}
+message ForwardAns { bool ok = 1; }
 
 message ControlReq {
   uint32 request_id = 1;

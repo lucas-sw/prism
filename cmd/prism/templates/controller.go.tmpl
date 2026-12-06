@@ -1,0 +1,37 @@
+// Package controller 是服务 {{.Svc}} 的协议入站层：按业务拆分文件，框架不干预。
+package controller
+
+{{if .Server}}import (
+	"{{.Module}}/internal/common"
+	{{.ProtoPkg}} "{{.Module}}/apps/{{.ProtoPath}}/proto"
+	"github.com/lucas-sw/prism/pkg/interaction"
+)
+{{else}}import (
+	{{.ProtoPkg}} "{{.Module}}/apps/{{.ProtoPath}}/proto"
+)
+{{end}}
+// Controller 承载 {{.Svc}} 的入站命令处理。
+type Controller struct {
+	Out {{.ProtoPkg}}.{{.OutType}}
+}
+
+// New 构造控制器并注册入站处理。
+func New(out {{.ProtoPkg}}.{{.OutType}}) *Controller {
+	c := &Controller{Out: out}
+{{- if .Server}}
+	out.RegisterSessionHandler(c)
+{{- end}}
+	return c
+}
+{{- if .Server}}
+
+// LoginReq 处理登录命令。
+func (c *Controller) LoginReq(ctx *interaction.Context, req *{{.ProtoPkg}}.LoginReq) (*{{.ProtoPkg}}.LoginAns, error) {
+	return &{{.ProtoPkg}}.LoginAns{Ok: true, HeartbeatS: 5}, nil
+}
+
+// HeartbeatReq 处理周期心跳。
+func (c *Controller) HeartbeatReq(ctx *interaction.Context, req *{{.ProtoPkg}}.HeartbeatReq) (*{{.ProtoPkg}}.HeartbeatAns, error) {
+	return &{{.ProtoPkg}}.HeartbeatAns{ServerTimeMs: uint64(common.StartAt.UnixMilli())}, nil
+}
+{{- end}}

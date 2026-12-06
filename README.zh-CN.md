@@ -203,8 +203,8 @@ prism gen                      # 生成 apps/*/proto 胶水 + 全局装配
 make build && go test ./...     # 编译并跑端到端
 ```
 
-生成后只需在 `apps/<svc>/app.go` 写业务逻辑；目录结构、协议胶水、
-`internal/p` 与 `internal/app` 全部由 `prism gen` 维护。
+生成后只需在 `apps/<svc>/{app.go,controller}` 写业务逻辑；目录结构、协议胶水与
+`internal/gen`（`p` 门面 + `app` 装配）全部由 `prism gen` 维护。
 
 ---
 
@@ -287,8 +287,8 @@ prismtt serve -observe http://127.0.0.1:19300/api/state
 
 ## 示例
 
-仓库保留三个示例，**目录结构与生成代码全部由 `prism` 工具产出**，
-业务逻辑只写在 `apps/<svc>/app.go`（工具首次生成骨架，之后不再覆盖）。
+仓库保留两个示例，**目录结构与生成代码全部由 `prism` 工具产出**，
+业务逻辑写在 `apps/<svc>/{controller,service,utils}`（工具首次生成骨架，之后不再覆盖）。
 
 ### 单服务：`example/single-service`
 
@@ -301,47 +301,24 @@ make gen && make check && make test
 
 ### 多服务：`example/multi-service`
 
-5 个物理隔离服务，覆盖多协议、同协议派生实例、缓存、跨服调用与故障自愈：
+3 个物理隔离服务，展示完整重服务形态（`api/` + `controller/` + `service/` + `utils/`）
+与轻服务形态，并覆盖同协议派生实例、缓存、跨服调用与故障自愈：
 
-| 服务 | 角色 | 职责 |
-| --- | --- | --- |
-| `ceis` | server + cache | 设备接入：上报落缓存、转发主云、监控记账 |
-| `ogcp` | client | 主云连接 |
-| `ogcp_backup` | client（派生） | 备云连接，复用 `apps/ogcp/proto` |
-| `monitor` | server + cache | 事件计数与查询 |
-| `device` | client | 模拟设备：登录、周期上报、响应指令 |
+| 服务 | 角色 | 形态 | 职责 |
+| --- | --- | --- | --- |
+| `ceis` | server + cache | 重服务：`api/` + `controller/`(多文件) + `service/telemetry/` + `utils/` | 设备接入：上报落缓存、转发云端、跨服下发接口 |
+| `ogcp` | client | 轻服务：`app.go` + `proto/` + `controller/` | 云连接：转发、接收控制并经 `p.SvcCeis.API` 下发 |
+| `ogcp_backup` | client（派生） | 仅 `app.go` + `controller/`，复用 `apps/ogcp/proto` | 备云连接，连接与状态独立 |
 
 ```bash
 cd example/multi-service
-make check    # 隔离红线
-make test     # 3 个端到端用例（-race，< 2s）
-make regen    # 二次生成幂等校验
-```
-
-端到端用例：主链路（上报 → 缓存 → 转发 → 计数 → 云端控制下发）、
-**备云冷启动断网自愈**、**ceis 端口冲突致命退出**。
-
-### 业务规范示范：`example/iot-gateway`
-
-按《Prism 业务项目开发与验收规范》构建的 IoT 网关项目：4 个服务 + 真实 TCP 验收，
-展示请求应答、单向推送（`no_reply`）、跨服缓存/API、同协议派生实例与故障自愈。
-
-| 服务 | 角色 | 职责 |
-| --- | --- | --- |
-| `gateway` | server + cache | 设备接入：上报落缓存、转发云端、指标记账 |
-| `cloud` | client | 主云连接 |
-| `cloud_backup` | client（派生） | 备云连接，复用 `apps/cloud/proto` |
-| `metrics` | server + cache | 事件计数与设备数查询 |
-
-```bash
-cd example/iot-gateway
 make check    # 单向 DAG 红线
 make test     # 3 个端到端用例（-race，< 2s）
 make regen    # 二次生成幂等校验
 ```
 
-端到端用例：主链路（上报/单向推送/转发/控制下发/指标查询）、
-**备云冷启动断网自愈**、**gateway 端口冲突致命退出**。
+端到端用例：主链路（上报/单向遥测/转发/云端控制下发）、
+**备云冷启动断网自愈**、**ceis 端口冲突致命退出**、**优雅退出**。
 
 ---
 

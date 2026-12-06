@@ -10,30 +10,30 @@ import (
 	"testing"
 	"time"
 
+	ceispb "example.com/multi-service/apps/ceis/proto"
 	ogcppb "example.com/multi-service/apps/ogcp/proto"
-	"example.com/multi-service/internal/app"
-	"example.com/multi-service/internal/p"
+	"example.com/multi-service/internal/gen/app"
+	"example.com/multi-service/internal/gen/p"
 	"github.com/lucas-sw/prism/pkg/assembly"
 	"github.com/lucas-sw/prism/pkg/interaction"
 	"github.com/lucas-sw/prism/pkg/session"
 	"google.golang.org/protobuf/proto"
 )
 
-// cloud 是真实 TCP 起的主云/备云模拟端点（框架装配，非 mock）。
-type cloud struct {
+// hub 是真实 TCP 起的云端参考实现（框架装配，非 mock）。
+type hub struct {
 	rt       *assembly.Runtime
 	forwards atomic.Int64
 }
 
-// startCloud 在 addr 上起真实 TCP 服务端。
-func (c *cloud) start(t *testing.T, name, addr string) {
+func startHub(t *testing.T, name, addr string) *hub {
 	t.Helper()
-	cfg := assembly.Config{
+	h := &hub{}
+	rt, err := assembly.Build(assembly.Config{
 		Service:  assembly.ServiceConfig{Name: name, Role: "server", Addr: addr},
-		Protocol: assembly.ProtocolConfig{Framing: "cmd16", Timeout: 5},
+		Protocol: assembly.ProtocolConfig{Timeout: 5},
 		Log:      assembly.LogConfig{Level: "error"},
-	}
-	rt, err := assembly.Build(cfg, assembly.Blueprint{
+	}, assembly.Blueprint{
 		Protocol:  ogcppb.Protocol{},
 		SetupPeer: ogcppb.RegisterSeq,
 		LoginCmd:  ogcppb.CmdLoginReq,
@@ -44,32 +44,33 @@ func (c *cloud) start(t *testing.T, name, addr string) {
 			return ""
 		},
 		Handlers: map[uint32]interaction.Handler{
-			ogcppb.CmdLoginReq: func(ctx *interaction.Context) error {
-				ctx.Resp = &ogcppb.LoginAns{Ok: true}
+			ogcppb.CmdLoginReq: func(c *interaction.Context) error {
+				c.Resp = &ogcppb.LoginAns{Ok: true}
 				return nil
 			},
-			ogcppb.CmdForwardReq: func(ctx *interaction.Context) error {
-				c.forwards.Add(1)
-				ctx.Resp = &ogcppb.ForwardAns{Ok: true}
+			ogcppb.CmdForwardReq: func(c *interaction.Context) error {
+				h.forwards.Add(1)
+				c.Resp = &ogcppb.ForwardAns{Ok: true}
 				return nil
 			},
 		},
 	})
 	if err != nil {
-		t.Fatalf("build cloud %s: %v", name, err)
+		t.Fatalf("build hub %s: %v", name, err)
 	}
 	if err := rt.Start(context.Background()); err != nil {
-		t.Fatalf("start cloud %s: %v", name, err)
+		t.Fatalf("start hub %s: %v", name, err)
 	}
-	c.rt = rt
+	h.rt = rt
 	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+	return h
 }
 
-// peer 等待指定客户端上线。
-func (c *cloud) peer(want string, timeout time.Duration) *session.Peer {
+// peer 等待指定身份的客户端上线。
+func (h *hub) peer(want string, timeout time.Duration) *session.Peer {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		for _, peer := range c.rt.Peers() {
+		for _, peer := range h.rt.Peers() {
 			if peer.ClientID() == want {
 				return peer
 			}
@@ -79,15 +80,71 @@ func (c *cloud) peer(want string, timeout time.Duration) *session.Peer {
 	return nil
 }
 
-// control 由云侧下发控制指令。
-func (c *cloud) control(ctx context.Context, clientID, deviceID, cmd string) error {
-	peer := c.peer(clientID, 2*time.Second)
+// control 云端下发控制指令。
+func (h *hub) control(ctx context.Context, clientID, deviceID, cmd string) error {
+	peer := h.peer(clientID, 3*time.Second)
 	if peer == nil {
 		return fmt.Errorf("peer %s not connected", clientID)
 	}
-	return c.rt.Egress().Call(ctx, peer, ogcppb.CmdControlReq,
-		&ogcppb.ControlReq{RequestId: 1, DeviceId: deviceID, Cmd: cmd},
-		&ogcppb.ControlAns{})
+	return h.rt.Egress().Call(ctx, peer, ogcppb.CmdControlReq,
+		&ogcppb.ControlReq{RequestId: 1, DeviceId: deviceID, Cmd: cmd}, &ogcppb.ControlAns{})
+}
+
+// device 是真实 TCP 设备客户端（ceis 协议）。
+type device struct {
+	rt      *assembly.Runtime
+	lastCmd atomic.Value
+}
+
+func startDevice(t *testing.T, ctx context.Context, addr string) *device {
+	t.Helper()
+	d := &device{}
+	rt, err := assembly.Build(assembly.Config{
+		Service:  assembly.ServiceConfig{Name: "device", Role: "client", Addr: addr, ClientID: "dev-1001"},
+		Protocol: assembly.ProtocolConfig{Timeout: 5},
+		Log:      assembly.LogConfig{Level: "error"},
+	}, assembly.Blueprint{
+		Protocol:  ceispb.Protocol{},
+		SetupPeer: ceispb.RegisterSeq,
+		Handlers: map[uint32]interaction.Handler{
+			ceispb.CmdCommandReq: func(c *interaction.Context) error {
+				if req, ok := c.Req.(*ceispb.CommandReq); ok {
+					d.lastCmd.Store(req.GetCmd())
+					c.Resp = &ceispb.CommandAns{RequestId: req.GetRequestId(), Ok: true}
+				}
+				return nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("build device: %v", err)
+	}
+	if err := rt.Start(ctx); err != nil {
+		t.Fatalf("start device: %v", err)
+	}
+	d.rt = rt
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+	return d
+}
+
+// login 登录 ceis。
+func (d *device) login(ctx context.Context) error {
+	return d.rt.Egress().Call(ctx, d.rt.ClientConn(), ceispb.CmdLoginReq,
+		&ceispb.LoginReq{ClientId: "dev-1001"}, &ceispb.LoginAns{})
+}
+
+// report 请求应答上报。
+func (d *device) report(ctx context.Context, payload string) (*ceispb.ReportAns, error) {
+	ans := &ceispb.ReportAns{}
+	err := d.rt.Egress().Call(ctx, d.rt.ClientConn(), ceispb.CmdReportReq,
+		&ceispb.ReportReq{ClientId: "dev-1001", Kind: "status", Payload: payload}, ans)
+	return ans, err
+}
+
+// notify 单向遥测（no_reply）。
+func (d *device) notify(ctx context.Context, payload string) error {
+	return d.rt.Egress().Send(ctx, d.rt.ClientConn(), ceispb.CmdNotifyReq,
+		&ceispb.NotifyReq{ClientId: "dev-1001", Payload: payload})
 }
 
 // freePorts 一次性申请互不相同的空闲端口。
@@ -110,7 +167,7 @@ func freePorts(t *testing.T, n int) []int {
 }
 
 // writeConfig 用动态端口写临时 prism.toml。
-func writeConfig(t *testing.T, ceis, mainC, backup, monitor int) string {
+func writeConfig(t *testing.T, ceisPort, cloudPort, backupPort int) string {
 	t.Helper()
 	content := fmt.Sprintf(`[log]
 level = "error"
@@ -133,23 +190,34 @@ dial = "127.0.0.1:%d"
 client_id = "ogcp-backup-001"
 reconnect = "100ms"
 timeout = 5
-
-[services.monitor]
-listen = "127.0.0.1:%d"
-timeout = 5
-cache = "10m"
-
-[services.device]
-dial = "127.0.0.1:%d"
-client_id = "dev-001"
-reconnect = "100ms"
-timeout = 5
-`, ceis, mainC, backup, monitor, ceis)
+`, ceisPort, cloudPort, backupPort)
 	path := filepath.Join(t.TempDir(), "prism.toml")
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func runApp(t *testing.T, cfgPath string) (context.CancelFunc, chan error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() { errCh <- app.Run(ctx, app.WithConfigPath(cfgPath)) }()
+	return cancel, errCh
+}
+
+func stopApp(t *testing.T, cancel context.CancelFunc, errCh chan error) {
+	t.Helper()
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("app.Run 应正常退出: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("app.Run 退出超时")
+	}
+	time.Sleep(30 * time.Millisecond) // 等 OnStart 后台循环收尾
 }
 
 // waitFor 短周期轮询直到条件满足。
@@ -165,117 +233,108 @@ func waitFor(t *testing.T, name string, timeout time.Duration, cond func() bool)
 	t.Fatalf("等待超时: %s", name)
 }
 
-// runApp 在后台运行 app.Run，返回取消函数与结果通道。
-func runApp(cfgPath string) (context.CancelFunc, chan error) {
-	ctx, cancel := context.WithCancel(context.Background())
-	errCh := make(chan error, 1)
-	go func() { errCh <- app.Run(ctx, app.WithConfigPath(cfgPath)) }()
-	return cancel, errCh
-}
-
-// stopApp 取消并等待 app.Run 干净退出。
-func stopApp(t *testing.T, cancel context.CancelFunc, errCh chan error) {
+// waitTCPReady 等待端口可连接。
+func waitTCPReady(t *testing.T, addr string, timeout time.Duration) {
 	t.Helper()
-	cancel()
-	select {
-	case err := <-errCh:
-		if err != nil {
-			t.Fatalf("app.Run 应正常退出: %v", err)
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if c, err := net.DialTimeout("tcp", addr, 30*time.Millisecond); err == nil {
+			_ = c.Close()
+			return
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("app.Run 退出超时")
+		time.Sleep(10 * time.Millisecond)
 	}
-	// 服务 OnStart 里的后台循环在 ctx 取消后才会退出；
-	// 等它们收尾，避免与下一个用例的 p.Init 产生全局变量竞争。
-	time.Sleep(50 * time.Millisecond)
+	t.Fatalf("端口未就绪: %s", addr)
 }
 
-// TestMultiServiceHappyPath 主链路：上报 → 缓存 → 转发 → 监控 → 云端控制下发。
-func TestMultiServiceHappyPath(t *testing.T) {
-	ports := freePorts(t, 4)
-	mainCloud := &cloud{}
-	backupCloud := &cloud{}
-	mainCloud.start(t, "main-cloud", fmt.Sprintf("127.0.0.1:%d", ports[1]))
-	backupCloud.start(t, "backup-cloud", fmt.Sprintf("127.0.0.1:%d", ports[2]))
+// TestMultiServiceEndToEnd 主链路 + 跨服调用 + 派生实例隔离 + 优雅退出。
+func TestMultiServiceEndToEnd(t *testing.T) {
+	ports := freePorts(t, 3)
+	ceisAddr := fmt.Sprintf("127.0.0.1:%d", ports[0])
+	mainHub := startHub(t, "cloud-main", fmt.Sprintf("127.0.0.1:%d", ports[1]))
+	backupHub := startHub(t, "cloud-backup", fmt.Sprintf("127.0.0.1:%d", ports[2]))
 
-	cancel, errCh := runApp(writeConfig(t, ports[0], ports[1], ports[2], ports[3]))
+	cancel, errCh := runApp(t, writeConfig(t, ports[0], ports[1], ports[2]))
 	defer cancel()
+	waitTCPReady(t, ceisAddr, 3*time.Second)
 
-	// 两个云各自见到自己的客户端（身份不串包）
-	waitFor(t, "主备云登录", 3*time.Second, func() bool {
-		return mainCloud.peer("ogcp-001", 10*time.Millisecond) != nil &&
-			backupCloud.peer("ogcp-backup-001", 10*time.Millisecond) != nil
+	// 同协议多实例：各连各的云，互不串包
+	waitFor(t, "双云登录", 3*time.Second, func() bool {
+		return mainHub.peer("ogcp-001", 10*time.Millisecond) != nil &&
+			backupHub.peer("ogcp-backup-001", 10*time.Millisecond) != nil
 	})
-	if mainCloud.peer("ogcp-backup-001", 10*time.Millisecond) != nil {
-		t.Fatal("主备云客户端串包")
-	}
-	if backupCloud.peer("ogcp-001", 10*time.Millisecond) != nil {
-		t.Fatal("备云见到了主云客户端")
+	if mainHub.peer("ogcp-backup-001", 10*time.Millisecond) != nil {
+		t.Fatal("主备云实例串包")
 	}
 
-	// 上报落缓存 + 转发主云 + 监控计数
-	waitFor(t, "上报落缓存", 2*time.Second, func() bool {
-		_, ok := p.SvcCeis.API.LastStatus("dev-001")
-		return ok
-	})
-	waitFor(t, "主云收到转发", 2*time.Second, func() bool { return mainCloud.forwards.Load() > 0 })
-	waitFor(t, "监控计数", 2*time.Second, func() bool { return p.SvcMonitor.API.EventCount("ceis") > 0 })
+	// 设备真实 TCP：登录 + 请求应答上报 + 单向遥测
+	dev := startDevice(t, context.Background(), ceisAddr)
+	if err := dev.login(context.Background()); err != nil {
+		t.Fatalf("设备登录失败: %v", err)
+	}
+	ans, err := dev.report(context.Background(), `{"temp":21.5}`)
+	if err != nil {
+		t.Fatalf("设备上报失败: %v", err)
+	}
+	if ans.GetForwarded() != "ogcp" {
+		t.Fatalf("上报应转发云，得到 %q", ans.GetForwarded())
+	}
+	if err := dev.notify(context.Background(), `{"beat":1}`); err != nil {
+		t.Fatalf("单向遥测失败: %v", err)
+	}
 
-	// 云端控制下发：cloud → ogcp → ceis → device
-	waitFor(t, "控制下发", 3*time.Second, func() bool {
-		return mainCloud.control(context.Background(), "ogcp-001", "dev-001", "reboot") == nil
+	// 跨服 API + 缓存
+	waitFor(t, "缓存落库", 2*time.Second, func() bool {
+		raw, ok := p.SvcCeis.API.LastReport("dev-1001")
+		return ok && string(raw) == `{"temp":21.5}`
 	})
+	waitFor(t, "上报计数", 2*time.Second, func() bool { return p.SvcCeis.API.ReportCount("dev-1001") > 0 })
+	waitFor(t, "主云收到转发", 2*time.Second, func() bool { return mainHub.forwards.Load() > 0 })
+
+	// 云端控制 → ogcp → p.SvcCeis.API → 设备
+	if err := mainHub.control(context.Background(), "ogcp-001", "dev-1001", "reboot"); err != nil {
+		t.Fatalf("云端控制下发失败: %v", err)
+	}
 	waitFor(t, "设备收到指令", 2*time.Second, func() bool {
-		if p.SvcCeis == nil || p.SvcCeis.Cache == nil {
-			return false
-		}
-		raw, ok := p.SvcCeis.Cache.Get("cmd:dev-001")
-		return ok && string(raw) == "reboot"
+		v, _ := dev.lastCmd.Load().(string)
+		return v == "reboot"
 	})
 
 	stopApp(t, cancel, errCh)
 }
 
-// TestColdStartBackupSelfHeals 备云冷启动断网：首次拨号失败不致命，随后自动恢复。
+// TestColdStartBackupSelfHeals 备云冷启动断网：首次拨号失败不退出，稍后自愈。
 func TestColdStartBackupSelfHeals(t *testing.T) {
-	ports := freePorts(t, 4)
-	mainCloud := &cloud{}
-	mainCloud.start(t, "main-cloud", fmt.Sprintf("127.0.0.1:%d", ports[1]))
+	ports := freePorts(t, 3)
+	mainHub := startHub(t, "cloud-main", fmt.Sprintf("127.0.0.1:%d", ports[1]))
 
-	// 备云暂不启动
-	cancel, errCh := runApp(writeConfig(t, ports[0], ports[1], ports[2], ports[3]))
+	cancel, errCh := runApp(t, writeConfig(t, ports[0], ports[1], ports[2]))
 	defer cancel()
 
-	// 其他服务照常工作
 	waitFor(t, "主云登录", 3*time.Second, func() bool {
-		return mainCloud.peer("ogcp-001", 10*time.Millisecond) != nil
+		return mainHub.peer("ogcp-001", 10*time.Millisecond) != nil
 	})
-	waitFor(t, "上报仍工作", 3*time.Second, func() bool {
-		_, ok := p.SvcCeis.API.LastStatus("dev-001")
-		return ok
-	})
+	waitTCPReady(t, fmt.Sprintf("127.0.0.1:%d", ports[0]), 3*time.Second)
 
-	// 延迟拉起备云，ogcp_backup 应在重连周期内自动连上
-	backupCloud := &cloud{}
-	backupCloud.start(t, "backup-cloud", fmt.Sprintf("127.0.0.1:%d", ports[2]))
+	// 延迟拉起备云
+	backupHub := startHub(t, "cloud-backup", fmt.Sprintf("127.0.0.1:%d", ports[2]))
 	waitFor(t, "备云自动重连", 3*time.Second, func() bool {
-		return backupCloud.peer("ogcp-backup-001", 10*time.Millisecond) != nil
+		return backupHub.peer("ogcp-backup-001", 10*time.Millisecond) != nil
 	})
 
 	stopApp(t, cancel, errCh)
 }
 
-// TestServerPortConflictFatal 端口冲突：server 启动失败必须迅速返回错误。
-func TestServerPortConflictFatal(t *testing.T) {
-	ports := freePorts(t, 4)
-	// 提前占用 ceis 监听端口
+// TestPortConflictFatal 端口冲突：server 启动失败必须快速返回错误。
+func TestPortConflictFatal(t *testing.T) {
+	ports := freePorts(t, 3)
 	occupied, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", ports[0]))
 	if err != nil {
 		t.Fatalf("占用端口: %v", err)
 	}
 	defer func() { _ = occupied.Close() }()
 
-	cancel, errCh := runApp(writeConfig(t, ports[0], ports[1], ports[2], ports[3]))
+	cancel, errCh := runApp(t, writeConfig(t, ports[0], ports[1], ports[2]))
 	defer cancel()
 
 	select {

@@ -1,4 +1,4 @@
-# multi-service 运行期配置：5 个物理隔离服务（Django 垂直切片布局）
+# multi-service 运行期配置：3 个服务（ceis + 主云/备云连接）
 [log]
 level = "warn"
 
@@ -19,16 +19,5 @@ timeout = 5
 proto = "ogcp"
 dial = "127.0.0.1:19201"
 client_id = "ogcp-backup-001"
-reconnect = "100ms"
-timeout = 5
-
-[services.monitor]
-listen = "127.0.0.1:19300"
-timeout = 5
-cache = "10m"
-
-[services.device]
-dial = "127.0.0.1:19100"
-client_id = "dev-001"
 reconnect = "100ms"
 timeout = 5

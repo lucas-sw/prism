@@ -15,21 +15,23 @@ import (
 // importRef 是一条 import 记录。
 type importRef struct {
 	File  string // 文件路径
-	Owner string // 导入方相对工程根的目录，如 apps/ceis
+	Owner string // 导入方相对工程根的目录，如 apps/ceis/controller
 	Pkg   string // 被 import 的完整包路径
 }
 
-// checkIsolation 静态扫描 import，校验单向 DAG：
+// checkIsolation 静态扫描 apps/ 与 internal/ 的 import，校验单向 DAG：
 //
-//		main.go → internal/app → apps/<svc> → internal/p → apps/<svc>/proto
+//	main.go → internal/gen/app → apps/<svc>/** → internal/gen/p → apps/<svc>/{proto,api}
+//	                        └──→ internal/common ←──┘
 //
-//	 1. apps/<A>（含子包）不得 import apps/<B> 业务包；唯一白名单是 apps/<B>/proto。
-//	    同服务内部子包互引放行。
-//	 2. apps/<svc>（含子包）不得反向 import internal/app。
-//	 3. apps/<svc>/proto 是协议契约层，只允许标准库、protobuf 与 prism 运行时（pkg/*）；
-//	    不得 import 任何 module 内 apps/* 或 internal/*。
-//	 4. internal/p 不得 import apps/<svc> 业务包或 internal/app；
-//	    允许 import apps/<svc>/proto。
+// 五条规则：
+//  1. internal/common 不得 import apps/* 或 internal/gen/*；
+//  2. apps/<svc>/proto 只允许标准库、protobuf 与 prism pkg/*；
+//  3. apps/<svc>/api 不得 import internal/gen/* 或 apps/* 业务包（允许 proto/common）；
+//  4. apps/<svc> 业务层不得 import internal/gen/app 或其他服务业务包
+//     （跨服白名单：apps/<other>/{proto,api}；同服务子包互引放行）；
+//  5. internal/gen/p 不得 import internal/gen/app 或 apps/* 业务包
+//     （放行 apps/<svc>/{proto,api}）。
 func checkIsolation(root string) ([]string, error) {
 	module, err := readModule(root)
 	if err != nil {
@@ -46,63 +48,70 @@ func checkIsolation(root string) ([]string, error) {
 			continue
 		}
 		imp := strings.TrimPrefix(ref.Pkg, module+"/")
-
-		switch {
-		case isProtoOwner(ref.Owner):
-			// 协议契约层：仅允许标准库、protobuf 与 pkg/* 运行时
-			if strings.HasPrefix(imp, "apps/") || strings.HasPrefix(imp, "internal/") {
-				violations = append(violations, fmt.Sprintf(
-					"%s: 协议契约层 apps/%s/proto 不得 import 工程内部包 %s",
-					ref.File, secondSegment(ref.Owner), ref.Pkg))
-			}
-
-		case strings.HasPrefix(ref.Owner, "apps/"):
-			ownerSvc := secondSegment(ref.Owner)
-
-			// 业务层不得反向依赖装配层
-			if imp == "internal/app" || strings.HasPrefix(imp, "internal/app/") {
-				violations = append(violations, fmt.Sprintf(
-					"%s: 服务 %s 不得 import internal/app", ref.File, ownerSvc))
-				continue
-			}
-
-			impSvc, impRest, isApp := splitAppPath(imp)
-			if !isApp {
-				continue
-			}
-			if impSvc == ownerSvc {
-				continue // 同服务子包互引放行
-			}
-			if impRest == "proto" {
-				continue // 跨服只允许引用协议包
-			}
-			violations = append(violations, fmt.Sprintf(
-				"%s: 服务 %s 不得 import 服务 %s 的业务包（仅允许 %s/apps/%s/proto）",
-				ref.File, ownerSvc, impSvc, module, impSvc))
-
-		case ref.Owner == "internal/p" || strings.HasPrefix(ref.Owner, "internal/p/"):
-			if imp == "internal/app" || strings.HasPrefix(imp, "internal/app/") {
-				violations = append(violations, fmt.Sprintf(
-					"%s: internal/p 不得 import internal/app", ref.File))
-				continue
-			}
-			if impSvc, impRest, isApp := splitAppPath(imp); isApp {
-				if impRest != "proto" {
-					violations = append(violations, fmt.Sprintf(
-						"%s: internal/p 不得 import 服务 %s 的业务包（仅允许 %s/apps/%s/proto）",
-						ref.File, impSvc, module, impSvc))
-				}
-			}
+		if msg := ruleViolation(ref.Owner, imp); msg != "" {
+			violations = append(violations, fmt.Sprintf("%s: %s", ref.File, msg))
 		}
 	}
 	sort.Strings(violations)
 	return violations, nil
 }
 
-// isProtoOwner 判断目录是否属于协议契约层 apps/<svc>/proto（含其子包）。
-func isProtoOwner(owner string) bool {
+// ruleViolation 返回单条 import 的违规描述；合法返回空串。
+func ruleViolation(owner, imp string) string {
+	switch {
+	case owner == "internal/common" || strings.HasPrefix(owner, "internal/common/"):
+		if strings.HasPrefix(imp, "apps/") || strings.HasPrefix(imp, "internal/gen/") {
+			return "internal/common 不得 import apps/* 或 internal/gen/*"
+		}
+
+	case isProtoLayer(owner):
+		if strings.HasPrefix(imp, "apps/") || strings.HasPrefix(imp, "internal/") {
+			return fmt.Sprintf("协议契约层 %s 只能依赖标准库/protobuf/pkg/*", owner)
+		}
+
+	case isAPILayer(owner):
+		if strings.HasPrefix(imp, "internal/gen/") {
+			return "apps/<svc>/api 不得 import internal/gen/*"
+		}
+		if svc, rest, ok := splitAppPath(imp); ok && rest != "proto" {
+			return fmt.Sprintf("apps/<svc>/api 不得 import 服务 %s 的业务包（允许 apps/*/proto）", svc)
+		}
+
+	case owner == "internal/gen/p" || strings.HasPrefix(owner, "internal/gen/p/"):
+		if strings.HasPrefix(imp, "internal/gen/app") {
+			return "internal/gen/p 不得 import internal/gen/app"
+		}
+		if svc, rest, ok := splitAppPath(imp); ok && rest != "proto" && rest != "api" {
+			return fmt.Sprintf("internal/gen/p 不得 import 服务 %s 的业务包（仅允许 proto/api）", svc)
+		}
+
+	case strings.HasPrefix(owner, "apps/"):
+		if imp == "internal/gen/app" || strings.HasPrefix(imp, "internal/gen/app/") {
+			return "业务层不得反向 import internal/gen/app"
+		}
+		ownerSvc := secondSegment(owner)
+		impSvc, rest, ok := splitAppPath(imp)
+		if !ok || impSvc == ownerSvc {
+			return ""
+		}
+		if rest == "proto" || rest == "api" {
+			return ""
+		}
+		return fmt.Sprintf("服务 %s 不得 import 服务 %s 的业务包（仅允许 proto/api）", ownerSvc, impSvc)
+	}
+	return ""
+}
+
+// isProtoLayer 判断目录是否属于 apps/<svc>/proto。
+func isProtoLayer(owner string) bool {
 	parts := strings.Split(owner, "/")
 	return len(parts) >= 3 && parts[0] == "apps" && parts[2] == "proto"
+}
+
+// isAPILayer 判断目录是否属于 apps/<svc>/api。
+func isAPILayer(owner string) bool {
+	parts := strings.Split(owner, "/")
+	return len(parts) >= 3 && parts[0] == "apps" && parts[2] == "api"
 }
 
 // secondSegment 返回 "apps/ceis/state" -> "ceis"。
@@ -127,12 +136,11 @@ func splitAppPath(imp string) (svc, rest string, ok bool) {
 	return parts[0], parts[1], true
 }
 
-// collectImports 解析工程内所有 .go 文件的 import，并标注导入方目录。
+// collectImports 解析工程内 apps/ 与 internal/ 下所有 .go 文件的 import。
 func collectImports(root string) ([]importRef, error) {
-	dirs := []string{"apps", "internal"}
 	var out []importRef
-	for _, d := range dirs {
-		base := filepath.Join(root, d)
+	for _, dir := range []string{"apps", "internal"} {
+		base := filepath.Join(root, dir)
 		err := filepath.WalkDir(base, func(path string, e os.DirEntry, err error) error {
 			if err != nil {
 				if errors.Is(err, os.ErrNotExist) {

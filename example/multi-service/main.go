@@ -5,7 +5,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"example.com/multi-service/internal/app"
+	"example.com/multi-service/internal/gen/app"
 )
 
 func main() {

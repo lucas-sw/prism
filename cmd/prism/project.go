@@ -34,26 +34,26 @@ type LogConfig struct {
 
 // ServiceConfig 是单个服务的运行期配置。
 type ServiceConfig struct {
-	Proto       string `toml:"proto"`        // 派生实例时指向已有协议所属服务
-	Listen      string `toml:"listen"`       // server 角色监听地址
-	Dial        string `toml:"dial"`         // client 角色拨号地址
-	ClientID    string `toml:"client_id"`    // client 角色身份
-	Reconnect   string `toml:"reconnect"`    // client 角色重连间隔
-	Timeout     int    `toml:"timeout"`      // 单次请求超时（秒）
-	Cache       string `toml:"cache"`        // 缓存默认 TTL，留空表示不启用
-	CacheMax    int    `toml:"cache_max"`    // 缓存条数上限
-	CacheShards int    `toml:"cache_shards"` // 缓存分片数
+	Proto       string `toml:"proto"`
+	Listen      string `toml:"listen"`
+	Dial        string `toml:"dial"`
+	ClientID    string `toml:"client_id"`
+	Reconnect   string `toml:"reconnect"`
+	Timeout     int    `toml:"timeout"`
+	Cache       string `toml:"cache"`
+	CacheMax    int    `toml:"cache_max"`
+	CacheShards int    `toml:"cache_shards"`
 }
 
 // Proto 是一个协议目录（apps/<name>/proto）。
 type Proto struct {
-	Name      string // 所属服务名，如 ceis
-	AppDir    string // apps/ceis
-	ProtoDir  string // apps/ceis/proto
-	ProtoFile string // apps/ceis/proto/ceis.proto
-	TOMLFile  string // apps/ceis/proto/ceis.toml
-	Role      string // server | client
-	Cache     bool   // 协议声明是否启用缓存
+	Name      string
+	AppDir    string
+	ProtoDir  string
+	ProtoFile string
+	TOMLFile  string
+	Role      string
+	Cache     bool
 	PkgName   string // 生成包名，如 ceispb
 }
 
@@ -61,9 +61,9 @@ type Proto struct {
 type Service struct {
 	Name   string // 服务名，如 ceis 或 ogcp_backup
 	Proto  string // 关联协议所属服务名
-	AppDir string // apps/<name>
-	Role   string // server | client
-	Cache  bool   // 是否启用缓存
+	AppDir string
+	Role   string
+	Cache  bool
 }
 
 // GoName 返回服务名对应的 Go 导出名，如 ogcp_backup -> OgcpBackup。
@@ -75,9 +75,6 @@ func (s Service) SvcVar() string { return "Svc" + goExported(s.Name) }
 // HandleType 返回 p 层句柄类型名，如 CeisHandle。
 func (s Service) HandleType() string { return goExported(s.Name) + "Handle" }
 
-// APIType 返回跨服业务接口名，如 CeisAPI。
-func (s Service) APIType() string { return goExported(s.Name) + "API" }
-
 // ProtoByName 查找协议。
 func (p *Project) ProtoByName(name string) (Proto, bool) {
 	for _, pr := range p.Protos {
@@ -87,23 +84,6 @@ func (p *Project) ProtoByName(name string) (Proto, bool) {
 	}
 	return Proto{}, false
 }
-
-// goExported 把 snake_case / kebab-case 转为 PascalCase。
-func goExported(s string) string {
-	parts := strings.FieldsFunc(s, func(r rune) bool { return r == '_' || r == '-' || r == '.' })
-	var b strings.Builder
-	for _, part := range parts {
-		if part == "" {
-			continue
-		}
-		b.WriteString(strings.ToUpper(part[:1]))
-		b.WriteString(part[1:])
-	}
-	return b.String()
-}
-
-// protoPkg 返回协议生成包名，如 ceis -> ceispb。
-func protoPkg(name string) string { return strings.ToLower(name) + "pb" }
 
 // Discover 解析整个工程，构建 ProjectIR。
 func Discover(root string) (*Project, error) {
@@ -175,9 +155,8 @@ func scanProtos(root string) ([]Proto, error) {
 			continue // 派生实例没有自己的 proto/
 		}
 		pr := Proto{
-			Name: name, AppDir: appDir, ProtoDir: protoDir,
-			ProtoFile: protoFile, TOMLFile: filepath.Join(protoDir, name+".toml"),
-			PkgName: protoPkg(name),
+			Name: name, AppDir: appDir, ProtoDir: protoDir, ProtoFile: protoFile,
+			TOMLFile: filepath.Join(protoDir, name+".toml"), PkgName: protoPkg(name),
 		}
 		if f, err := os.Open(pr.TOMLFile); err == nil {
 			var rt routeMeta
@@ -212,7 +191,6 @@ func deriveServices(cfg PrismConfig, protos []Proto) []Service {
 	for _, p := range protos {
 		byProto[p.Name] = p
 	}
-
 	var out []Service
 	seen := map[string]bool{}
 	claim := func(name, proto string) {
@@ -224,11 +202,7 @@ func deriveServices(cfg PrismConfig, protos []Proto) []Service {
 			return
 		}
 		seen[name] = true
-		out = append(out, Service{
-			Name: name, Proto: proto,
-			AppDir: filepath.Join("apps", name),
-			Role:   pr.Role, Cache: pr.Cache,
-		})
+		out = append(out, Service{Name: name, Proto: proto, AppDir: filepath.Join("apps", name), Role: pr.Role, Cache: pr.Cache})
 	}
 
 	names := make([]string, 0, len(cfg.Services))

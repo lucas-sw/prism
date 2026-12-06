@@ -1,48 +1,32 @@
-// Package echo 是单服务示例：登录与回显。
+// Package echo 是服务 echo 的装配壳：只组装协议出入站与生命周期。
+//
+// 跨服契约 apps/echo/api.API 由 controller 实现（可委托给 service/ 引擎）。
 package echo
 
 import (
 	"context"
 
+	"example.com/single-service/apps/echo/controller"
 	echopb "example.com/single-service/apps/echo/proto"
-	"example.com/single-service/internal/p"
 	"github.com/lucas-sw/prism/pkg/interaction"
 )
 
-// Service 承载 echo 业务逻辑。
+// Service 是服务 echo 的运行时装配产物。
 type Service struct {
-	Out echopb.ServerService
+	Out        echopb.ServerService
+	Controller *controller.Controller
 }
 
-// New 构造业务实例并注册入站处理。
+// New 组装协议出入站；复杂业务放 controller/、service/、utils/。
 func New(out echopb.ServerService) *Service {
-	s := &Service{Out: out}
-	out.RegisterSessionHandler(s)
-	out.RegisterTelemetryHandler(s)
-	return s
+	return &Service{Out: out, Controller: controller.New(out)}
 }
 
-// Handlers 返回入站处理表。
+// Handlers 返回入站处理表（由 controller 注册）。
 func (s *Service) Handlers() map[uint32]interaction.Handler { return s.Out.Handlers() }
 
-// OnStart 运行时启动前回调。
+// OnStart 在运行时启动前回调。
 func (s *Service) OnStart(ctx context.Context) error { return nil }
 
-// OnStop 运行时停止后回调。
+// OnStop 在运行时停止后回调。
 func (s *Service) OnStop(ctx context.Context) error { return nil }
-
-// LoginReq 客户端登录。
-func (s *Service) LoginReq(c *interaction.Context, req *echopb.LoginReq) (*echopb.LoginAns, error) {
-	if p.Log != nil {
-		p.Log.Info("echo: 客户端登录", "client_id", req.GetClientId())
-	}
-	return &echopb.LoginAns{Ok: true, HeartbeatS: 5}, nil
-}
-
-// EchoReq 回显请求内容。
-func (s *Service) EchoReq(c *interaction.Context, req *echopb.EchoReq) (*echopb.EchoAns, error) {
-	return &echopb.EchoAns{
-		Payload: req.GetPayload(),
-		Length:  uint32(len(req.GetPayload())),
-	}, nil
-}

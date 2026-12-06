@@ -6,36 +6,50 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
-// generate 是 gen 命令的编排入口：Discover → ProtoGen → Assemble → Check。
+// generate 是 gen 命令的编排入口：扫描 → 协议生成 → 装配 → 隔离检查。
 func generate(root string, verbose bool) error {
 	proj, err := Discover(root)
 	if err != nil {
 		return err
 	}
 	if len(proj.Protos) == 0 {
-		return errors.New("proto/ 下没有找到协议目录，先执行 prism add <name>")
+		return errors.New("apps/ 下没有找到协议目录，先执行 prism add <name>")
 	}
 	if verbose {
 		fmt.Printf("[prism] module=%s protos=%d services=%d\n", proj.Module, len(proj.Protos), len(proj.Services))
 	}
 
-	// ② ProtoGen：每个协议生成 internal/api/<proto>/
+	// ① 协议胶水：apps/<proto>/proto/
 	for _, p := range proj.Protos {
 		if err := genProtoAPI(proj, p, verbose); err != nil {
 			return err
 		}
 	}
 
-	// ③ Assemble：渲染 p / app / main / service / api 接口
-	if err := assemble(proj, verbose); err != nil {
+	// ② 跨服契约感知：apps/<svc>/api/*.go 中是否存在 type API interface
+	apiSet, err := detectCrossServiceAPIs(proj)
+	if err != nil {
 		return err
 	}
 
-	// ④ Check：架构隔离红线
+	// ③ 装配层（100% 生成）：internal/gen/{p,app}
+	if err := writeNamespace(proj, apiSet); err != nil {
+		return err
+	}
+
+	// ④ 脚手架补全（仅首次）：main.go / internal/common / apps/*/app.go / controller
+	if err := ensureScaffold(proj); err != nil {
+		return err
+	}
+	if err := ensurePrismTOML(proj); err != nil {
+		return err
+	}
+	warnOrphanApps(proj)
+
+	// ⑤ 隔离红线
 	violations, err := checkIsolation(proj.Root)
 	if err != nil {
 		return err
@@ -50,9 +64,45 @@ func generate(root string, verbose bool) error {
 	return nil
 }
 
-// genProtoAPI 调用 protoc 与 protoc-gen-prism 生成单个协议的 api 包。
+// writeNamespace 渲染 internal/gen 下的全局生成物。
+func writeNamespace(proj *Project, apiSet map[string]bool) error {
+	pSrc, err := render("prism.go.tmpl", newPrismVM(proj, apiSet))
+	if err != nil {
+		return err
+	}
+	if err := writeIfChanged(filepath.Join(proj.Root, "internal", "gen", "p", "prism.go"), pSrc); err != nil {
+		return err
+	}
+	runSrc, err := render("run.go.tmpl", newRunVM(proj, apiSet))
+	if err != nil {
+		return err
+	}
+	return writeIfChanged(filepath.Join(proj.Root, "internal", "gen", "app", "run.go"), runSrc)
+}
+
+// ensureScaffold 补齐仅首次生成的脚手架文件。
+func ensureScaffold(proj *Project) error {
+	if err := writeGeneratedTemplate(filepath.Join(proj.Root, "main.go"), "main.go.tmpl", newMainVM(proj)); err != nil {
+		return err
+	}
+	if err := writeCommon(proj); err != nil {
+		return err
+	}
+	for _, s := range sortedServices(proj) {
+		appDir := filepath.Join(proj.Root, "apps", s.Name)
+		if err := writeGeneratedTemplate(filepath.Join(appDir, "app.go"), "app.go.tmpl", newAppVM(proj, s)); err != nil {
+			return err
+		}
+		if err := writeGeneratedTemplate(filepath.Join(appDir, "controller", "controller.go"), "controller.go.tmpl", newControllerVM(proj, s)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// genProtoAPI 调用 protoc 与 protoc-gen-prism 生成单个协议的胶水。
 func genProtoAPI(proj *Project, p Proto, verbose bool) error {
-	outDir := filepath.Join(proj.Root, "apps", p.Name, "proto")
+	outDir := p.ProtoDir
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return err
 	}
@@ -63,7 +113,6 @@ func genProtoAPI(proj *Project, p Proto, verbose bool) error {
 	descPath := filepath.Join(os.TempDir(), fmt.Sprintf("prism-%s-%d.desc", p.Name, os.Getpid()))
 	defer func() { _ = os.Remove(descPath) }()
 
-	// protoc 生成消息类型
 	protocArgs := []string{
 		"-I", filepath.Dir(p.ProtoFile),
 		"--go_out=" + proj.Root,
@@ -75,8 +124,6 @@ func genProtoAPI(proj *Project, p Proto, verbose bool) error {
 	if err := runCmd("protoc", protocArgs...); err != nil {
 		return fmt.Errorf("%s: protoc: %w", p.Name, err)
 	}
-
-	// protoc-gen-prism 生成协议胶水（合并为单个 prism.pb.go）
 	genArgs := []string{
 		"-descriptor=" + descPath,
 		"-config=" + p.TOMLFile,
@@ -98,10 +145,7 @@ func genProtoAPI(proj *Project, p Proto, verbose bool) error {
 
 // findPlugin 定位 protoc-gen-prism：优先仓库内 .bin，其次 PATH。
 func findPlugin(root string) (string, error) {
-	for _, cand := range []string{
-		filepath.Join(root, ".bin", "protoc-gen-prism"),
-		"protoc-gen-prism",
-	} {
+	for _, cand := range []string{filepath.Join(root, ".bin", "protoc-gen-prism"), "protoc-gen-prism"} {
 		if cand == "protoc-gen-prism" {
 			if path, err := exec.LookPath(cand); err == nil {
 				return path, nil
@@ -125,76 +169,19 @@ func runCmd(name string, args ...string) error {
 	return nil
 }
 
-// assemble 渲染全部生成物与用户骨架。
-func assemble(proj *Project, verbose bool) error {
-	// 跨服接口由 AST 感知：internal/p 下存在 <Title>API 才暴露 API 字段
-	apiSet, err := detectCrossServiceAPIs(proj)
+// warnOrphanApps 提示不再属于工程的服务目录（不删除用户代码）。
+func warnOrphanApps(proj *Project) {
+	entries, err := os.ReadDir(filepath.Join(proj.Root, "apps"))
 	if err != nil {
-		return err
-	}
-
-	// 仅首次生成（先落盘，后续 AST 检测才能看到用户钩子）
-	if err := writeIfAbsent(filepath.Join(proj.Root, "main.go"), renderMain(proj.Module)); err != nil {
-		return err
-	}
-	if err := writeIfAbsent(filepath.Join(proj.Root, "internal", "p", "api.go"), renderAPIOverview()); err != nil {
-		return err
-	}
-
-	// 可选生命周期钩子（initUser/closeUser 或 OnInit/OnClose）
-	hooks, err := detectPHooks(proj)
-	if err != nil {
-		return err
-	}
-
-	// 强制覆盖的生成物
-	if err := writeGenerated(filepath.Join(proj.Root, "internal", "p", "prism.go"), renderPrismGo(proj, apiSet, hooks)); err != nil {
-		return err
-	}
-	if err := writeGenerated(filepath.Join(proj.Root, "internal", "app", "run.go"), renderAppRun(proj, apiSet)); err != nil {
-		return err
-	}
-
-	// 仅首次生成
-	for _, s := range sortedServices(proj) {
-		appPath := filepath.Join(proj.Root, "apps", s.Name, "app.go")
-		if err := writeIfAbsent(appPath, renderAppGo(proj, s)); err != nil {
-			return err
-		}
-	}
-
-	if err := ensurePrismTOML(proj); err != nil {
-		return err
-	}
-	if err := warnOrphanApps(proj); err != nil {
-		return err
-	}
-	if verbose {
-		fmt.Println("[prism] assemble: internal/p, internal/app, main.go, apps/*/app.go")
-	}
-	return nil
-}
-
-// warnOrphanApps 提示不再属于任何协议的服务目录（不自动删除用户代码）。
-func warnOrphanApps(proj *Project) error {
-	svcRoot := filepath.Join(proj.Root, "apps")
-	entries, err := os.ReadDir(svcRoot)
-	if err != nil {
-		return nil
+		return
 	}
 	keep := map[string]bool{}
 	for _, s := range proj.Services {
 		keep[s.Name] = true
 	}
-	var orphans []string
 	for _, e := range entries {
 		if e.IsDir() && !keep[e.Name()] {
-			orphans = append(orphans, e.Name())
+			fmt.Fprintf(os.Stderr, "⚠ 服务 %s 已不在工程中，保留 apps/%s 未删除\n", e.Name(), e.Name())
 		}
 	}
-	sort.Strings(orphans)
-	for _, name := range orphans {
-		fmt.Fprintf(os.Stderr, "⚠ 服务 %s 已不在工程中，保留 apps/%s 未删除\n", name, name)
-	}
-	return nil
 }

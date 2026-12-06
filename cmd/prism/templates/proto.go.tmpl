@@ -1,0 +1,15 @@
+// {{.Name}} 协议定义。修改后执行 prism gen。
+syntax = "proto3";
+
+package {{.Pkg}};
+
+option go_package = "{{.Module}}/apps/{{.Name}}/proto;{{.Pkg}}pb";
+
+message LoginReq { string client_id = 1; }
+message LoginAns {
+  bool ok = 1;
+  uint32 heartbeat_s = 2;
+}
+
+message HeartbeatReq { string client_id = 1; }
+message HeartbeatAns { uint64 server_time_ms = 1; }

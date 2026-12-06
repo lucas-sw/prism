@@ -10,13 +10,12 @@ import (
 	"time"
 
 	echopb "example.com/single-service/apps/echo/proto"
-	"example.com/single-service/internal/app"
+	"example.com/single-service/internal/gen/app"
 	"github.com/lucas-sw/prism/pkg/assembly"
 )
 
 // TestSingleServiceEcho 单服务端到端：真实 TCP 登录 + 回显。
 func TestSingleServiceEcho(t *testing.T) {
-	// 动态端口，写入临时 prism.toml
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -46,16 +45,11 @@ func TestSingleServiceEcho(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	// 真实 TCP 客户端：登录 + 回显
-	cliCfg := assembly.Config{
+	cli, err := assembly.Build(assembly.Config{
 		Service:  assembly.ServiceConfig{Name: "probe", Role: "client", Addr: addr, ClientID: "probe-1"},
-		Protocol: assembly.ProtocolConfig{Framing: "cmd16", Timeout: 5},
+		Protocol: assembly.ProtocolConfig{Timeout: 5},
 		Log:      assembly.LogConfig{Level: "error"},
-	}
-	cli, err := assembly.Build(cliCfg, assembly.Blueprint{
-		Protocol:  echopb.Protocol{},
-		SetupPeer: echopb.RegisterSeq,
-	})
+	}, assembly.Blueprint{Protocol: echopb.Protocol{}, SetupPeer: echopb.RegisterSeq})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +71,6 @@ func TestSingleServiceEcho(t *testing.T) {
 		t.Fatalf("回显不符: %+v", ans)
 	}
 
-	// 优雅退出
 	cancel()
 	select {
 	case err := <-errCh:

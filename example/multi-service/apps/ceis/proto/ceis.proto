@@ -1,4 +1,4 @@
-// CEIS 设备接入协议：设备登录、状态上报、云端下发指令。
+// CEIS 设备接入协议：登录、请求应答上报、单向遥测、云端下发指令。
 syntax = "proto3";
 
 package ceis;
@@ -19,6 +19,12 @@ message ReportReq {
 message ReportAns {
   bool ok = 1;
   string forwarded = 2;
+}
+
+// 单向遥测：设备推送，不等待应答
+message NotifyReq {
+  string client_id = 1;
+  string payload = 2;
 }
 
 message CommandReq {

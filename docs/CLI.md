@@ -1,15 +1,16 @@
 # prism CLI：目录即服务
 
-`cmd/prism` 是多服务编排器；`cmd/protoc-gen-prism` 只负责单协议胶水生成。
+`cmd/prism` 是工程脚手架与编排器；`cmd/protoc-gen-prism` 只负责单协议胶水生成。
 
 ## 快速开始
 
 ```bash
-prism init example.com/demo          # go.mod + prism.toml + proto/
-prism add ceis --role=server --cache --addr=127.0.0.1:19000
-prism add ogcp --role=client --addr=127.0.0.1:19000
-prism gen                            # 生成 + 装配 + 红线检查
-prism check                          # 只跑隔离检查
+prism init example.com/demo                     # go.mod / main.go / prism.toml / internal/common
+prism add ceis --role=server --cache --addr=127.0.0.1:19100
+prism add ogcp --role=client --addr=127.0.0.1:19100
+prism add ogcp_backup --role=client --proto=ogcp --addr=127.0.0.1:19201
+prism gen                                       # 协议胶水 + internal/gen 装配层 + 隔离检查
+prism check                                     # 只跑 5 条隔离红线
 go run .
 ```
 
@@ -17,57 +18,61 @@ go run .
 
 ```text
 <project>/
-├── prism.toml                    运行期配置（日志 + 各服务地址/缓存）
-├── main.go                       [首次] app.MustRun()
-├── proto/<svc>/
-│   ├── <svc>.proto               用户维护：消息
-│   └── <svc>.toml                用户维护：role / routes / cache
+├── main.go                     [首次] app.MustRun(ctx)
+├── prism.toml                  [首次] 拓扑 / 端口 / 重连 / 缓存 / 日志
+├── e2e_test.go                 [手写] 真实 TCP 端到端验收
+├── apps/
+│   ├── <svc>/
+│   │   ├── app.go              [首次] 极薄装配壳（service + controller + 生命周期）
+│   │   ├── proto/              [首次 proto/.toml，之后 .pb.go/_prism.go 每次生成]
+│   │   ├── controller/         [首次] 协议入站层（按业务拆文件）
+│   │   ├── api/                [按需自建] 跨服契约 type API interface
+│   │   ├── service/            [按需自建] 重业务引擎子包
+│   │   └── utils/              [按需自建] 本服私有工具
+│   └── <alias>/                派生实例：仅 app.go + controller/，无 proto/
 └── internal/
-    ├── api/<proto>/
-    │   ├── <proto>.pb.go         protoc 生成
-    │   └── prism.pb.go           协议胶水（合并单文件，无 z_ 前缀）
-    ├── app/run.go                顶层装配器（唯一 import p 与 service/* 的包）
-    ├── p/
-    │   ├── prism.go              全局门面：Log / Svc<Name> / Init / Close / ResetForTest
-    │   ├── <svc>_api.go          [首次] 跨服业务接口
-    │   └── p.go                  [首次] 用户自定义全局对象
-    └── service/<svc>/<svc>.go    [首次] 独立服务包
+    ├── common/                 [首次] consts / vars / errors / utils
+    └── gen/                    [100% 生成] rm -rf 后可完整重建
+        ├── p/prism.go          全局门面 p.Log / p.Svc<Name>
+        └── app/run.go          全局装配、启停时序与优雅退出
 ```
 
-## 关键行为
+## 覆盖策略
 
-| 行为 | 说明 |
+| 类别 | 行为 |
 | --- | --- |
-| 覆盖生成 | `main.go` 之外的 `internal/p/prism.go`、`internal/app/run.go` 每次覆盖 |
-| 仅首次 | `main.go`、`internal/p/p.go`、`internal/p/<svc>_api.go`、`internal/service/<svc>/*` |
-| 顺序稳定 | 协议与服务按名称字典序处理，Git diff 可复现 |
-| 删除保护 | 协议目录移除后清理 `internal/api/<old>/`，但保留 `internal/service/<old>/` 并告警 |
-| 同协议多实例 | `[services.<alias>] proto = "<proto>"` 可派生多个服务实例 |
+| `internal/gen/**` | 每次覆盖；内容一致则跳过（不改 mtime） |
+| `main.go`、`prism.toml`、`internal/common/*`、`apps/*/app.go`、`controller/*` | 仅首次生成，绝不覆盖用户修改 |
+| 排序 | 协议与服务按名称字典序，产物稳定 |
 
-## 跨服访问
+## 跨服协作
 
 ```go
-// internal/service/ceis/ceis.go
-func (s *Service) OnStart(ctx context.Context) error {
-    p.SvcCeis.Cache.SetString("ready", "1")     // 该服务自己的缓存
-    var _ = p.SvcOgcp.API                        // 其他服务的业务接口
-    p.SvcOgcp.Out.Session().LoginReq(ctx, ...)   // 其他服务的协议出站
-    return nil
-}
+// 跨服接口：apps/ceis/api/api.go 声明 type API interface{...}
+// 重新 prism gen 后由句柄暴露，controller 实现（可委托 service/ 引擎）
+if err := p.SvcCeis.API.SendToDevice(ctx, dev, "reboot"); err != nil { ... }
+
+// 跨服发协议包
+p.SvcOgcp.Out.Telemetry().ForwardReq(ctx, req)
+
+// 跨服读写缓存（目标服务需在 prism.toml 开启 cache）
+p.SvcCeis.Cache.Get("report:" + dev)
 ```
 
-## 隔离红线（prism check）
+## 隔离红线（`prism check`）
 
-1. `internal/service/<A>` 不得 import 其他 `internal/service/<B>`
-2. `internal/p` 不得 import `internal/service/*` 与 `internal/app`
-3. `internal/infra/*` 不得 import `internal/p`、`internal/service/*`、`internal/app`
+| # | 规则 |
+| --- | --- |
+| 1 | `internal/common` 不得 import `apps/*` 或 `internal/gen/*` |
+| 2 | `apps/<svc>/proto` 只允许标准库、protobuf、`pkg/*` |
+| 3 | `apps/<svc>/api` 不得 import `internal/gen/*` 或 `apps/*` 业务包（允许 `apps/*/proto`、`internal/common`） |
+| 4 | `apps/<svc>` 业务层不得 import `internal/gen/app` 或其他服务业务包（跨服白名单 `apps/<other>/{proto,api}`） |
+| 5 | `internal/gen/p` 不得 import `internal/gen/app` 或 `apps/*` 业务包（放行 `proto`/`api`） |
 
-违规返回非零退出码，CI 可直接拦截。
+## 装配时序（`internal/gen/app/run.go`）
 
-## 装配时序（internal/app/run.go）
-
-1. 加载 `prism.toml`、初始化 Logger
-2. 构建各服务：cache（可选）→ Runtime + Out → 业务实例（此时不监听不拨号）
-3. 一次性 `p.Init(...)` 冻结全部 `Svc<Name>`
-4. 按序调用可选 `OnStart`，再注册各服务 Handler
-5. 并发启动 Runtime：server 失败致命（cancel 全局退出），client 自愈；退出时先停 Runtime，再 `OnStop`，最后 `p.Close()`
+1. 加载 `prism.toml`；显式注入的 logger 优先
+2. 构建各服务：cache（可选）→ Runtime + Out → 服务实例（不监听、不拨号）
+3. `p.Init(...)` 冻结全局门面（`initMu` 互斥，`Close` 后允许重新 `Init`）
+4. 按序调用 `OnStart`，再注册各服务 Handler
+5. 先同步启动全部 server（监听就绪），再并发启动 client 拨号；退出时先停 Runtime，再 `OnStop`，最后 `p.Close()`

@@ -21,16 +21,16 @@ func NewMessage(cmd uint32) proto.Message {
 	switch cmd {
 	case CmdLoginReq:
 		return &LoginReq{}
-	case CmdControlReq:
-		return &ControlReq{}
 	case CmdForwardReq:
 		return &ForwardReq{}
+	case CmdControlReq:
+		return &ControlReq{}
 	case CmdLoginAns:
 		return &LoginAns{}
-	case CmdControlAns:
-		return &ControlAns{}
 	case CmdForwardAns:
 		return &ForwardAns{}
+	case CmdControlAns:
+		return &ControlAns{}
 	}
 	return nil
 }
@@ -38,18 +38,18 @@ func NewMessage(cmd uint32) proto.Message {
 // 命令号常量。
 const (
 	CmdLoginReq   uint32 = 0x01
-	CmdControlReq uint32 = 0x20
-	CmdForwardReq uint32 = 0x30
+	CmdForwardReq uint32 = 0x20
+	CmdControlReq uint32 = 0x21
 	CmdLoginAns   uint32 = 0x81
-	CmdControlAns uint32 = 0xA0
-	CmdForwardAns uint32 = 0xB0
+	CmdForwardAns uint32 = 0xA0
+	CmdControlAns uint32 = 0xA1
 )
 
 // requests 是本端视角的请求命令号（含本端发起与收到）。
 var requests = map[uint32]struct{}{
 	CmdLoginReq:   {},
-	CmdControlReq: {},
 	CmdForwardReq: {},
+	CmdControlReq: {},
 }
 
 func isRequest(cmd uint32) bool { _, ok := requests[cmd]; return ok }
@@ -61,12 +61,12 @@ var (
 	requestSet = map[uint32]struct{}{
 		0x01: {},
 		0x20: {},
-		0x30: {},
+		0x21: {},
 	}
 	pairs = map[uint32]uint32{
 		0x01: 0x81,
 		0x20: 0xA0,
-		0x30: 0xB0,
+		0x21: 0xA1,
 	}
 )
 
@@ -108,16 +108,16 @@ func (Protocol) Decode(cmd uint32, payload []byte) (proto.Message, error) {
 	switch cmd {
 	case CmdLoginReq:
 		m = &LoginReq{}
-	case CmdControlReq:
-		m = &ControlReq{}
 	case CmdForwardReq:
 		m = &ForwardReq{}
+	case CmdControlReq:
+		m = &ControlReq{}
 	case CmdLoginAns:
 		m = &LoginAns{}
-	case CmdControlAns:
-		m = &ControlAns{}
 	case CmdForwardAns:
 		m = &ForwardAns{}
+	case CmdControlAns:
+		m = &ControlAns{}
 	default:
 		return nil, interaction.ErrUnknownCommand
 	}
@@ -151,13 +151,6 @@ func RegisterSeq(p *session.Peer) {
 	p.SetExtractor(CmdControlAns, func(b []byte) (uint64, bool) { return session.ScanVarintField(b, 1) })
 }
 
-// Periodic 返回周期命令及其周期。
-func (Protocol) Periodic() map[uint32]time.Duration {
-	return map[uint32]time.Duration{
-		0x30: time.Duration(30000000000),
-	}
-}
-
 // Framing 返回协议声明的分帧方式。
 func (Protocol) Framing() string { return "cmd16" }
 
@@ -165,11 +158,11 @@ func (Protocol) Framing() string { return "cmd16" }
 func (Protocol) Meta() map[uint32]interaction.CommandMeta {
 	return map[uint32]interaction.CommandMeta{
 		0x01: {Group: "session", NoReply: false, IsReply: false, ReplyOf: 0x00, Periodic: time.Duration(0)},
-		0x20: {Group: "remote_cmd", NoReply: false, IsReply: false, ReplyOf: 0x00, Periodic: time.Duration(0)},
-		0x30: {Group: "telemetry", NoReply: false, IsReply: false, ReplyOf: 0x00, Periodic: time.Duration(30000000000)},
+		0x20: {Group: "telemetry", NoReply: false, IsReply: false, ReplyOf: 0x00, Periodic: time.Duration(0)},
+		0x21: {Group: "remote_cmd", NoReply: false, IsReply: false, ReplyOf: 0x00, Periodic: time.Duration(0)},
 		0x81: {Group: "session", NoReply: false, IsReply: true, ReplyOf: 0x01, Periodic: time.Duration(0)},
-		0xA0: {Group: "remote_cmd", NoReply: false, IsReply: true, ReplyOf: 0x20, Periodic: time.Duration(0)},
-		0xB0: {Group: "telemetry", NoReply: false, IsReply: true, ReplyOf: 0x30, Periodic: time.Duration(0)},
+		0xA0: {Group: "telemetry", NoReply: false, IsReply: true, ReplyOf: 0x20, Periodic: time.Duration(0)},
+		0xA1: {Group: "remote_cmd", NoReply: false, IsReply: true, ReplyOf: 0x21, Periodic: time.Duration(0)},
 	}
 }
 
@@ -177,11 +170,11 @@ func (Protocol) Meta() map[uint32]interaction.CommandMeta {
 func (Protocol) Groups() map[uint32]string {
 	return map[uint32]string{
 		0x01: "session",
-		0x20: "remote_cmd",
-		0x30: "telemetry",
+		0x20: "telemetry",
+		0x21: "remote_cmd",
 		0x81: "session",
-		0xA0: "remote_cmd",
-		0xB0: "telemetry",
+		0xA0: "telemetry",
+		0xA1: "remote_cmd",
 	}
 }
 
@@ -197,7 +190,7 @@ func SelfCheck(ctx context.Context, svc ClientService) []Check {
 	var out []Check
 	{
 		_, err := svc.Telemetry().ForwardReq(ctx, &ForwardReq{})
-		out = append(out, Check{0x30, "ForwardReq", err})
+		out = append(out, Check{0x20, "ForwardReq", err})
 	}
 	return out
 }
@@ -281,45 +274,4 @@ func (s *service) RegisterRemoteCmdHandler(h RemoteCmdHandler) {
 		c.Resp = res
 		return nil
 	}
-}
-
-// TelemetryTasks 是 telemetry 组的周期任务实现，由业务在 handler/telemetry 中提供。
-type TelemetryTasks interface {
-	// BuildForwardReq 构造本轮要发送的 ForwardReq；返回 nil 表示本轮跳过。
-	BuildForwardReq(ctx context.Context) (*ForwardReq, error)
-	// OnForwardAns 在收到应答或失败后回调。
-	OnForwardAns(ctx context.Context, ans *ForwardAns, err error)
-}
-
-// RegisterTelemetryTasks 把 telemetry 组的业务实现包装成调度任务。
-func RegisterTelemetryTasks(svc ClientService, impl TelemetryTasks) []interaction.Task {
-	return []interaction.Task{
-		newForwardReqTask(svc, impl),
-	}
-}
-
-type ForwardReqTask struct {
-	svc  ClientService
-	impl TelemetryTasks
-}
-
-func newForwardReqTask(svc ClientService, impl TelemetryTasks) *ForwardReqTask {
-	return &ForwardReqTask{svc: svc, impl: impl}
-}
-
-func (t *ForwardReqTask) Name() string { return "ForwardReq" }
-
-func (t *ForwardReqTask) Interval() time.Duration { return time.Duration(30000000000) }
-
-func (t *ForwardReqTask) Run(c *interaction.Context) error {
-	req, err := t.impl.BuildForwardReq(c.Ctx())
-	if err != nil {
-		return err
-	}
-	if req == nil {
-		return nil // 本轮跳过
-	}
-	ans, err := t.svc.Telemetry().ForwardReq(c.Ctx(), req)
-	t.impl.OnForwardAns(c.Ctx(), ans, err)
-	return err
 }

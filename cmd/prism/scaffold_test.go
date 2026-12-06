@@ -1,0 +1,111 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// writeProject 在临时目录构造一个最小工程。
+func writeProject(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	for name, content := range files {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func readFileT(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return string(data)
+}
+
+// TestScaffoldInit 验证 init 产物与「不预生成空抽屉」。
+func TestScaffoldInit(t *testing.T) {
+	root := t.TempDir()
+	if err := scaffoldInit(root, "example.com/demo"); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{
+		"go.mod", "main.go", "prism.toml",
+		"internal/common/consts.go", "internal/common/vars.go",
+		"internal/common/errors.go", "internal/common/utils.go",
+	} {
+		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
+			t.Fatalf("缺少 %s", f)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "internal/gen")); err == nil {
+		t.Fatal("init 不应预生成 internal/gen")
+	}
+	mainSrc := readFileT(t, filepath.Join(root, "main.go"))
+	if !strings.Contains(mainSrc, `"example.com/demo/internal/gen/app"`) {
+		t.Fatalf("main.go 应引用 internal/gen/app: %s", mainSrc)
+	}
+}
+
+// TestScaffoldAddServer 验证普通服务生成 app.go / controller.go / proto。
+func TestScaffoldAddServer(t *testing.T) {
+	root := t.TempDir()
+	if err := scaffoldInit(root, "example.com/demo"); err != nil {
+		t.Fatal(err)
+	}
+	if err := scaffoldAdd(root, "ceis", "server", true, "127.0.0.1:19100", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{
+		"apps/ceis/proto/ceis.proto", "apps/ceis/proto/ceis.toml",
+		"apps/ceis/app.go", "apps/ceis/controller/controller.go",
+	} {
+		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
+			t.Fatalf("缺少 %s", f)
+		}
+	}
+	protoSrc := readFileT(t, filepath.Join(root, "apps/ceis/proto/ceis.proto"))
+	if !strings.Contains(protoSrc, `option go_package = "example.com/demo/apps/ceis/proto;ceispb"`) {
+		t.Fatalf("go_package 不符: %s", protoSrc)
+	}
+	if _, err := os.Stat(filepath.Join(root, "apps/ceis/api")); err == nil {
+		t.Fatal("不应预生成空 api/ 目录")
+	}
+	appSrc := readFileT(t, filepath.Join(root, "apps/ceis/app.go"))
+	if strings.Count(appSrc, "\n") > 40 {
+		t.Fatalf("app.go 应保持极薄装配壳: %d 行", strings.Count(appSrc, "\n"))
+	}
+}
+
+// TestScaffoldAddDerived 验证派生实例只生成 app.go/controller。
+func TestScaffoldAddDerived(t *testing.T) {
+	root := t.TempDir()
+	if err := scaffoldInit(root, "example.com/demo"); err != nil {
+		t.Fatal(err)
+	}
+	if err := scaffoldAdd(root, "cloud", "client", false, "127.0.0.1:19200", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := scaffoldAdd(root, "cloud_backup", "client", false, "127.0.0.1:19201", "cloud"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "apps/cloud_backup/proto")); err == nil {
+		t.Fatal("派生服务不应创建 proto/")
+	}
+	if _, err := os.Stat(filepath.Join(root, "apps/cloud_backup/controller/controller.go")); err != nil {
+		t.Fatal("派生服务应有 controller/")
+	}
+	tomlAll := readFileT(t, filepath.Join(root, "prism.toml"))
+	if !strings.Contains(tomlAll, "[services.cloud_backup]") || !strings.Contains(tomlAll, `proto = "cloud"`) {
+		t.Fatalf("prism.toml 缺少派生配置: %s", tomlAll)
+	}
+}

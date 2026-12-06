@@ -19,6 +19,7 @@ type SessionHandler interface {
 // TelemetryHandler 是 telemetry 组的入站处理接口。
 type TelemetryHandler interface {
 	ReportReq(ctx *interaction.Context, req *ReportReq) (*ReportAns, error)
+	NotifyReq(ctx *interaction.Context, req *NotifyReq) error
 }
 
 // NewMessage 按命令号构造空消息（编译期工厂，零反射）。
@@ -28,6 +29,8 @@ func NewMessage(cmd uint32) proto.Message {
 		return &LoginReq{}
 	case CmdReportReq:
 		return &ReportReq{}
+	case CmdNotifyReq:
+		return &NotifyReq{}
 	case CmdCommandReq:
 		return &CommandReq{}
 	case CmdLoginAns:
@@ -44,16 +47,18 @@ func NewMessage(cmd uint32) proto.Message {
 const (
 	CmdLoginReq   uint32 = 0x01
 	CmdReportReq  uint32 = 0x10
-	CmdCommandReq uint32 = 0x11
+	CmdNotifyReq  uint32 = 0x11
+	CmdCommandReq uint32 = 0x12
 	CmdLoginAns   uint32 = 0x81
 	CmdReportAns  uint32 = 0x90
-	CmdCommandAns uint32 = 0x91
+	CmdCommandAns uint32 = 0x92
 )
 
 // requests 是本端视角的请求命令号（含本端发起与收到）。
 var requests = map[uint32]struct{}{
 	CmdLoginReq:   {},
 	CmdReportReq:  {},
+	CmdNotifyReq:  {},
 	CmdCommandReq: {},
 }
 
@@ -67,11 +72,13 @@ var (
 		0x01: {},
 		0x10: {},
 		0x11: {},
+		0x12: {},
 	}
 	pairs = map[uint32]uint32{
 		0x01: 0x81,
 		0x10: 0x90,
-		0x11: 0x91,
+		0x11: 0x00,
+		0x12: 0x92,
 	}
 )
 
@@ -115,6 +122,8 @@ func (Protocol) Decode(cmd uint32, payload []byte) (proto.Message, error) {
 		m = &LoginReq{}
 	case CmdReportReq:
 		m = &ReportReq{}
+	case CmdNotifyReq:
+		m = &NotifyReq{}
 	case CmdCommandReq:
 		m = &CommandReq{}
 	case CmdLoginAns:
@@ -164,10 +173,11 @@ func (Protocol) Meta() map[uint32]interaction.CommandMeta {
 	return map[uint32]interaction.CommandMeta{
 		0x01: {Group: "session", NoReply: false, IsReply: false, ReplyOf: 0x00, Periodic: time.Duration(0)},
 		0x10: {Group: "telemetry", NoReply: false, IsReply: false, ReplyOf: 0x00, Periodic: time.Duration(0)},
-		0x11: {Group: "remote_cmd", NoReply: false, IsReply: false, ReplyOf: 0x00, Periodic: time.Duration(0)},
+		0x11: {Group: "telemetry", NoReply: true, IsReply: false, ReplyOf: 0x00, Periodic: time.Duration(0)},
+		0x12: {Group: "remote_cmd", NoReply: false, IsReply: false, ReplyOf: 0x00, Periodic: time.Duration(0)},
 		0x81: {Group: "session", NoReply: false, IsReply: true, ReplyOf: 0x01, Periodic: time.Duration(0)},
 		0x90: {Group: "telemetry", NoReply: false, IsReply: true, ReplyOf: 0x10, Periodic: time.Duration(0)},
-		0x91: {Group: "remote_cmd", NoReply: false, IsReply: true, ReplyOf: 0x11, Periodic: time.Duration(0)},
+		0x92: {Group: "remote_cmd", NoReply: false, IsReply: true, ReplyOf: 0x12, Periodic: time.Duration(0)},
 	}
 }
 
@@ -176,10 +186,11 @@ func (Protocol) Groups() map[uint32]string {
 	return map[uint32]string{
 		0x01: "session",
 		0x10: "telemetry",
-		0x11: "remote_cmd",
+		0x11: "telemetry",
+		0x12: "remote_cmd",
 		0x81: "session",
 		0x90: "telemetry",
-		0x91: "remote_cmd",
+		0x92: "remote_cmd",
 	}
 }
 
@@ -196,7 +207,7 @@ func SelfCheck(ctx context.Context, svc ServerService, clientID string) []Check 
 	target := svc.To(clientID)
 	{
 		_, err := target.RemoteCmd().CommandReq(ctx, &CommandReq{})
-		out = append(out, Check{0x11, "CommandReq", err})
+		out = append(out, Check{0x12, "CommandReq", err})
 	}
 	return out
 }
@@ -290,5 +301,9 @@ func (s *service) RegisterTelemetryHandler(h TelemetryHandler) {
 		}
 		c.Resp = res
 		return nil
+	}
+	s.handlers[CmdNotifyReq] = func(c *interaction.Context) error {
+		// 单向命令：只可能返回 error，永不回包
+		return h.NotifyReq(c, c.Req.(*NotifyReq))
 	}
 }

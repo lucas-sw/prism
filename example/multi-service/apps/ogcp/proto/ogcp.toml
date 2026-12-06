@@ -1,4 +1,4 @@
-# ogcp 服务契约：主云连接（client）
+# ogcp 服务契约：云连接（client）
 [prism]
 roles   = ["client"]
 framing = "cmd16"
@@ -9,16 +9,15 @@ name = "ogcp"
 role = "client"
 addr = "127.0.0.1:19200"
 client_id = "ogcp-001"
-reconnect = "300ms"
+reconnect = "100ms"
 
 [protocol]
 framing = "cmd16"
 timeout = 5
 
 [log]
-level = "info"
+level = "warn"
 
-# 登录主云
 [[command]]
 group      = "session"
 initiator  = "client"
@@ -28,22 +27,19 @@ resp_cmd   = 0x81
 resp_msg   = "LoginAns"
 bind_field = "client_id"
 
-# 转发设备上报到主云
 [[command]]
 group     = "telemetry"
 initiator = "client"
-req_cmd    = 0x30
-req_msg    = "ForwardReq"
-resp_cmd   = 0xB0
-resp_msg   = "ForwardAns"
-periodic   = "30s"
+req_cmd   = 0x20
+req_msg   = "ForwardReq"
+resp_cmd  = 0xA0
+resp_msg  = "ForwardAns"
 
-# 接收主云控制指令
 [[command]]
 group     = "remote_cmd"
 initiator = "server"
-req_cmd   = 0x20
+req_cmd   = 0x21
 req_msg   = "ControlReq"
-resp_cmd  = 0xA0
+resp_cmd  = 0xA1
 resp_msg  = "ControlAns"
 seq_field = "request_id"

@@ -1,0 +1,37 @@
+{{define "service"}}
+	// --- {{.Name}} ({{.Role}}) ---
+	{{.Var}}RT, err := assembly.Build(buildConfig(cfg, "{{.Name}}", "{{.Role}}"), assembly.Blueprint{
+		Protocol:  {{.ProtoPkg}}.Protocol{},
+		SetupPeer: {{.ProtoPkg}}.RegisterSeq,
+{{- if .Server}}
+		LoginCmd:  {{.ProtoPkg}}.LoginCmd,
+		LoginKey:  {{.ProtoPkg}}.BindKey,
+{{- end}}
+		Logger:    logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build {{.Name}}: %w", err)
+	}
+{{- if .Server}}
+	{{.Var}}Out := {{.ProtoPkg}}.NewServerService({{.Var}}RT.PeerConn, {{.Var}}RT.Egress())
+{{- else}}
+	{{.Var}}Out := {{.ProtoPkg}}.NewClientService({{.Var}}RT.ClientConn(), {{.Var}}RT.Egress())
+{{- end}}
+	{{.Var}}Inst := {{.SvcPkg}}.New({{.Var}}Out)
+{{- if .Cache}}
+	{{.Var}}Cache := cache.New(
+		cache.WithShards(cfg.Services["{{.Name}}"].CacheShards),
+		cache.WithMaxEntries(cfg.Services["{{.Name}}"].CacheMax),
+		cache.WithTTL(parseCacheTTL(cfg.Services["{{.Name}}"].Cache)),
+	)
+	handles.{{.FieldName}} = &p.{{.TypeName}}{Out: {{.Var}}Out, Cache: {{.Var}}Cache{{if .API}}, API: {{.Var}}Inst.Controller{{end}}}
+{{- else}}
+	handles.{{.FieldName}} = &p.{{.TypeName}}{Out: {{.Var}}Out{{if .API}}, API: {{.Var}}Inst.Controller{{end}}}
+{{- end}}
+	runs = append(runs, serviceRun{
+		name: "{{.Name}}", runtime: {{.Var}}RT, handlers: {{.Var}}Inst.Handlers(),
+		onStart: func(c context.Context) error { return {{.Var}}Inst.OnStart(c) },
+		onStop:  func(c context.Context) error { return {{.Var}}Inst.OnStop(c) },
+		fatal:   {{.Fatal}},
+	})
+{{end}}

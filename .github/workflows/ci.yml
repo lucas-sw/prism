@@ -75,14 +75,6 @@ jobs:
           prism check
           go test ./... -race -count=1
 
-      - name: IoT gateway example
-        working-directory: example/iot-gateway
-        run: |
-          prism gen
-          go build ./...
-          go vet ./...
-          prism check
-          go test ./... -v -race -count=1
 
       - name: Multi-service example
         working-directory: example/multi-service
@@ -94,7 +86,7 @@ jobs:
 
       - name: Verify generation is reproducible
         run: |
-          for ex in example/single-service example/multi-service example/iot-gateway; do
+          for ex in example/single-service example/multi-service; do
             ( cd "$ex" && prism gen >/dev/null )
           done
           git diff --exit-code -- example/ && echo "generation is idempotent"

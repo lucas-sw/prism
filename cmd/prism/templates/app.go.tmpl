@@ -1,0 +1,32 @@
+// Package {{.Pkg}} 是服务 {{.Svc}} 的装配壳：只组装协议出入站与生命周期。
+//
+// 跨服契约 apps/{{.Svc}}/api.API 由 controller 实现（可委托给 service/ 引擎）。
+package {{.Pkg}}
+
+import (
+	"context"
+
+	{{.ProtoPkg}} "{{.Module}}/apps/{{.ProtoPath}}/proto"
+	"{{.Module}}/apps/{{.Svc}}/controller"
+	"github.com/lucas-sw/prism/pkg/interaction"
+)
+
+// Service 是服务 {{.Svc}} 的运行时装配产物。
+type Service struct {
+	Out        {{.ProtoPkg}}.{{.OutType}}
+	Controller *controller.Controller
+}
+
+// New 组装协议出入站；复杂业务放 controller/、service/、utils/。
+func New(out {{.ProtoPkg}}.{{.OutType}}) *Service {
+	return &Service{Out: out, Controller: controller.New(out)}
+}
+
+// Handlers 返回入站处理表（由 controller 注册）。
+func (s *Service) Handlers() map[uint32]interaction.Handler { return s.Out.Handlers() }
+
+// OnStart 在运行时启动前回调。
+func (s *Service) OnStart(ctx context.Context) error { return nil }
+
+// OnStop 在运行时停止后回调。
+func (s *Service) OnStop(ctx context.Context) error { return nil }
