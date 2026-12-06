@@ -18,12 +18,13 @@ function jsonHtml(p){
  const esc0=esc(p);
  return esc0.replace(/"([^"]+)":/g,'<span class="k">"$1"</span>:').replace(/:\s*"([^"]*)"/g,': <span class="s">"$1"</span>');
 }
-let CLIENT_LABEL = 'client', SERVER_LABEL = 'server';
-function dirLabel(dir, role){
- const clientSide = role === 'client';
- const up = (clientSide && dir === 'out') || (!clientSide && dir === 'in');
- const c = CLIENT_LABEL, s = SERVER_LABEL;
- return up ? (c + ' → ' + s) : (s + ' → ' + c);
+// 流向显示：本端用服务名，对端用角色名（客户端无法得知服务端名字）。
+let SELF_NAME = '', SELF_ROLE = 'server';
+function dirLabel(dir){
+ const up = (SELF_ROLE === 'client' && dir === 'out') || (SELF_ROLE === 'server' && dir === 'in');
+ const self = SELF_NAME || SELF_ROLE;
+ const peer = SELF_ROLE === 'client' ? 'server' : 'client';
+ return up ? (peer + ' → ' + self) : (self + ' → ' + peer);
 }
 function hex2(c){return '0x'+c.toString(16).toUpperCase().padStart(2,'0')}
 function cmdPair(req,resp){
@@ -172,7 +173,7 @@ function renderFrames(){
   const outcome=(it.resp||m.is_reply||m.no_reply)? 'ok' : (timedOut? 'timeout' : 'wait');
   return '<tr>'+
    '<td><span style="color:'+devColor(e.client_id||'')+'">'+esc(e.client_id||'-')+'</span></td>'+
-   '<td style="color:'+(e.dir==='out'?'#43c6ff':'#ff9f43')+'">'+dirLabel(e.dir,LAST.role)+'</td>'+
+   '<td class="dir" style="color:'+(e.dir==='out'?'#43c6ff':'#ff9f43')+'">'+dirLabel(e.dir)+'</td>'+
    '<td title="'+k[3]+'">'+cmdPair(e,it.resp)+'<div class="msgname">'+esc(e.msg)+'</div></td>'+
    '<td class="content">'+cell+'</td>'+
    '<td class="time">'+tx+(it.resp?' <span class="dim">↓</span> '+rx:(m.no_reply?' <span class="dim">—</span>':' <span class="err">超时</span>'))+'</td>'+
@@ -188,8 +189,8 @@ async function tick(){
   const r=await fetch('/api/state',{cache:'no-store'});const s=await r.json();
   document.getElementById('meta').innerHTML=
    'app <b>'+esc(s.app)+'</b> · role <b>'+esc(s.role)+'</b> · addr <b>'+esc(s.addr)+'</b> · peers <b>'+s.peers+'</b> · uptime <b>'+s.uptime_s.toFixed(1)+'s</b>';
-  if(s.client_label) CLIENT_LABEL = s.client_label;
-  if(s.server_label) SERVER_LABEL = s.server_label;
+  SELF_NAME = s.app || '';
+  SELF_ROLE = s.role || 'server';
   (s.meta||[]).forEach(function(m){META[m.cmd]=m});
   document.getElementById('dcount').textContent=(s.devices||[]).length+' 台';
   document.getElementById('devices').innerHTML=(s.devices||[]).map(function(d){

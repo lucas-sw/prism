@@ -27,6 +27,7 @@ td.st{text-align:center}
 .dot.ok{background:#5ce27b;box-shadow:0 0 6px rgba(92,226,123,.6)}
 .dot.wait{background:#4a5162}
 .dot.timeout{background:#ff4d6d;box-shadow:0 0 6px rgba(255,77,109,.6)}
+td.dir{font-size:11.5px;white-space:nowrap}
 td.time{white-space:nowrap;color:#9aa4b8;font-size:10.5px;font-variant-numeric:tabular-nums;letter-spacing:-0.2px}
 .cmdp{font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:.2px}
 .msgname{font-size:10px;color:#5a6478;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
