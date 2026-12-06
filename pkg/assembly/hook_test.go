@@ -15,7 +15,7 @@ var errBoom = errors.New("boom")
 
 func TestSlogHookFrame(t *testing.T) {
 	var buf bytes.Buffer
-	h := &slogHook{log: NewLogger(LogOptions{Out: &buf, Color: false})}
+	h := &slogHook{log: NewLogger(LogOptions{Out: &buf})}
 	h.OnFrame(interaction.Event{Dir: "in", Cmd: 0x07, Msg: "apps", ClientID: "D1", Dur: time.Millisecond})
 	h.OnFrame(interaction.Event{Dir: "in", Cmd: 0x07, Msg: "apps", ClientID: "D1", Err: errBoom})
 	out := buf.String()
@@ -27,7 +27,7 @@ func TestSlogHookFrame(t *testing.T) {
 func TestSlogHookPulse(t *testing.T) {
 	var buf bytes.Buffer
 	h := &slogHook{
-		log:      NewLogger(LogOptions{Out: &buf, Color: false}),
+		log:      NewLogger(LogOptions{Out: &buf}),
 		periodic: map[uint32]time.Duration{0x03: 5 * time.Second},
 		oneway:   map[uint32]bool{},
 	}
