@@ -158,17 +158,13 @@ func TestPrune(t *testing.T) {
 	}
 }
 
-func TestMaxEntries(t *testing.T) {
+func TestMaxEntriesEvicts(t *testing.T) {
 	s := cache.New(cache.WithMaxEntries(8), cache.WithShards(4)) // 每分片 2
-	// 每分片最多 2 条；总量受限
-	ok := 0
+	// 分片满时淘汰旧键，写入始终成功，但总量不超上限
 	for i := 0; i < 1000; i++ {
-		if s.SetString(fmt.Sprintf("k%d", i), "v") {
-			ok++
+		if !s.SetString(fmt.Sprintf("k%d", i), "v") {
+			t.Fatalf("第 %d 次写入失败", i)
 		}
-	}
-	if ok > 8 {
-		t.Fatalf("写入数 %d 超过上限 8", ok)
 	}
 	if n := s.Len(); n > 8 {
 		t.Fatalf("条目数 %d 超过上限 8", n)
@@ -181,14 +177,58 @@ func TestMaxEntriesReclaimsExpired(t *testing.T) {
 	if !s.SetString("a", "v") {
 		t.Fatal("首次写入应成功")
 	}
-	if s.SetString("b", "v") {
-		t.Fatal("满仓时应拒绝")
-	}
-	// 让 a 过期后再写 b，应能腾出空间
-	s.SetTTL("a", []byte("v"), time.Second)
-	clk.Advance(2 * time.Second)
+	// 满仓时淘汰旧键，新键写入成功
 	if !s.SetString("b", "v") {
+		t.Fatal("满仓时应淘汰旧键并写入成功")
+	}
+	if s.Len() != 1 {
+		t.Fatalf("上限 1 应只保留 1 条，实际 %d", s.Len())
+	}
+	// 过期条目优先被清理
+	s.SetTTL("c", []byte("v"), time.Second)
+	clk.Advance(2 * time.Second)
+	if !s.SetString("d", "v") {
 		t.Fatal("清理过期条目后应能写入")
+	}
+}
+
+func TestSetWithTTLOverride(t *testing.T) {
+	clk := newClock()
+	s := cache.New(cache.WithClock(clk.Now), cache.WithTTL(time.Hour))
+	s.Set("short", []byte("v"), time.Second)
+	s.Set("default", []byte("v"))
+	clk.Advance(2 * time.Second)
+	if s.Has("short") {
+		t.Fatal("单条 TTL 应覆盖默认 TTL 并已过期")
+	}
+	if !s.Has("default") {
+		t.Fatal("未传 ttl 时应使用默认 TTL（未过期）")
+	}
+	s.Set("forever", []byte("v"), 0)
+	clk.Advance(24 * time.Hour)
+	if !s.Has("forever") {
+		t.Fatal("ttl=0 应永不过期")
+	}
+}
+
+func TestHasAndClose(t *testing.T) {
+	s := cache.New()
+	s.SetString("k", "v")
+	if !s.Has("k") {
+		t.Fatal("Has 应命中")
+	}
+	if s.Has("missing") {
+		t.Fatal("Has 不应命中不存在的 key")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if s.Len() != 0 {
+		t.Fatalf("Close 后应清空，实际 %d", s.Len())
+	}
+	// 幂等
+	if err := s.Close(); err != nil {
+		t.Fatalf("重复 Close 应幂等: %v", err)
 	}
 }
 

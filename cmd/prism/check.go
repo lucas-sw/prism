@@ -40,8 +40,9 @@ func checkIsolation(root string) ([]string, error) {
 		switch {
 		case strings.HasPrefix(owner, "service/"):
 			if other, ok := strings.CutPrefix(ref.Pkg, module+"/internal/service/"); ok {
+				// 双方都只取第一段服务名：服务内子包之间的相互引用属于同一服务，不算跨服务。
 				otherSvc := strings.SplitN(other, "/", 2)[0]
-				own := strings.TrimPrefix(owner, "service/")
+				own := strings.SplitN(strings.TrimPrefix(owner, "service/"), "/", 2)[0]
 				if otherSvc != own {
 					violations = append(violations, fmt.Sprintf(
 						"%s: 服务 %s 不得 import 其他服务 %s", ref.File, own, otherSvc))

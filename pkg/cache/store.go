@@ -141,11 +141,20 @@ func (s *Store) shardOf(key string) *shard {
 // now 返回纳秒时间戳。
 func (s *Store) now() int64 { return s.clock().UnixNano() }
 
-// Set 使用默认 TTL 写入。
-func (s *Store) Set(key string, val []byte) bool { return s.SetTTL(key, val, s.ttl) }
+// Set 写入一条数据。
+//
+// 不传 ttl 时使用默认 TTL；传入 ttl<=0 表示永不过期。
+// 返回 false 表示该分片已满且无法腾出空间。
+func (s *Store) Set(key string, val []byte, ttl ...time.Duration) bool {
+	d := s.ttl
+	if len(ttl) > 0 {
+		d = ttl[0]
+	}
+	return s.SetTTL(key, val, d)
+}
 
 // SetTTL 以指定 TTL 写入；ttl <= 0 表示永不过期。
-// 返回 false 表示该分片已达容量上限且无法腾出空间。
+// 分片满时先清理过期条目，再淘汰一条旧键。
 func (s *Store) SetTTL(key string, val []byte, ttl time.Duration) bool {
 	sh := s.shardOf(key)
 	now := s.now()
@@ -166,14 +175,18 @@ func (s *Store) SetTTL(key string, val []byte, ttl time.Duration) bool {
 		return true
 	}
 	if sh.maxSize > 0 && len(sh.items) >= sh.maxSize {
-		// 先尝试清理本分片已过期条目
+		// 先清理本分片已过期条目
 		for k, old := range sh.items {
 			if old.expired(now) {
 				delete(sh.items, k)
 			}
 		}
+		// 仍然满则淘汰一条旧键，保证写入成功且内存不无界增长
 		if len(sh.items) >= sh.maxSize {
-			return false
+			for k := range sh.items {
+				delete(sh.items, k)
+				break
+			}
 		}
 	}
 	sh.items[key] = e
@@ -205,6 +218,12 @@ func (s *Store) removeIfExpired(key string, sh *shard, now int64) {
 	if e, ok := sh.items[key]; ok && e.expired(now) {
 		delete(sh.items, key)
 	}
+}
+
+// Has 报告 key 是否存在且未过期。
+func (s *Store) Has(key string) bool {
+	_, ok := s.Get(key)
+	return ok
 }
 
 // SetString 写入字符串。
@@ -271,3 +290,9 @@ func (s *Store) Len() int {
 
 // Cache 是 Store 的别名，语义上表示「一个缓存实例」。
 type Cache = Store
+
+// Close 释放缓存占用的内存；可重复调用。
+func (s *Store) Close() error {
+	s.Clear()
+	return nil
+}

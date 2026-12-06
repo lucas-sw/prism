@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -142,6 +143,12 @@ func TestCheckIsolation(t *testing.T) {
 		{"infra 引用 service", map[string]string{
 			"internal/infra/x/y.go": "package x\n\nimport _ \"example.com/demo/internal/service/ceis\"\n",
 		}, 1},
+		{"服务子包引用所属服务允许", map[string]string{
+			"internal/service/ceis/sub/sub.go": "package sub\n\nimport _ \"example.com/demo/internal/service/ceis\"\n",
+		}, 0},
+		{"服务子包引用其他服务拦截", map[string]string{
+			"internal/service/ceis/sub/sub.go": "package sub\n\nimport _ \"example.com/demo/internal/service/ogcp\"\n",
+		}, 1},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -265,5 +272,127 @@ func TestScaffoldAdd(t *testing.T) {
 	again, _ := os.ReadFile(filepath.Join(root, "proto", "ceis", "ceis.proto"))
 	if string(again) != "custom" {
 		t.Fatal("重复 add 覆盖了用户协议文件")
+	}
+}
+
+// TestGenEndToEnd 端到端：双服务工程（ceis server+cache / ogcp client）
+// 生成 → 编译 → check → 交叉引用 cache 后再次编译。
+// 依赖本机 protoc 与可构建的 protoc-gen-prism，缺失时跳过。
+func TestGenEndToEnd(t *testing.T) {
+	if _, err := exec.LookPath("protoc"); err != nil {
+		t.Skip("protoc 不可用，跳过端到端")
+	}
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 构建插件到临时目录并加入 PATH
+	binDir := t.TempDir()
+	plugin := filepath.Join(binDir, "protoc-gen-prism")
+	build := exec.Command("go", "build", "-o", plugin, "./cmd/protoc-gen-prism")
+	build.Dir = repoRoot
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Skipf("构建 protoc-gen-prism 失败，跳过: %v\n%s", err, out)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	root := t.TempDir()
+	if err := scaffoldInit(root, "example.com/e2e"); err != nil {
+		t.Fatal(err)
+	}
+	if err := scaffoldAdd(root, "ceis", "server", true, "127.0.0.1:19100"); err != nil {
+		t.Fatal(err)
+	}
+	if err := scaffoldAdd(root, "ogcp", "client", false, "127.0.0.1:19100"); err != nil {
+		t.Fatal(err)
+	}
+	gomod := filepath.Join(root, "go.mod")
+	data, err := os.ReadFile(gomod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replace := "\nreplace github.com/lucas-sw/prism => " + repoRoot + "\n"
+	if err := os.WriteFile(gomod, append(data, []byte(replace)...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := generate(root, false); err != nil {
+		t.Fatalf("gen: %v", err)
+	}
+
+	// 生成物齐全
+	for _, f := range []string{
+		filepath.Join("internal", "api", "ceis", "ceis.pb.go"),
+		filepath.Join("internal", "api", "ceis", "prism.pb.go"),
+		filepath.Join("internal", "p", "prism.go"),
+		filepath.Join("internal", "app", "run.go"),
+		filepath.Join("internal", "service", "ceis", "ceis.go"),
+		"main.go",
+	} {
+		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
+			t.Fatalf("缺少生成文件 %s", f)
+		}
+	}
+
+	// 开启 cache 的服务句柄必须暴露 *cache.Cache
+	prismGo, _ := os.ReadFile(filepath.Join(root, "internal", "p", "prism.go"))
+	if !strings.Contains(string(prismGo), "Cache *cache.Cache") {
+		t.Fatal("开启 cache 的服务未暴露 Cache 句柄")
+	}
+
+	// 交叉引用其他服务与缓存，验证生成代码可用
+	cross := `package ogcp
+
+import (
+	"context"
+
+	"example.com/e2e/internal/p"
+)
+
+func crossService(ctx context.Context) {
+	if p.SvcCeis.Cache != nil {
+		p.SvcCeis.Cache.Set("k", []byte("v"))
+		_, _ = p.SvcCeis.Cache.Get("k")
+		_ = p.SvcCeis.Cache.Has("k")
+	}
+	var _ = p.SvcCeis.API
+	_ = p.SvcCeis.Out
+}
+`
+	if err := os.WriteFile(filepath.Join(root, "internal", "service", "ogcp", "cross.go"), []byte(cross), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "internal", "service", "ceis", "use.go"),
+		[]byte("package ceis\n\nimport \"context\"\n\nfunc warm(ctx context.Context) { _ = ctx }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 编译整工程
+	buildAll := exec.Command("go", "build", "./...")
+	buildAll.Dir = root
+	buildAll.Env = append(os.Environ(), "GOFLAGS=-mod=mod")
+	if out, err := buildAll.CombinedOutput(); err != nil {
+		t.Fatalf("生成工程编译失败: %v\n%s", err, out)
+	}
+
+	// 隔离检查通过
+	if v, err := checkIsolation(root); err != nil || len(v) != 0 {
+		t.Fatalf("隔离检查失败: %v %v", v, err)
+	}
+
+	// 再次生成：生成物幂等、用户文件不被覆盖
+	genBefore, _ := os.ReadFile(filepath.Join(root, "internal", "app", "run.go"))
+	crossBefore, _ := os.ReadFile(filepath.Join(root, "internal", "service", "ogcp", "cross.go"))
+	if err := generate(root, false); err != nil {
+		t.Fatalf("二次 gen: %v", err)
+	}
+	genAfter, _ := os.ReadFile(filepath.Join(root, "internal", "app", "run.go"))
+	crossAfter, _ := os.ReadFile(filepath.Join(root, "internal", "service", "ogcp", "cross.go"))
+	if string(genBefore) != string(genAfter) {
+		t.Fatal("生成物不幂等")
+	}
+	if string(crossBefore) != string(crossAfter) {
+		t.Fatal("用户文件被覆盖")
 	}
 }
