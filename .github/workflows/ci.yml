@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+          cache: true
+
+      - name: Install protoc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+          protoc --version
+
+      - name: Install protoc-gen-go
+        run: go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.31.0
+
+      - name: Build generator
+        run: go build -o .bin/protoc-gen-prism ./cmd/protoc-gen-prism
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./... -race -count=1 -timeout 120s
+
+      - name: Architecture assertions
+        run: go test ./internal/arch -v
+
+  example:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+          cache: true
+
+      - name: Install protoc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+
+      - name: Install protoc-gen-go
+        run: go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.31.0
+
+      - name: Build OGCP example
+        run: |
+          cd example/ogcp-server && make build
+          cd ../ogcp-client && make build
+
+      - name: Verify generation is reproducible
+        run: |
+          cd example/ogcp-server
+          cp -r gen /tmp/gen-before
+          make build > /dev/null
+          diff -r /tmp/gen-before gen && echo "generation is idempotent"

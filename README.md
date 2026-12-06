@@ -14,6 +14,7 @@
 
 [![Go](https://img.shields.io/badge/Go-1.21+-00ADD8?logo=go&logoColor=white)](https://go.dev)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![CI](https://github.com/lucas-sw/prism/actions/workflows/ci.yml/badge.svg)](https://github.com/lucas-sw/prism/actions/workflows/ci.yml)
 [![Tests](https://img.shields.io/badge/tests-8%20packages%20passing-brightgreen)]()
 
 [快速开始](#快速开始) · [架构](#架构设计) · [示例](#示例ogcp) · [观测面板](#观测面板) · [设计取舍](#设计取舍)
@@ -289,6 +290,42 @@ cd example/ogcp-client && ./.bin/ogcp-cp -cp CP-0002
 
 ---
 
+## 对比
+
+同样一份协议，用 Prism 和手写的差别：
+
+<table>
+<tr><th width="160"></th><th>手写</th><th>Prism</th></tr>
+<tr><td><b>命令号常数</b></td><td>手抄 + 注释对齐，改协议要全局搜</td><td>TOML 一处声明，生成常量</td></tr>
+<tr><td><b>编解码</b></td><td>每个命令写 <code>proto.Marshal</code> 分支</td><td><code>Codec.Decode/Encode</code> 生成器直出</td></tr>
+<tr><td><b>请求应答配对</b></td><td>自建 <code>map[seq]chan</code>，易漏清理</td><td>L3 内置扫描与唤醒</td></tr>
+<tr><td><b>并发流水号</b></td><td>反射取 <code>msgId</code> 或手写 switch</td><td><code>seq_field</code> 声明 → 类型断言</td></tr>
+<tr><td><b>心跳</b></td><td>手写 ticker + 重连后重挂</td><td><code>periodic</code> + <code>OnReconnect</code></td></tr>
+<tr><td><b>断线重连</b></td><td>散落在业务里的重拨逻辑</td><td>配置一行 <code>reconnect</code></td></tr>
+<tr><td><b>观测</b></td><td>自己加日志，格式各不相同</td><td>统一 <code>Hook</code> + 内置面板</td></tr>
+<tr><td><b>协议错误</b></td><td>运行时才发现配对不上</td><td>生成期 8 项校验拦截</td></tr>
+</table>
+
+## 何时该用 Prism
+
+<table>
+<tr><td width="60">✅</td><td>
+
+- 二进制协议（`proto` + 命令号 + 长度前缀）
+- 一个协议要同时实现客户端和服务端
+- 需要请求应答配对、心跳、并发流水号
+- 调试期希望"看得见"线缆上发生了什么
+
+</td></tr>
+<tr><td>❌</td><td>
+
+- 纯 HTTP/JSON API（用 OpenAPI 更合适）
+- 只有单向广播、没有配对需求
+- 协议是外部标准且已有成熟实现（如 MQTT、OPC UA）
+
+</td></tr>
+</table>
+
 ## 设计取舍
 
 <table>
@@ -330,6 +367,7 @@ prism/
 │   └── arch/           分层依赖断言
 ├── cmd/protoc-gen-prism/   代码生成器
 ├── example/ogcp-{server,client}/
+├── .github/workflows/ci.yml
 └── docs/ARCHITECTURE.md
 ```
 
@@ -341,6 +379,16 @@ make build     # 编译框架
 make test      # go test ./... -race
 make arch      # 分层断言
 ```
+
+## 贡献
+
+```bash
+make plugin   # 构建生成器
+make test     # 全部测试（-race）
+make arch     # 分层断言
+```
+
+提交前请确保 `go vet ./...` 与 `go test ./... -race` 通过。协议或配置的改动需同步 `example/` 与文档。
 
 ## 许可
 
