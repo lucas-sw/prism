@@ -6,8 +6,8 @@ package assembly
 
 import (
 	"fmt"
-	"strings"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"

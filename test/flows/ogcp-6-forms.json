@@ -1,0 +1,15 @@
+{
+  "name": "ogcp-6-forms",
+  "topology": "loopback",
+  "steps": [
+    { "at": 0.0, "do": "login", "note": "客户端登录并绑定身份" },
+    { "at": 1.0, "do": "send", "from": "client", "cmd": "HeartbeatReq", "expect": { "reply": true, "timeout": 2 }, "note": "① 单通道·单次" },
+    { "at": 2.0, "do": "send", "from": "client", "cmd": "StatusNotificationReq", "expect": { "no_reply": true }, "note": "② 单向·单次" },
+    { "at": 3.0, "do": "remote", "from": "server", "cmd": "ResetReq", "expect": { "reply": true, "timeout": 2 }, "note": "③ 多通道·单次（服务端下发）" },
+    { "at": 4.0, "do": "send", "from": "client", "cmd": "AuthorizeReq", "expect": { "reply": true, "timeout": 2 }, "note": "④ 单通道·单次（业务）" },
+    { "at": 5.0, "do": "assert", "what": "in", "cmd": "HeartbeatReq", "min": 1, "note": "服务端应收到心跳" },
+    { "at": 5.5, "do": "assert", "what": "in", "cmd": "StatusNotificationReq", "min": 1, "note": "服务端应收到状态上报" },
+    { "at": 6.0, "do": "assert", "what": "no_error", "note": "全程无错误帧" },
+    { "at": 7.0, "do": "stop", "note": "结束" }
+  ]
+}

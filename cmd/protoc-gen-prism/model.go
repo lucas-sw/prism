@@ -95,9 +95,9 @@ type EnumValue struct {
 
 // Protocol 是一份协议的生成模型。
 type Protocol struct {
-	Source    string
-	Roles     []string
-	Framing   string
+	Source  string
+	Roles   []string
+	Framing string
 
 	PkgName string
 	PkgPath string
@@ -177,8 +177,8 @@ func (p *Protocol) commandsFor(role, direction, group string) []Command {
 
 type routeTable struct {
 	Prism struct {
-		Roles     []string `toml:"roles"`
-		Framing   string   `toml:"framing"`
+		Roles   []string `toml:"roles"`
+		Framing string   `toml:"framing"`
 		// 运行时参数（可选）：合并到生成的角色配置中
 		Name      string `toml:"name"`
 		Addr      string `toml:"addr"`
@@ -268,12 +268,12 @@ func buildModel(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*Protocol
 			Timeout: r.Timeout, LogLevel: r.LogLevel, UIAddr: r.UIAddr,
 			Client: r.ClientRole, Server: r.ServerRole,
 		},
-		Enums:     enums,
-		Source:    fd.GetName(),
-		Roles:     cfg.Prism.Roles,
-		Framing:   cfg.Prism.Framing,
-		PkgName:   pkgName,
-		PkgPath:   pkgPath,
+		Enums:   enums,
+		Source:  fd.GetName(),
+		Roles:   cfg.Prism.Roles,
+		Framing: cfg.Prism.Framing,
+		PkgName: pkgName,
+		PkgPath: pkgPath,
 	}
 
 	seenReq := map[uint32]string{}

@@ -16,7 +16,7 @@ import (
 	"github.com/lucas-sw/prism/pkg/assembly"
 	"github.com/lucas-sw/prism/pkg/interaction"
 	handlerRemoteCmd "example.com/ogcp-client/handler/remote_cmd"
-	"example.com/ogcp-client/internal/pb/ogcp"
+	"example.com/ogcp-pb/ogcp"
 	"github.com/lucas-sw/prism/pkg/session"
 )
 

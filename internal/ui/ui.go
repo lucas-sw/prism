@@ -23,15 +23,15 @@ import (
 // 语义是"棱镜"：一束流量进入，按分组/方向折出不同颜色的谱线。
 
 type uiEvent struct {
-	At      time.Time `json:"at"`
-	Dir     string    `json:"dir"`
-	Cmd     uint32    `json:"cmd"`
-	Msg     string    `json:"msg"`
+	At       time.Time `json:"at"`
+	Dir      string    `json:"dir"`
+	Cmd      uint32    `json:"cmd"`
+	Msg      string    `json:"msg"`
 	ClientID string    `json:"client_id"`
-	Seq     uint64    `json:"seq"`
-	DurMs   float64   `json:"dur_ms"`
-	Outcome string    `json:"outcome"`
-	Payload string    `json:"payload"`
+	Seq      uint64    `json:"seq"`
+	DurMs    float64   `json:"dur_ms"`
+	Outcome  string    `json:"outcome"`
+	Payload  string    `json:"payload"`
 }
 
 type uiCounter struct {
@@ -174,9 +174,9 @@ func (h Hook) OnFrame(e interaction.Event) {
 
 // Options 描述面板要展示的静态信息与外部查询钩子。
 type Options struct {
-	App  string
-	Role string
-	Addr string
+	App     string
+	Role    string
+	Addr    string
 	Groups  map[uint32]string
 	Meta    map[uint32]interaction.CommandMeta
 	Peers   func() int
@@ -259,8 +259,8 @@ func (u *Server) routes() http.Handler {
 }
 
 type uiSnapshot struct {
-	App  string         `json:"app"`
-	Role string         `json:"role"`
+	App      string         `json:"app"`
+	Role     string         `json:"role"`
 	Addr     string         `json:"addr"`
 	UptimeS  float64        `json:"uptime_s"`
 	Frames   int            `json:"frames"`
@@ -314,9 +314,9 @@ func (u *Server) snapshot() uiSnapshot {
 	defer u.state.mu.Unlock()
 
 	s := uiSnapshot{
-		App:  u.opts.App,
-		Role: u.opts.Role,
-		Addr: u.opts.Addr,
+		App:     u.opts.App,
+		Role:    u.opts.Role,
+		Addr:    u.opts.Addr,
 		UptimeS: time.Since(u.state.started).Seconds(),
 		Frames:  len(u.state.events),
 	}

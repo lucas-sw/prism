@@ -57,14 +57,14 @@ func (p *Pipeline) Serve(c *Context) error {
 		c.Err = err
 	}
 	p.hook.OnFrame(Event{
-		Dir:    "in",
-		Cmd:    c.Cmd,
-		Seq:    c.Seq,
+		Dir:      "in",
+		Cmd:      c.Cmd,
+		Seq:      c.Seq,
 		ClientID: c.ClientID,
-		Msg:    MessageName(c.Req),
-		Body:   c.Req,
-		Dur:    time.Since(start),
-		Err:    err,
+		Msg:      MessageName(c.Req),
+		Body:     c.Req,
+		Dur:      time.Since(start),
+		Err:      err,
 	})
 	return err
 }

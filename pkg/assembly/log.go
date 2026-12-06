@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"time"
 )
 
 // LogOptions 控制默认日志格式。
@@ -134,5 +133,3 @@ func colorValue(v string) string {
 	}
 	return v
 }
-
-var _ = time.Now

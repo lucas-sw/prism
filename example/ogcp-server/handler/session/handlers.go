@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"example.com/ogcp-server/internal/pb/ogcp"
+	"example.com/ogcp-pb/ogcp"
 	"github.com/lucas-sw/prism/pkg/interaction"
 )
 

@@ -74,7 +74,7 @@ func fixture(t *testing.T) (desc, cfg, dir string) {
 func TestRunGenBothRoles(t *testing.T) {
 	desc, cfg, _ := fixture(t)
 	out := t.TempDir()
-	if err := RunGen(desc, cfg, "", out, true, true); err != nil {
+	if err := RunGen(desc, cfg, "", out, "", true, true); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range []string{
@@ -127,7 +127,7 @@ func TestRunGenBothRoles(t *testing.T) {
 	if err := os.WriteFile(skel, []byte("package handler // edited"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := RunGen(desc, cfg, "", out, true, false); err != nil {
+	if err := RunGen(desc, cfg, "", out, "", true, false); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := os.ReadFile(zpath)
@@ -143,7 +143,7 @@ func TestRunGenBothRoles(t *testing.T) {
 func TestRunGenRoleFilter(t *testing.T) {
 	desc, cfg, _ := fixture(t)
 	out := t.TempDir()
-	if err := RunGen(desc, cfg, "client", out, true, false); err != nil {
+	if err := RunGen(desc, cfg, "client", out, "", true, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(out, "gen/fixture/server")); !os.IsNotExist(err) {
@@ -152,7 +152,7 @@ func TestRunGenRoleFilter(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(out, "cmd/client/main.go")); err != nil {
 		t.Fatal(err)
 	}
-	if err := RunGen(desc, cfg, "gateway", out, true, false); err == nil {
+	if err := RunGen(desc, cfg, "gateway", out, "", true, false); err == nil {
 		t.Fatal("unknown role must fail")
 	}
 }
@@ -160,11 +160,11 @@ func TestRunGenRoleFilter(t *testing.T) {
 func TestRunGenBadConfig(t *testing.T) {
 	desc, _, dir := fixture(t)
 	cases := map[string]string{
-		"unknown_key":   fixtureToml + "\nunknown = 1\n",
-		"bad_group":     strings.Replace(fixtureToml, `group = "session"`, `group = "scheduler"`, 1),
-		"bad_msg":       strings.Replace(fixtureToml, `req_msg = "LoginReq"`, `req_msg = "Nope"`, 1),
-		"bad_seq":       strings.Replace(fixtureToml, `seq_field = "msg_id"`, `seq_field = "nope"`, 1),
-		
+		"unknown_key": fixtureToml + "\nunknown = 1\n",
+		"bad_group":   strings.Replace(fixtureToml, `group = "session"`, `group = "scheduler"`, 1),
+		"bad_msg":     strings.Replace(fixtureToml, `req_msg = "LoginReq"`, `req_msg = "Nope"`, 1),
+		"bad_seq":     strings.Replace(fixtureToml, `seq_field = "msg_id"`, `seq_field = "nope"`, 1),
+
 		"incomplete":    strings.Replace(fixtureToml, "resp_msg = \"LoginAns\"", "", 1),
 		"no_roles":      "[prism]\n",
 		"bad_framing":   strings.Replace(fixtureToml, `framing = "cmd16"`, `framing = "envelope"`, 1),
@@ -176,7 +176,7 @@ func TestRunGenBadConfig(t *testing.T) {
 			if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if err := RunGen(desc, p, "", t.TempDir(), true, false); err == nil {
+			if err := RunGen(desc, p, "", t.TempDir(), "", true, false); err == nil {
 				t.Fatalf("%s: expected error", name)
 			}
 		})
@@ -187,7 +187,7 @@ func TestResolveConfigDefault(t *testing.T) {
 	desc, _, _ := fixture(t)
 	out := t.TempDir()
 	// 不传 -config 时按描述符推导；fixture 位于临时目录，cwd 下找不到 → 报错
-	if err := RunGen(desc, "", "", out, true, false); err == nil {
+	if err := RunGen(desc, "", "", out, "", true, false); err == nil {
 		t.Fatal("expected config-not-found error from cwd")
 	}
 }

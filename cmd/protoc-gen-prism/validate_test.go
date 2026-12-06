@@ -4,12 +4,12 @@ import "testing"
 
 func protoWith(cmds ...Command) *Protocol {
 	p := &Protocol{
-		Source:    "test.proto",
-		Roles:     []string{"client", "server"},
-		
-		PkgName:   "testv1",
-		PkgPath:   "github.com/lucas-sw/prism/internal/pb/testv1",
-		Commands:  cmds,
+		Source: "test.proto",
+		Roles:  []string{"client", "server"},
+
+		PkgName:  "testv1",
+		PkgPath:  "github.com/lucas-sw/prism/internal/pb/testv1",
+		Commands: cmds,
 	}
 	for i := range p.Commands {
 		c := &p.Commands[i]
@@ -41,7 +41,6 @@ func TestValidateDuplicateCode(t *testing.T) {
 		t.Fatal("expected duplicate code error")
 	}
 }
-
 
 func TestValidateNoReplyWithReply(t *testing.T) {
 	p := protoWith(

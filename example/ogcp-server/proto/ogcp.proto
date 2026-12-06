@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package ogcp;
 
-option go_package = "example.com/ogcp-server/internal/pb/ogcp;ogcp";
+option go_package = "example.com/ogcp-pb/ogcp;ogcp";
 
 // ---------------------------------------------------------------------------
 // 基础类型

@@ -14,7 +14,7 @@ import (
 // RunGen 读取描述符集 + 路由表，为每个角色生成代码与骨架。
 //
 // configPath 为空时按惯例推导：<proto 目录>/<proto 名>.toml。
-func RunGen(descriptorPath, configPath, onlyRole, outDir string, assets, verbose bool) error {
+func RunGen(descriptorPath, configPath, onlyRole, outDir, moduleOverride string, assets, verbose bool) error {
 	data, err := os.ReadFile(descriptorPath)
 	if err != nil {
 		return fmt.Errorf("prism/gen: descriptor: %w", err)
@@ -57,7 +57,10 @@ func RunGen(descriptorPath, configPath, onlyRole, outDir string, assets, verbose
 
 	fmt.Printf("[prism] proto=%s config=%s\n", p.Source, configPath)
 	protoDir := protoDirName(p.Source)
-	module := projectModule(p)
+	module := moduleOverride
+	if module == "" {
+		module = projectModule(p)
+	}
 	for _, role := range roles {
 		if err := genRole(p, role, filepath.Join(outDir, "gen", protoDir, role), verbose); err != nil {
 			return fmt.Errorf("%s/%s: %w", p.Source, role, err)
@@ -192,11 +195,6 @@ func header(pkg string) string {
 	return Marker + "\n\npackage " + pkg + "\n\n"
 }
 
-// skeletonHeader 不带生成标记：骨架归业务所有。
-func skeletonHeader(pkg string) string {
-	return "package " + pkg + "\n\n"
-}
-
 // ---------------------------------------------------------------------------
 // z_protocol.pb.go
 // ---------------------------------------------------------------------------
@@ -211,7 +209,6 @@ func renderProtocol(p *Protocol, role string) string {
 	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/interaction\"\n")
 	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/session\"\n")
 	b.WriteString(")\n\n")
-
 
 	b.WriteString("// NewMessage 按命令号构造空消息（编译期工厂，零反射）。\nfunc NewMessage(cmd uint32) proto.Message {\n\tswitch cmd {\n")
 	for _, c := range p.Commands {
@@ -523,35 +520,6 @@ func findBindCommand(p *Protocol, role string) *Command {
 // 骨架
 // ---------------------------------------------------------------------------
 
-func renderGroupService(role, group string) string {
-	var b strings.Builder
-	b.WriteString(skeletonHeader(role))
-	fmt.Fprintf(&b, "// %sService 是 %s 组的业务实现骨架（归业务所有，生成器不再覆盖）。\ntype %sService struct{}\n", goName(group), group, goName(group))
-	return b.String()
-}
-
-func renderSkeleton(role, group string, c Command, p *Protocol) string {
-	var b strings.Builder
-	b.WriteString(skeletonHeader(role))
-	b.WriteString("import (\n")
-	fmt.Fprintf(&b, "\t%q\n\n", p.PkgPath)
-	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/interaction\"\n")
-	b.WriteString(")\n\n")
-
-	gn := goName(group)
-	req := c.ReqType
-	if c.NoReply {
-		fmt.Fprintf(&b, "func (s *%sService) %s(ctx *interaction.Context, req *%s.%s) error {\n", gn, c.Name, p.PkgName, req)
-		b.WriteString("\t// todo: add your logic here and delete this line\n\treturn nil\n}\n")
-		return b.String()
-	}
-	res := c.ResType
-	fmt.Fprintf(&b, "func (s *%sService) %s(ctx *interaction.Context, req *%s.%s) (*%s.%s, error) {\n",
-		gn, c.Name, p.PkgName, req, p.PkgName, res)
-	b.WriteString("\t// todo: add your logic here and delete this line\n\treturn nil, nil\n}\n")
-	return b.String()
-}
-
 func goField(name string) string {
 	parts := strings.Split(name, "_")
 	for i, p := range parts {
@@ -579,7 +547,7 @@ func goName(group string) string {
 // ---------------------------------------------------------------------------
 
 func projectModule(p *Protocol) string {
-	for _, sep := range []string{"/internal/", "/gen/"} {
+	for _, sep := range []string{"/internal/", "/gen/", "/pb/"} {
 		if i := strings.Index(p.PkgPath, sep); i > 0 {
 			return p.PkgPath[:i]
 		}
@@ -818,60 +786,6 @@ func renderGroupHandlerPackage(p *Protocol, role, module, group string) string {
 			fmt.Fprintf(&b, "func (h *Handlers) %s(ctx *interaction.Context, req *%s.%s) (*%s.%s, error) {\n\treturn &%s.%s{}, nil\n}\n",
 				c.GoName, p.PkgName, c.GoName, p.PkgName, c.ResType, p.PkgName, c.ResType)
 		}
-	}
-	return b.String()
-}
-
-func renderConfig(p *Protocol, role, module string) string {
-	r := p.Runtime
-	rr := r.Server
-	if role == "client" {
-		rr = r.Client
-	}
-	pick := func(roleVal, common, fallback string) string {
-		if roleVal != "" {
-			return roleVal
-		}
-		if common != "" {
-			return common
-		}
-		return fallback
-	}
-	defaultName := path.Base(module)
-	if strings.HasPrefix(defaultName, path.Base(module)+"-") {
-		defaultName = strings.TrimSuffix(defaultName, "-"+role)
-	}
-	name := pick(rr.Name, r.Name, defaultName)
-	addr := pick(rr.Addr, r.Addr, "127.0.0.1:19000")
-	timeout := rr.Timeout
-	if timeout == 0 {
-		timeout = r.Timeout
-	}
-	if timeout == 0 {
-		timeout = 5
-	}
-	level := pick(rr.LogLevel, r.LogLevel, "info")
-	uiAddr := pick(rr.UIAddr, r.UIAddr, "")
-
-	var b strings.Builder
-	b.WriteString("# 由 prism 生成；可自由修改，重新生成不会覆盖\n")
-	b.WriteString("# 协议路由与运行参数同源于 proto/*.toml 的 [protocol] 段\n")
-	b.WriteString("[service]\n")
-	fmt.Fprintf(&b, "name = %q\n", name)
-	fmt.Fprintf(&b, "role = %q\n", role)
-	fmt.Fprintf(&b, "addr = %q\n", addr)
-	if role == "client" {
-		fmt.Fprintf(&b, "device = %q\n", pick(rr.ClientID, r.ClientID, "DEVICE-001"))
-		fmt.Fprintf(&b, "reconnect = %q\n", pick(rr.Reconnect, r.Reconnect, "1s"))
-	}
-	b.WriteString("\n[protocol]\n")
-	b.WriteString("framing = \"cmd16\"\n")
-	fmt.Fprintf(&b, "timeout = %d\n", timeout)
-	b.WriteString("\n[log]\n")
-	fmt.Fprintf(&b, "level = %q\n", level)
-	if uiAddr != "" {
-		b.WriteString("\n[ui]\n")
-		fmt.Fprintf(&b, "addr = %q\n", uiAddr)
 	}
 	return b.String()
 }

@@ -25,10 +25,10 @@ type SeqExtractor func(payload []byte) (uint64, bool)
 
 // Frame 是 L3 交给 L4 的入站帧：命令号、流水号、设备身份与载荷一次性透传。
 type Frame struct {
-	Cmd     uint32
-	Seq     uint64
+	Cmd      uint32
+	Seq      uint64
 	ClientID string
-	Payload []byte
+	Payload  []byte
 }
 
 // HandlerFunc 是入站处理函数。返回 (nil, err) 表示不回包。

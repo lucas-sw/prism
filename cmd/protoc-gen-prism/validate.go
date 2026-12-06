@@ -9,6 +9,7 @@ func validate(p *Protocol) error {
 	}
 
 	seen := make(map[uint32]string, len(p.Commands))
+	msgOwner := make(map[string]uint32, len(p.Commands))
 	for _, c := range p.Commands {
 		// 1. code 重复
 		if prev, dup := seen[c.Code]; dup {
@@ -16,7 +17,14 @@ func validate(p *Protocol) error {
 		}
 		seen[c.Code] = c.Name
 
-		// 2. 应答号允许共用：暂不区分，由业务自行保证语义
+		// 2. 同一消息名不得出现在多条命令中（会生成冲突的常量与方法）
+		if owner, dup := msgOwner[c.Name]; dup {
+			return fmt.Errorf("%s: message %q is reused by command 0x%02X (already used by 0x%02X)",
+				p.Source, c.Name, c.Code, owner)
+		}
+		msgOwner[c.Name] = c.Code
+
+		// 3. 应答号允许共用：暂不区分，由业务自行保证语义
 	}
 
 	for _, c := range p.Commands {

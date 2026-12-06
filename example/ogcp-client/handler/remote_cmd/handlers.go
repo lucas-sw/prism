@@ -6,7 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"example.com/ogcp-client/internal/pb/ogcp"
+	"example.com/ogcp-pb/ogcp"
 	"github.com/lucas-sw/prism/pkg/interaction"
 )
 

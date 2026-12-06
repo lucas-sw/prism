@@ -168,9 +168,9 @@ func Build(cfg Config, bp Blueprint) (*Runtime, error) {
 	}
 	if cfg.UI.Addr != "" {
 		r.ui = ui.NewServer(ui.Options{
-			App:  cfg.Service.Name,
-			Role: cfg.Service.Role,
-			Addr: cfg.Service.Addr,
+			App:     cfg.Service.Name,
+			Role:    cfg.Service.Role,
+			Addr:    cfg.Service.Addr,
 			Groups:  groups,
 			Meta:    meta,
 			Peers:   func() int { return r.reg.Len() },
