@@ -229,8 +229,9 @@ func (p *Peer) write(cmd uint32, payload []byte) error {
 
 // Send 发送单向消息；连接不在线时返回 ErrOffline。
 func (p *Peer) Send(cmd uint32, _ uint64, payload []byte) error {
+	// 单向发送只要求该命令被声明过（有应答或无应答均可）。
 	if !p.m.IsReply(cmd) {
-		if _, ok := p.m.ReplyOf(cmd); !ok {
+		if c, ok := p.m.(interface{ IsRequest(uint32) bool }); ok && !c.IsRequest(cmd) {
 			return ErrNoReply
 		}
 	}

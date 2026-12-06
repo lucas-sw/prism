@@ -43,3 +43,17 @@ func TestTableMatcherExplicit(t *testing.T) {
 		t.Fatal("unknown cmd must not have a reply")
 	}
 }
+
+// TestSendOneWay 单向命令（无应答）应能正常发送。
+func TestSendOneWay(t *testing.T) {
+	m := session.NewTableMatcher(map[uint32]uint32{0x10: 0})
+	if !m.IsRequest(0x10) {
+		t.Fatal("0x10 should be a request")
+	}
+	if m.IsReply(0x10) {
+		t.Fatal("0x10 should not be a reply")
+	}
+	if _, ok := m.ReplyOf(0x10); ok {
+		t.Fatal("0x10 has no reply")
+	}
+}

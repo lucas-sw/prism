@@ -43,6 +43,9 @@ func (m *TableMatcher) isRequest(cmd uint32) bool {
 	return ok
 }
 
+// IsRequest 判断命令号是否为已声明的请求。
+func (m *TableMatcher) IsRequest(cmd uint32) bool { return m.isRequest(cmd) }
+
 // IsReply 实现 Matcher。
 func (m *TableMatcher) IsReply(cmd uint32) bool {
 	if m.isRequest(cmd) {
