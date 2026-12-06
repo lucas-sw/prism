@@ -21,6 +21,9 @@ type Handlers struct {
 // New 构造业务实现。
 func New(log *slog.Logger, svc client.Service) *Handlers { return &Handlers{Log: log, Svc: svc} }
 
+// Init 周期任务的业务形态初始化；本组无额外字段，保留以对齐生成调用。
+func (h *Handlers) Init() {}
+
 // 编译期断言：本组周期任务必须由本类型实现。
 var _ client.SessionTasks = (*Handlers)(nil)
 

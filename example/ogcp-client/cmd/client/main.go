@@ -48,12 +48,13 @@ func main() {
 	rt, err := assembly.Build(cfg, assembly.Blueprint{
 		Protocol:  client.Protocol{},
 		SetupPeer: client.RegisterSeq,
-		OnReconnect: func(ctx context.Context, peer *session.Peer) {
+		OnReconnect: func(ctx context.Context, peer *session.Peer) error {
 			if _, err := svc.Session().BootNotificationReq(ctx, &ogcp.BootNotificationReq{ChargePointId: cfg.Service.ClientID}); err != nil {
 				logger.Error("relogin", "err", err)
-				return
+				return err
 			}
 			logger.Info("relogin ok", "client_id", cfg.Service.ClientID)
+			return nil
 		},
 		Logger:    logger,
 	})
@@ -66,7 +67,11 @@ func main() {
 
 	handlerRemoteCmdImpl := handlerRemoteCmd.New(logger, svc)
 	handlerSessionImpl := handlerSession.New(logger, svc)
+	handlerSessionImpl.ClientID = cfg.Service.ClientID
+	handlerSessionImpl.Init()
 	handlerTelemetryImpl := handlerTelemetry.New(logger, svc)
+	handlerTelemetryImpl.ClientID = cfg.Service.ClientID
+	handlerTelemetryImpl.Init()
 	svc.RegisterRemoteCmdHandler(handlerRemoteCmdImpl)
 	if err := rt.RegisterHandlers(svc.Handlers()); err != nil {
 		logger.Error("register handlers", "err", err)

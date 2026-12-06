@@ -660,11 +660,11 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 		fmt.Fprintf(&b, "\t\tLoginCmd:  %s.LoginCmd,\n\t\tLoginKey:  %s.BindKey,\n", role, role)
 	}
 	if role == "client" && bind != nil {
-		b.WriteString("\t\tOnReconnect: func(ctx context.Context, peer *session.Peer) {\n")
+		b.WriteString("\t\tOnReconnect: func(ctx context.Context, peer *session.Peer) error {\n")
 		fmt.Fprintf(&b, "\t\t\tif _, err := svc.%s().%s(ctx, &%s.%s{%s: cfg.Service.ClientID}); err != nil {\n",
 			goExported(bind.Group), bind.GoName, p.PkgName, bind.GoName, goExported(bind.Bind))
-		b.WriteString("\t\t\t\tlogger.Error(\"relogin\", \"err\", err)\n\t\t\t\treturn\n\t\t\t}\n")
-		b.WriteString("\t\t\tlogger.Info(\"relogin ok\", \"client_id\", cfg.Service.ClientID)\n\t\t},\n")
+		b.WriteString("\t\t\t\tlogger.Error(\"relogin\", \"err\", err)\n\t\t\t\treturn err\n\t\t\t}\n")
+		b.WriteString("\t\t\tlogger.Info(\"relogin ok\", \"client_id\", cfg.Service.ClientID)\n\t\t\treturn nil\n\t\t},\n")
 	}
 	b.WriteString("\t\tLogger:    logger,\n\t})\n")
 	b.WriteString("\tif err != nil {\n\t\tlogger.Error(\"build\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n\n")
@@ -682,8 +682,15 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 		return len(p.commandsFor(role, "in-request", g)) > 0 || len(p.periodicFor(role, g)) > 0
 	}
 	for _, g := range handlerGroups {
-		if needHandler(g) {
-			fmt.Fprintf(&b, "\thandler%sImpl := handler%s.New(logger, svc)\n", goExported(g), goExported(g))
+		if !needHandler(g) {
+			continue
+		}
+		fmt.Fprintf(&b, "\thandler%sImpl := handler%s.New(logger, svc)\n", goExported(g), goExported(g))
+		if role == "client" && len(p.periodicFor(role, g)) > 0 {
+			// 周期任务需要身份构造报文；身份来自配置，运行时可能被 -device 覆盖。
+			fmt.Fprintf(&b, "\thandler%sImpl.ClientID = cfg.Service.ClientID\n", goExported(g))
+			// 骨架里的业务形态字段给一个可运行的默认值，业务可自行改动。
+			fmt.Fprintf(&b, "\thandler%sImpl.Init()\n", goExported(g))
 		}
 	}
 	for _, g := range handlerGroups {

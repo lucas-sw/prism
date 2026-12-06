@@ -35,7 +35,9 @@ type Blueprint struct {
 	LoginKey func(proto.Message) string
 
 	// OnReconnect 在客户端断线重拨成功后回调，业务在此重新登录。
-	OnReconnect func(ctx context.Context, peer *session.Peer)
+	// 返回 nil 表示重新登录成功，框架恢复周期任务；
+	// 返回非 nil 时框架保持暂停并继续退避重连，避免在半就绪状态推送。
+	OnReconnect func(ctx context.Context, peer *session.Peer) error
 	SetupPeer   func(*session.Peer)
 	Middleware  []interaction.Middleware
 
@@ -490,7 +492,12 @@ func (r *Runtime) reconnectLoop(ctx context.Context, build func(*session.Peer) m
 			backoff = base
 			r.log.Info("reconnected", "addr", r.cfg.Service.Addr, "client_id", np.ClientID())
 			if r.bp.OnReconnect != nil {
-				r.bp.OnReconnect(ctx, np)
+				if err := r.bp.OnReconnect(ctx, np); err != nil {
+					// 重新登录失败：保持周期任务暂停，丢弃这次连接继续退避重连。
+					r.log.Warn("relogin failed", "err", err, "next_in", backoff.String())
+					_ = np.Close()
+					continue
+				}
 			}
 			r.sched.Resume() // 重连（含重新登录）完成后恢复周期任务
 			break

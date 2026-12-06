@@ -23,6 +23,13 @@ type Handlers struct {
 // New 构造业务实现。
 func New(log *slog.Logger, svc client.Service) *Handlers { return &Handlers{Log: log, Svc: svc} }
 
+// Init 给周期任务的业务形态字段填默认值，业务可按需覆盖。
+func (h *Handlers) Init() {
+	if h.Connectors <= 0 {
+		h.Connectors = 2
+	}
+}
+
 // 编译期断言：本组周期任务必须由本类型实现。
 var _ client.TelemetryTasks = (*Handlers)(nil)
 

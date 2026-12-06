@@ -43,16 +43,17 @@ func main() {
 		Protocol:  client.Protocol{},
 		SetupPeer: client.RegisterSeq,
 		Logger:    logger,
-		OnReconnect: func(ctx context.Context, peer *session.Peer) {
+		OnReconnect: func(ctx context.Context, peer *session.Peer) error {
 			// svc 绑定的是动态连接视图，重连后无需重建，只需重新登录。
 			if _, err := svc.Session().BootNotificationReq(ctx, &ogcp.BootNotificationReq{
 				ChargePointId: *cpID, ChargePointVendor: "PrismEV", ChargePointModel: "CP-X1",
 				FirmwareVersion: "2.0.0", SerialNumber: *cpID + "-SN",
 			}); err != nil {
 				logger.Error("重连注册失败", "err", err)
-				return
+				return err
 			}
 			logger.Info("重连后重新注册成功", "cp", *cpID)
+			return nil
 		},
 	})
 	if err != nil {

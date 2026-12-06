@@ -197,8 +197,9 @@ func TestReconnect(t *testing.T) {
 		Protocol:  newStub(0x80, 0x00),
 		Transport: tr,
 		Handlers:  stubHandlers(),
-		OnReconnect: func(context.Context, *session.Peer) {
+		OnReconnect: func(context.Context, *session.Peer) error {
 			reconnects.Add(1)
+			return nil
 		},
 	}
 	cli, err := Build(mustParse(t, clientTOML), bpCli)
@@ -249,4 +250,59 @@ func TestLoad(t *testing.T) {
 	if _, err := Load(filepath.Join(dir, "missing.toml")); err == nil {
 		t.Fatal("missing file must fail")
 	}
+}
+
+// 重新登录失败时框架必须保持周期任务暂停，而不是误恢复。
+func TestReconnectKeepsPausedOnReloginFailure(t *testing.T) {
+	tr := pnet.NewInProcessTransport()
+	addr := "mem://relogin-fail"
+
+	srvCfg := mustParse(t, serverTOML)
+	srvCfg.Service.Addr = addr
+	srv, err := Build(srvCfg, Blueprint{Protocol: newStub(0x80, 0x00), Transport: tr, Handlers: stubHandlers()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	cliCfg := mustParse(t, clientTOML)
+	cliCfg.Service.Addr = addr
+	cliCfg.Service.Reconnect = "50ms"
+	var calls atomic.Int32
+	cli, err := Build(cliCfg, Blueprint{
+		Protocol:  newStub(0x80, 0x00),
+		Transport: tr,
+		Handlers:  stubHandlers(),
+		OnReconnect: func(context.Context, *session.Peer) error {
+			calls.Add(1)
+			return errors.New("relogin rejected")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cli.Shutdown(context.Background()) }()
+
+	// 首连后人为断开，触发重连路径
+	if ps := cli.Peers(); len(ps) > 0 {
+		_ = ps[0].Close()
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && calls.Load() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if calls.Load() == 0 {
+		t.Fatal("未触发 OnReconnect")
+	}
+	if !cli.Scheduler().Paused() {
+		t.Fatal("重新登录失败后调度器必须保持暂停")
+	}
+	_ = srv.Shutdown(context.Background())
 }
