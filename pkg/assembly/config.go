@@ -20,6 +20,23 @@ type Config struct {
 	Log      LogConfig      `toml:"log"`
 	UI       UIConfig       `toml:"ui"`
 	Cache    CacheConfig    `toml:"cache"`
+	DB       DBConfig       `toml:"db"`
+}
+
+// DBConfig 描述可选 SQLite 数据层属性。
+// 框架运行时不直接使用 DB；该配置由生成器生成的 main.go 消费，
+// 用来初始化 pkg/db 并把 Store 注入 p 层。
+type DBConfig struct {
+	Enabled       bool   `toml:"enabled"`        // 是否启用 db 层，默认 false
+	DSN           string `toml:"dsn"`            // SQLite 文件路径，默认 data/<service.name>.db
+	DDLDir        string `toml:"ddl_dir"`        // ddl 目录，默认 ddl
+	LogSQL        bool   `toml:"log_sql"`        // 是否逐条打印 SQL，默认 false
+	SlowThreshold string `toml:"slow_threshold"` // 慢查询阈值，默认 200ms
+	MaxReadConns  int    `toml:"max_read_conns"` // 读池上限，0 表示按 CPU 自动
+	BusyTimeout   string `toml:"busy_timeout"`   // 锁等待超时，默认 5s
+
+	SlowThresholdDuration time.Duration `toml:"-"`
+	BusyTimeoutDuration   time.Duration `toml:"-"`
 }
 
 // CacheConfig 描述可选内存缓存层的属性。
@@ -132,6 +149,9 @@ func Parse(data []byte) (Config, error) {
 	if err := c.validateCache(); err != nil {
 		return Config{}, err
 	}
+	if err := c.validateDB(); err != nil {
+		return Config{}, err
+	}
 	if c.Service.Role == "client" {
 		if c.Service.Reconnect == "" {
 			c.Service.Reconnect = "1s"
@@ -181,6 +201,54 @@ func (c *Config) validateCache() error {
 		c.Cache.DefaultTTLDuration = d
 	}
 	return nil
+}
+
+// validateDB 校验并归一化 [db] 配置。整段缺省或 enabled=false 时完全合法。
+func (c *Config) validateDB() error {
+	if c.DB.MaxReadConns < 0 {
+		return fmt.Errorf("prism/assembly: validate: db.max_read_conns must be >= 0, got %d", c.DB.MaxReadConns)
+	}
+	if !c.DB.Enabled {
+		// 未启用时仍解析时长，便于业务提前校验配置书写
+		if _, err := parseOptDuration(c.DB.SlowThreshold, "db.slow_threshold"); err != nil {
+			return err
+		}
+		_, err := parseOptDuration(c.DB.BusyTimeout, "db.busy_timeout")
+		return err
+	}
+	if c.DB.DSN == "" {
+		c.DB.DSN = "data/" + c.Service.Name + ".db"
+	}
+	if c.DB.DDLDir == "" {
+		c.DB.DDLDir = "ddl"
+	}
+	slow, err := parseOptDuration(c.DB.SlowThreshold, "db.slow_threshold")
+	if err != nil {
+		return err
+	}
+	if slow > 0 {
+		c.DB.SlowThresholdDuration = slow
+	}
+	busy, err := parseOptDuration(c.DB.BusyTimeout, "db.busy_timeout")
+	if err != nil {
+		return err
+	}
+	if busy > 0 {
+		c.DB.BusyTimeoutDuration = busy
+	}
+	return nil
+}
+
+// parseOptDuration 解析可选时长；空串返回 0。
+func parseOptDuration(v, field string) (time.Duration, error) {
+	if v == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("prism/assembly: validate: %s must be a duration, got %q", field, v)
+	}
+	return d, nil
 }
 
 func (c *Config) applyDefaults() {

@@ -578,6 +578,18 @@ func genProject(p *Protocol, role, outDir, module, protoDir string, verbose bool
 	if p.CacheEnabled {
 		skels[filepath.Join("cache", "cache.go")] = renderCachePackage()
 	}
+	if p.DBEnabled {
+		tables, err := loadTables(filepath.Join(outDir, p.DDLDir))
+		if err != nil {
+			return err
+		}
+		if len(tables) == 0 {
+			return fmt.Errorf("prism/gen: [db] enabled but no CREATE TABLE found in %s/*.sql", p.DDLDir)
+		}
+		files[filepath.Join(p.DDLDir, "embed.go")] = renderDDLEmbed()
+		files[filepath.Join("db", "z_models.go")] = renderModels(module, tables)
+		skels[filepath.Join("db", "db.go")] = renderDBStore()
+	}
 	for _, g := range p.groups(role) {
 		// 有入站处理或有周期任务的组都需要业务实现
 		if len(p.commandsFor(role, "in-request", g)) == 0 && len(p.periodicFor(role, g)) == 0 {
@@ -601,6 +613,18 @@ func genProject(p *Protocol, role, outDir, module, protoDir string, verbose bool
 	}
 	if p.CacheEnabled {
 		skels[filepath.Join("cache", "cache.go")] = renderCachePackage()
+	}
+	if p.DBEnabled {
+		tables, err := loadTables(filepath.Join(outDir, p.DDLDir))
+		if err != nil {
+			return err
+		}
+		if len(tables) == 0 {
+			return fmt.Errorf("prism/gen: [db] enabled but no CREATE TABLE found in %s/*.sql", p.DDLDir)
+		}
+		files[filepath.Join(p.DDLDir, "embed.go")] = renderDDLEmbed()
+		files[filepath.Join("db", "z_models.go")] = renderModels(module, tables)
+		skels[filepath.Join("db", "db.go")] = renderDBStore()
 	}
 	for _, name := range sortedKeys(skels) {
 		isNew, err := WriteSkeleton(filepath.Join(outDir, name), []byte(skels[name]))
@@ -632,6 +656,11 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 	if p.CacheEnabled {
 		b.WriteString("\tpkgcache \"github.com/lucas-sw/prism/pkg/cache\"\n")
 		fmt.Fprintf(&b, "\tappcache %q\n", module+"/cache")
+	}
+	if p.DBEnabled {
+		b.WriteString("\tpkgdb \"github.com/lucas-sw/prism/pkg/db\"\n")
+		fmt.Fprintf(&b, "\tappdb %q\n", module+"/db")
+		fmt.Fprintf(&b, "\tappddl %q\n", module+"/"+p.DDLDir)
 	}
 
 	if role == "server" && hasSelfCheck(p, role) {
@@ -669,6 +698,8 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 		b.WriteString("\tif *device != \"\" {\n\t\tcfg.Service.ClientID = *device\n\t}\n")
 	}
 	b.WriteString("\tif *noObserve {\n\t\tcfg.UI.Enabled = false\n\t}\n\n")
+	b.WriteString("\tctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)\n")
+	b.WriteString("\tdefer stop()\n\n")
 
 	bind := bindCommand(p)
 	// ① Build：只给协议与连接装配，业务稍后注入
@@ -708,15 +739,32 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 		b.WriteString("\tcacheStore := appcache.New(kv)\n\n")
 	}
 
-	// ④ 初始化域内全局层 p：必须在任何协程启动前完成
+	// ④ 可选数据层：打开 SQLite、执行 DDL 迁移、构造 Store
+	if p.DBEnabled {
+		b.WriteString("\trawDB, err := pkgdb.Open(cfg.DB.DSN,\n")
+		b.WriteString("\t\tpkgdb.WithLogger(logger),\n")
+		b.WriteString("\t\tpkgdb.WithLogSQL(cfg.DB.LogSQL),\n")
+		b.WriteString("\t\tpkgdb.WithSlowThreshold(cfg.DB.SlowThresholdDuration),\n")
+		b.WriteString("\t\tpkgdb.WithMaxReadConns(cfg.DB.MaxReadConns),\n")
+		b.WriteString("\t\tpkgdb.WithBusyTimeout(cfg.DB.BusyTimeoutDuration),\n")
+		b.WriteString("\t)\n")
+		b.WriteString("\tif err != nil {\n\t\tlogger.Error(\"open db\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n")
+		b.WriteString("\tif err := rawDB.Migrate(ctx, appddl.FS); err != nil {\n\t\tlogger.Error(\"migrate\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n")
+		b.WriteString("\tdbStore := appdb.New(rawDB)\n\tdefer func() { _ = dbStore.Close() }()\n\n")
+	}
+
+	// ⑤ 初始化域内全局层 p：必须在任何协程启动前完成
 	b.WriteString("\tif err := appp.Init(appp.Options{\n\t\tLog: logger,\n\t\tSvc: svc,\n")
 	if p.CacheEnabled {
 		b.WriteString("\t\tCache: cacheStore,\n")
 	}
+	if p.DBEnabled {
+		b.WriteString("\t\tDB: dbStore,\n")
+	}
 	b.WriteString("\t}); err != nil {\n\t\tlogger.Error(\"p init\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n")
 	b.WriteString("\tdefer appp.Close()\n\n")
 
-	// ⑤ handler 注册（构造函数零参数，域内直接用 p.Log / p.Svc）
+	// ⑥ handler 注册（构造函数零参数，域内直接用 p.Log / p.Svc）
 	handlerGroups := p.groups(role)
 	needHandler := func(g string) bool {
 		return len(p.commandsFor(role, "in-request", g)) > 0 || len(p.periodicFor(role, g)) > 0
@@ -744,7 +792,7 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 		b.WriteString("\tif err := rt.RegisterHandlers(svc.Handlers()); err != nil {\n\t\tlogger.Error(\"register handlers\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n\n")
 	}
 
-	// ⑥ 周期任务
+	// ⑦ 周期任务
 	var tasks []string
 	for _, g := range handlerGroups {
 		if len(p.periodicFor(role, g)) == 0 {
@@ -760,7 +808,6 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 	}
 
 	// ⑤ Start
-	b.WriteString("\tctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)\n\tdefer stop()\n\n")
 	b.WriteString("\tif err := rt.Start(ctx); err != nil {\n\t\tlogger.Error(\"start\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n")
 	b.WriteString("\tdefer func() {\n\t\tshutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)\n\t\tdefer cancel()\n\t\t_ = rt.Shutdown(shutdown)\n\t}()\n\n")
 
@@ -981,6 +1028,9 @@ func renderP(p *Protocol, role, module, protoDir string) string {
 	if p.CacheEnabled {
 		fmt.Fprintf(&b, "\tappcache %q\n", module+"/cache")
 	}
+	if p.DBEnabled {
+		fmt.Fprintf(&b, "\tappdb %q\n", module+"/db")
+	}
 	b.WriteString(")\n\n")
 
 	b.WriteString("// 托管对象：Init 之后只读共享，域内可直接引用。\nvar (\n")
@@ -988,6 +1038,9 @@ func renderP(p *Protocol, role, module, protoDir string) string {
 	fmt.Fprintf(&b, "\tSvc %s.Service\n", role)
 	if p.CacheEnabled {
 		b.WriteString("\tCache *appcache.Store\n")
+	}
+	if p.DBEnabled {
+		b.WriteString("\tDB *appdb.Store\n")
 	}
 	b.WriteString(")\n\n")
 
@@ -998,6 +1051,9 @@ func renderP(p *Protocol, role, module, protoDir string) string {
 	fmt.Fprintf(&b, "\tSvc %s.Service\n", role)
 	if p.CacheEnabled {
 		b.WriteString("\tCache *appcache.Store\n")
+	}
+	if p.DBEnabled {
+		b.WriteString("\tDB *appdb.Store\n")
 	}
 	b.WriteString("}\n\n")
 
@@ -1012,6 +1068,9 @@ func renderP(p *Protocol, role, module, protoDir string) string {
 	b.WriteString("\t\tLog = opts.Log\n\t\tSvc = opts.Svc\n")
 	if p.CacheEnabled {
 		b.WriteString("\t\tCache = opts.Cache\n")
+	}
+	if p.DBEnabled {
+		b.WriteString("\t\tDB = opts.DB\n")
 	}
 	b.WriteString("\t\tinitErr = initUser()\n")
 	b.WriteString("\t})\n")

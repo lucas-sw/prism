@@ -427,3 +427,123 @@ func TestGenPUserFileNotOverwritten(t *testing.T) {
 		t.Fatal("重复生成覆盖了 p/p.go")
 	}
 }
+
+// 未开启 [db] 时不得生成 ddl/ 与 db/，也不得引入 pkg/db。
+func TestGenDBDisabled(t *testing.T) {
+	desc, cfg, _ := fixture(t)
+	out := t.TempDir()
+	if err := RunGen(desc, cfg, "client", out, "example.com/fixture", false, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"ddl", "db"} {
+		if _, err := os.Stat(filepath.Join(out, dir)); err == nil {
+			t.Fatalf("未启用 db 时不应生成 %s 目录", dir)
+		}
+	}
+	main := readFile(t, filepath.Join(out, "cmd", "client", "main.go"))
+	if strings.Contains(main, "pkg/db") {
+		t.Fatal("未启用 db 时 main 不应引入 pkg/db")
+	}
+}
+
+// 开启 [db] 时必须解析 DDL 并生成 ddl/embed.go、db/z_models.go、db/db.go。
+func TestGenDBEnabled(t *testing.T) {
+	desc, cfg, _ := fixture(t)
+	out := t.TempDir()
+	ddlDir := filepath.Join(out, "ddl")
+	if err := os.MkdirAll(ddlDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sql := `CREATE TABLE IF NOT EXISTS devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id TEXT NOT NULL,
+    online INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id TEXT NOT NULL,
+    status INTEGER NOT NULL DEFAULT 0,
+    amount REAL NOT NULL DEFAULT 0,
+    UNIQUE (client_id)
+);
+`
+	if err := os.WriteFile(filepath.Join(ddlDir, "001_init.sql"), []byte(sql), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	base := readFile(t, cfg)
+	if err := os.WriteFile(cfg, []byte(base+"\n[db]\nenabled = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := RunGen(desc, cfg, "client", out, "example.com/fixture", false, false); err != nil {
+		t.Fatal(err)
+	}
+
+	embed := readFile(t, filepath.Join(out, "ddl", "embed.go"))
+	if !strings.Contains(embed, "//go:embed *.sql") || !strings.Contains(embed, "var FS embed.FS") {
+		t.Fatalf("ddl/embed.go 内容不符: %s", embed)
+	}
+
+	models := readFile(t, filepath.Join(out, "db", "z_models.go"))
+	for _, want := range []string{
+		"type Devices struct", "ClientId string `db:\"client_id\"`",
+		"var DevicesCol = struct", "type DevicesRepo struct",
+		"func (r *DevicesRepo) Insert(ctx context.Context",
+		"func (r *DevicesRepo) BatchInsert",
+		"func (r *DevicesRepo) GetByID",
+		"func (q *DevicesQuery) Where",
+		"func (q *DevicesQuery) All",
+		"func (u *DevicesUpdater) SetOnline",
+		"func (d *DevicesDeleter) Exec",
+		"type Orders struct",
+		"func newRepos(exec pkgdb.Executor) *Repos",
+	} {
+		if !strings.Contains(models, want) {
+			t.Fatalf("db/z_models.go 缺少 %q", want)
+		}
+	}
+
+	store := readFile(t, filepath.Join(out, "db", "db.go"))
+	for _, want := range []string{"type Store struct", "*Repos", "func New(raw *pkgdb.DB) *Store", "func (s *Store) Tx("} {
+		if !strings.Contains(store, want) {
+			t.Fatalf("db/db.go 缺少 %q", want)
+		}
+	}
+
+	main := readFile(t, filepath.Join(out, "cmd", "client", "main.go"))
+	for _, want := range []string{"pkgdb.Open(cfg.DB.DSN", "rawDB.Migrate(ctx, appddl.FS)", "dbStore := appdb.New(rawDB)", "DB: dbStore,"} {
+		if !strings.Contains(main, want) {
+			t.Fatalf("main.go 缺少 %q", want)
+		}
+	}
+
+	zp := readFile(t, filepath.Join(out, "p", "z_p.go"))
+	if !strings.Contains(zp, "DB *appdb.Store") || !strings.Contains(zp, "DB = opts.DB") {
+		t.Fatal("p/z_p.go 未接入 DB")
+	}
+
+	// 重复生成不得覆盖用户修改过的 db/db.go
+	custom := store + "\n// 业务自定义查询\n"
+	if err := os.WriteFile(filepath.Join(out, "db", "db.go"), []byte(custom), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunGen(desc, cfg, "client", out, "example.com/fixture", false, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, filepath.Join(out, "db", "db.go")); got != custom {
+		t.Fatal("重复生成覆盖了 db/db.go")
+	}
+}
+
+// 开启 [db] 但 ddl 目录没有建表语句时应报错。
+func TestGenDBRequiresDDL(t *testing.T) {
+	desc, cfg, _ := fixture(t)
+	base := readFile(t, cfg)
+	if err := os.WriteFile(cfg, []byte(base+"\n[db]\nenabled = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunGen(desc, cfg, "client", t.TempDir(), "example.com/fixture", false, false); err == nil {
+		t.Fatal("没有 DDL 时应报错")
+	}
+}

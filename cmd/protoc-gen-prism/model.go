@@ -64,6 +64,14 @@ func isRuntimeKey(k string) bool {
 	return false
 }
 
+// defaultDDLDir 返回 ddl 目录名，空时用 "ddl"。
+func defaultDDLDir(v string) string {
+	if v == "" {
+		return "ddl"
+	}
+	return v
+}
+
 // FieldInfo 描述一个消息字段，供 schema.json 使用。
 type FieldInfo struct {
 	Name     string `json:"name"`
@@ -97,9 +105,13 @@ type EnumValue struct {
 type Protocol struct {
 	// CacheEnabled 表示本次生成需要产出 cache 层并注入 handler。
 	CacheEnabled bool
-	Source       string
-	Roles        []string
-	Framing      string
+	// DBEnabled 表示本次生成需要产出 ddl/db 层并注入 p。
+	DBEnabled bool
+	// DDLDir 是 ddl 目录名，默认 "ddl"。
+	DDLDir  string
+	Source  string
+	Roles   []string
+	Framing string
 
 	PkgName string
 	PkgPath string
@@ -203,7 +215,8 @@ type routeTable struct {
 	} `toml:"cache"`
 	// DB 声明是否生成数据层。pkg/db 尚未落地，启用会在生成期被拒绝。
 	DB struct {
-		Enabled bool `toml:"enabled"`
+		Enabled bool   `toml:"enabled"`
+		DDLDir  string `toml:"ddl_dir"`
 	} `toml:"db"`
 }
 
@@ -282,6 +295,8 @@ func buildModel(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*Protocol
 			Client: r.ClientRole, Server: r.ServerRole,
 		},
 		CacheEnabled: cfg.Cache.Enabled,
+		DBEnabled:    cfg.DB.Enabled,
+		DDLDir:       defaultDDLDir(cfg.DB.DDLDir),
 		Enums:        enums,
 		Source:       fd.GetName(),
 		Roles:        cfg.Prism.Roles,

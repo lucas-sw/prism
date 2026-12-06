@@ -178,3 +178,74 @@ bogus = 1
 		t.Fatal("未知键应被拒绝")
 	}
 }
+
+func TestDBConfigDefaults(t *testing.T) {
+	cfg, err := Parse([]byte(`[service]
+name = "svc"
+role = "server"
+addr = "127.0.0.1:1"
+`))
+	if err != nil {
+		t.Fatalf("缺省 [db] 应合法: %v", err)
+	}
+	if cfg.DB.Enabled {
+		t.Fatal("默认不应启用 db")
+	}
+}
+
+func TestDBConfigValid(t *testing.T) {
+	cfg, err := Parse([]byte(`[service]
+name = "svc"
+role = "server"
+addr = "127.0.0.1:1"
+
+[db]
+enabled = true
+log_sql = true
+slow_threshold = "500ms"
+busy_timeout = "10s"
+max_read_conns = 4
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.DB.Enabled || !cfg.DB.LogSQL || cfg.DB.MaxReadConns != 4 {
+		t.Fatalf("解析结果不符: %+v", cfg.DB)
+	}
+	if cfg.DB.DSN != "data/svc.db" {
+		t.Fatalf("dsn 默认值错误: %q", cfg.DB.DSN)
+	}
+	if cfg.DB.DDLDir != "ddl" {
+		t.Fatalf("ddl_dir 默认值错误: %q", cfg.DB.DDLDir)
+	}
+	if cfg.DB.SlowThresholdDuration != 500*time.Millisecond || cfg.DB.BusyTimeoutDuration != 10*time.Second {
+		t.Fatalf("时长解析错误: %+v", cfg.DB)
+	}
+}
+
+func TestDBConfigInvalid(t *testing.T) {
+	base := `[service]
+name = "svc"
+role = "server"
+addr = "127.0.0.1:1"
+
+[db]
+enabled = true
+`
+	cases := []struct {
+		name  string
+		extra string
+	}{
+		{"非法 slow_threshold", `slow_threshold = "abc"` + "\n"},
+		{"负数 slow_threshold", `slow_threshold = "-1ms"` + "\n"},
+		{"非法 busy_timeout", `busy_timeout = "xyz"` + "\n"},
+		{"负数 max_read_conns", `max_read_conns = -1` + "\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := Parse([]byte(base + c.extra)); err == nil {
+				t.Fatalf("%s 应被拒绝", c.name)
+			}
+		})
+	}
+}

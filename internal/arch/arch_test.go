@@ -159,3 +159,34 @@ func TestFrameworkDoesNotDependOnCache(t *testing.T) {
 		}
 	}
 }
+
+// TestDBIsIsolated 红线：pkg/db 是纯数据层，不得依赖框架业务层。
+func TestDBIsIsolated(t *testing.T) {
+	forbidden := []string{
+		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
+		mod + "/pkg/interaction", mod + "/pkg/assembly",
+		mod + "/internal/", mod + "/cmd/",
+		"google.golang.org/protobuf",
+	}
+	deps := depsOf(t, mod+"/pkg/db")
+	for _, bad := range forbidden {
+		for dep := range deps {
+			if dep == bad || strings.HasPrefix(dep, bad) {
+				t.Fatalf("pkg/db 依赖了 %s", dep)
+			}
+		}
+	}
+}
+
+// TestFrameworkDoesNotDependOnDB 红线：数据层是可选组件，框架层不得反向依赖。
+func TestFrameworkDoesNotDependOnDB(t *testing.T) {
+	for _, pkg := range []string{
+		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
+		mod + "/pkg/interaction", mod + "/pkg/assembly", mod + "/cmd/prism",
+	} {
+		deps := depsOf(t, pkg)
+		if deps[mod+"/pkg/db"] {
+			t.Fatalf("%s 反向依赖了 pkg/db", pkg)
+		}
+	}
+}
