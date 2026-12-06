@@ -1,0 +1,14 @@
+# 客户端配置示例：复制为 <你的协议>.client.toml 后按需修改
+[service]
+name    = "my-client"        # 日志与横幅里的服务名
+role    = "client"           # client | server
+addr    = "127.0.0.1:9000"   # 对端地址
+device  = "DEVICE-001"       # 本端设备身份；服务端配置删除此行
+
+[protocol]
+framing = "cmd16"            # 目前仅支持 cmd16（2 字节长度 + 1 字节命令 + 载荷）
+timeout = 5                  # 单次 Call 的等待秒数
+# commands = 15              # 可选：仅用于启动横幅展示
+
+[log]
+level = "info"               # debug | info | warn | error

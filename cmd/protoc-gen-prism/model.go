@@ -1,0 +1,543 @@
+package main
+
+import (
+	"fmt"
+	"path"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/BurntSushi/toml"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/descriptorpb"
+)
+
+func unmarshalDescriptorSet(data []byte) (*descriptorpb.FileDescriptorSet, error) {
+	var fds descriptorpb.FileDescriptorSet
+	if err := proto.Unmarshal(data, &fds); err != nil {
+		return nil, err
+	}
+	return &fds, nil
+}
+
+// Command 是一条命令的生成模型。
+type Command struct {
+	Name      string
+	Code      uint32
+	Initiator string
+	ReplyOf   uint32
+	NoReply   bool
+	Group     string
+	Bind      string
+	Seq       string
+	SeqField  int
+	Periodic  time.Duration
+
+	GoName  string
+	ReqType string
+	ResType string
+
+	ReqFields []FieldInfo
+	ResFields []FieldInfo
+
+	HasReply bool
+	IsReply  bool
+}
+
+type roleRuntime struct {
+	Name      string `toml:"name"`
+	Addr      string `toml:"addr"`
+	Device    string `toml:"device"`
+	Reconnect string `toml:"reconnect"`
+	Timeout   int    `toml:"timeout"`
+	LogLevel  string `toml:"log_level"`
+	UIAddr    string `toml:"ui_addr"`
+}
+
+// FieldInfo 描述一个消息字段，供 schema.json 使用。
+type FieldInfo struct {
+	Name     string `json:"name"`
+	JSON     string `json:"json"`
+	Type     string `json:"type"`                // scalar | enum | message
+	TypeName string `json:"type_name,omitempty"` // enum / message 的 proto 全名
+	Repeated bool   `json:"repeated"`
+	Number   int32  `json:"number"`
+}
+
+// RuntimeDefaults 是路由表中携带的运行时参数。
+type RuntimeDefaults struct {
+	Name      string
+	Addr      string
+	Device    string
+	Reconnect string
+	Timeout   int
+	LogLevel  string
+	UIAddr    string
+	Client    roleRuntime
+	Server    roleRuntime
+}
+
+// EnumValue 是枚举的一项取值。
+type EnumValue struct {
+	Name   string
+	Number int32
+}
+
+// Protocol 是一份协议的生成模型。
+type Protocol struct {
+	Source    string
+	Roles     []string
+	ReplyMask uint32
+	Framing   string
+
+	PkgName string
+	PkgPath string
+
+	Commands []Command
+	byCode   map[uint32]*Command
+
+	// Runtime 保存 TOML 中的运行时参数，供生成角色配置使用。
+	Runtime RuntimeDefaults
+
+	// Enums 记录枚举名 -> 取值（按声明顺序）。
+	Enums map[string][]EnumValue
+}
+
+func (p *Protocol) byCodeOf(code uint32) *Command {
+	if p.byCode == nil {
+		p.byCode = make(map[uint32]*Command, len(p.Commands))
+		for i := range p.Commands {
+			p.byCode[p.Commands[i].Code] = &p.Commands[i]
+		}
+	}
+	return p.byCode[code]
+}
+
+func (p *Protocol) directionOf(c Command, role string) string {
+	switch {
+	case !c.IsReply && c.Initiator == role:
+		return "out-initiate"
+	case !c.IsReply:
+		return "in-request"
+	case c.Initiator == role:
+		return "out-reply"
+	default:
+		return "in-reply"
+	}
+}
+
+func (p *Protocol) groups(role string) []string {
+	set := map[string]struct{}{}
+	for _, c := range p.Commands {
+		if c.Group == "" {
+			continue
+		}
+		switch p.directionOf(c, role) {
+		case "out-initiate", "in-request":
+			set[c.Group] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(set))
+	for g := range set {
+		out = append(out, g)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (p *Protocol) commandsFor(role, direction, group string) []Command {
+	var out []Command
+	for _, c := range p.Commands {
+		if c.Group != group || p.directionOf(c, role) != direction {
+			continue
+		}
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Code < out[j].Code })
+	return out
+}
+
+// ---------------------------------------------------------------------------
+// ceis.toml：生成期协议路由表
+// ---------------------------------------------------------------------------
+
+type routeTable struct {
+	Protocol struct {
+		Roles     []string `toml:"roles"`
+		ReplyMask uint32   `toml:"reply_mask"`
+		Framing   string   `toml:"framing"`
+		// 运行时参数（可选）：合并到生成的角色配置中
+		Name      string `toml:"name"`
+		Addr      string `toml:"addr"`
+		Device    string `toml:"device"`
+		Reconnect string `toml:"reconnect"`
+		Timeout   int    `toml:"timeout"`
+		LogLevel  string `toml:"log_level"`
+		UIAddr    string `toml:"ui_addr"`
+		// 角色级运行时覆盖
+		ClientRole roleRuntime `toml:"client"`
+		ServerRole roleRuntime `toml:"server"`
+	} `toml:"protocol"`
+	Command []routeConfig `toml:"command"`
+}
+
+type routeConfig struct {
+	Group     string `toml:"group"`
+	Initiator string `toml:"initiator"`
+	ReqCmd    uint32 `toml:"req_cmd"`
+	ReqMsg    string `toml:"req_msg"`
+	RespCmd   uint32 `toml:"resp_cmd"`
+	RespMsg   string `toml:"resp_msg"`
+	NoReply   bool   `toml:"no_reply"`
+	BindField string `toml:"bind_field"`
+	SeqField  string `toml:"seq_field"`
+	Periodic  string `toml:"periodic"`
+}
+
+var allowedGroups = map[string]struct{}{
+	"session": {}, "telemetry": {}, "order": {}, "remote_cmd": {},
+}
+
+func loadRouteTable(path string) (*routeTable, error) {
+	var rt routeTable
+	md, err := toml.DecodeFile(path, &rt)
+	if err != nil {
+		return nil, fmt.Errorf("prism/gen: config %s: %w", path, err)
+	}
+	if und := md.Undecoded(); len(und) > 0 {
+		keys := make([]string, 0, len(und))
+		for _, k := range und {
+			keys = append(keys, k.String())
+		}
+		return nil, fmt.Errorf("prism/gen: config %s: unknown keys %v", path, keys)
+	}
+	return &rt, nil
+}
+
+// ---------------------------------------------------------------------------
+// 构建模型：TOML 声明 + 描述符校验
+// ---------------------------------------------------------------------------
+
+func buildModel(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*Protocol, error) {
+	if len(cfg.Protocol.Roles) == 0 {
+		return nil, fmt.Errorf("prism/gen: protocol.roles is required")
+	}
+	if cfg.Protocol.ReplyMask == 0 {
+		return nil, fmt.Errorf("prism/gen: protocol.reply_mask is required")
+	}
+	if cfg.Protocol.Framing == "" {
+		cfg.Protocol.Framing = "cmd16"
+	}
+	if cfg.Protocol.Framing != "cmd16" {
+		return nil, fmt.Errorf("prism/gen: framing %q not implemented (only cmd16)", cfg.Protocol.Framing)
+	}
+	if len(cfg.Command) == 0 {
+		return nil, fmt.Errorf("prism/gen: no [[command]] declared")
+	}
+
+	fd, msgs, err := pickFile(fds, cfg)
+	if err != nil {
+		return nil, err
+	}
+	pkgPath, pkgName := splitGoPackage(fd.GetOptions().GetGoPackage())
+	if pkgName == "" {
+		return nil, fmt.Errorf("prism/gen: %s: go_package is required", fd.GetName())
+	}
+
+	enums := collectEnums(fd)
+	r := cfg.Protocol
+	p := &Protocol{
+		Runtime: RuntimeDefaults{
+			Name: r.Name, Addr: r.Addr, Device: r.Device, Reconnect: r.Reconnect,
+			Timeout: r.Timeout, LogLevel: r.LogLevel, UIAddr: r.UIAddr,
+			Client: r.ClientRole, Server: r.ServerRole,
+		},
+		Enums:     enums,
+		Source:    fd.GetName(),
+		Roles:     cfg.Protocol.Roles,
+		ReplyMask: cfg.Protocol.ReplyMask,
+		Framing:   cfg.Protocol.Framing,
+		PkgName:   pkgName,
+		PkgPath:   pkgPath,
+	}
+
+	seenReq := map[uint32]string{}
+	seenResp := map[uint32]string{}
+	for _, rc := range cfg.Command {
+		if err := validateRoute(rc, cfg.Protocol.ReplyMask); err != nil {
+			return nil, err
+		}
+		reqMd, ok := msgs[rc.ReqMsg]
+		if !ok {
+			return nil, fmt.Errorf("prism/gen: req_msg %q not found in %s", rc.ReqMsg, fd.GetName())
+		}
+		if prev, dup := seenReq[rc.ReqCmd]; dup {
+			return nil, fmt.Errorf("prism/gen: duplicate req_cmd 0x%02X (%s and %s)", rc.ReqCmd, prev, rc.ReqMsg)
+		}
+		seenReq[rc.ReqCmd] = rc.ReqMsg
+
+		seqField, seqKind := -1, descriptorpb.FieldDescriptorProto_TYPE_INT32
+		if rc.SeqField != "" {
+			n, kind, err := fieldOf(reqMd, rc.SeqField, "seq_field")
+			if err != nil {
+				return nil, fmt.Errorf("prism/gen: %s.%s: %w", rc.ReqMsg, rc.SeqField, err)
+			}
+			if !isIntKind(kind) {
+				return nil, fmt.Errorf("prism/gen: %s.%s: seq_field must be integer, got %s", rc.ReqMsg, rc.SeqField, kind)
+			}
+			seqField, seqKind = n, kind
+		}
+		if rc.BindField != "" {
+			_, kind, err := fieldOf(reqMd, rc.BindField, "bind_field")
+			if err != nil {
+				return nil, fmt.Errorf("prism/gen: %s.%s: %w", rc.ReqMsg, rc.BindField, err)
+			}
+			if kind != descriptorpb.FieldDescriptorProto_TYPE_STRING {
+				return nil, fmt.Errorf("prism/gen: %s.%s: bind_field must be string, got %s", rc.ReqMsg, rc.BindField, kind)
+			}
+		}
+
+		var period time.Duration
+		if rc.Periodic != "" {
+			period, err = time.ParseDuration(rc.Periodic)
+			if err != nil {
+				return nil, fmt.Errorf("prism/gen: %s periodic %q: %w", rc.ReqMsg, rc.Periodic, err)
+			}
+			if period <= 0 {
+				return nil, fmt.Errorf("prism/gen: %s periodic must be positive", rc.ReqMsg)
+			}
+		}
+
+		req := Command{
+			Name:      exportMsgName(rc.ReqMsg),
+			Code:      rc.ReqCmd,
+			Initiator: rc.Initiator,
+			NoReply:   rc.NoReply,
+			Group:     rc.Group,
+			Bind:      rc.BindField,
+			Seq:       rc.SeqField,
+			SeqField:  seqField,
+			Periodic:  period,
+			GoName:    exportMsgName(rc.ReqMsg),
+			ReqType:   exportMsgName(rc.ReqMsg),
+			ReqFields: fieldsOf(reqMd, enums),
+		}
+		p.Commands = append(p.Commands, req)
+		reqIdx := len(p.Commands) - 1
+
+		if rc.RespMsg == "" {
+			continue
+		}
+		respMd, ok := msgs[rc.RespMsg]
+		if !ok {
+			return nil, fmt.Errorf("prism/gen: resp_msg %q not found in %s", rc.RespMsg, fd.GetName())
+		}
+		if prev, dup := seenResp[rc.RespCmd]; dup {
+			return nil, fmt.Errorf("prism/gen: duplicate resp_cmd 0x%02X (%s and %s)", rc.RespCmd, prev, rc.RespMsg)
+		}
+		seenResp[rc.RespCmd] = rc.RespMsg
+
+		if rc.SeqField != "" {
+			n, kind, err := fieldOf(respMd, rc.SeqField, "seq_field")
+			if err != nil {
+				return nil, fmt.Errorf("prism/gen: %s.%s: %w", rc.RespMsg, rc.SeqField, err)
+			}
+			if kind != seqKind {
+				return nil, fmt.Errorf("prism/gen: seq_field %q type mismatch: %s=%s, %s=%s",
+					rc.SeqField, rc.ReqMsg, seqKind, rc.RespMsg, kind)
+			}
+			_ = n
+		}
+
+		resp := Command{
+			Name:      exportMsgName(rc.RespMsg),
+			Code:      rc.RespCmd,
+			Initiator: opposite(rc.Initiator),
+			ReplyOf:   rc.ReqCmd,
+			Group:     rc.Group,
+			Seq:       rc.SeqField,
+			SeqField:  seqField,
+			GoName:    exportMsgName(rc.RespMsg),
+			ReqType:   exportMsgName(rc.RespMsg),
+			ResFields: fieldsOf(respMd, enums),
+			IsReply:   true,
+		}
+		p.Commands[reqIdx].ResFields = fieldsOf(respMd, enums)
+		p.Commands = append(p.Commands, resp)
+		p.Commands[reqIdx].HasReply = true
+		p.Commands[reqIdx].ResType = resp.Name
+	}
+
+	// 请求号与应答号不得相交
+	for code, name := range seenResp {
+		if reqName, clash := seenReq[code]; clash {
+			return nil, fmt.Errorf("prism/gen: code 0x%02X used by both req %q and resp %q", code, reqName, name)
+		}
+	}
+
+	sort.Slice(p.Commands, func(i, j int) bool { return p.Commands[i].Code < p.Commands[j].Code })
+	return p, nil
+}
+
+func validateRoute(rc routeConfig, mask uint32) error {
+	if _, ok := allowedGroups[rc.Group]; !ok {
+		return fmt.Errorf("prism/gen: group %q not allowed (session|telemetry|order|remote_cmd)", rc.Group)
+	}
+	if rc.Initiator != "client" && rc.Initiator != "server" {
+		return fmt.Errorf("prism/gen: initiator must be client or server, got %q", rc.Initiator)
+	}
+	if rc.ReqMsg == "" {
+		return fmt.Errorf("prism/gen: req_msg is required")
+	}
+	if rc.NoReply {
+		if rc.RespCmd != 0 || rc.RespMsg != "" {
+			return fmt.Errorf("prism/gen: %s declares no_reply but also a response", rc.ReqMsg)
+		}
+		return nil
+	}
+	if rc.RespCmd == 0 || rc.RespMsg == "" {
+		return fmt.Errorf("prism/gen: %s must declare resp_cmd and resp_msg, or set no_reply", rc.ReqMsg)
+	}
+	if got := rc.ReqCmd ^ mask; got != rc.RespCmd {
+		return fmt.Errorf("prism/gen: %s resp_cmd 0x%02X != req_cmd^mask 0x%02X", rc.ReqMsg, rc.RespCmd, got)
+	}
+	return nil
+}
+
+func opposite(initiator string) string {
+	if initiator == "client" {
+		return "server"
+	}
+	return "client"
+}
+
+// pickFile 按第一条 req_msg 定位协议文件；具体缺失的消息在构建时逐条报错。
+func pickFile(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*descriptorpb.FileDescriptorProto, map[string]*descriptorpb.DescriptorProto, error) {
+	first := cfg.Command[0].ReqMsg
+	for _, fd := range fds.File {
+		msgs := make(map[string]*descriptorpb.DescriptorProto, len(fd.MessageType))
+		for _, m := range fd.MessageType {
+			msgs[m.GetName()] = m
+		}
+		if _, found := msgs[first]; found {
+			return fd, msgs, nil
+		}
+	}
+	return nil, nil, fmt.Errorf("prism/gen: req_msg %q not found in any proto file", first)
+}
+
+func fieldOf(md *descriptorpb.DescriptorProto, name, what string) (int, descriptorpb.FieldDescriptorProto_Type, error) {
+	for _, f := range md.GetField() {
+		if f.GetName() == name {
+			return int(f.GetNumber()), f.GetType(), nil
+		}
+	}
+	return 0, 0, fmt.Errorf("%s %q not found", what, name)
+}
+
+func isIntKind(t descriptorpb.FieldDescriptorProto_Type) bool {
+	switch t {
+	case descriptorpb.FieldDescriptorProto_TYPE_INT32,
+		descriptorpb.FieldDescriptorProto_TYPE_INT64,
+		descriptorpb.FieldDescriptorProto_TYPE_UINT32,
+		descriptorpb.FieldDescriptorProto_TYPE_UINT64,
+		descriptorpb.FieldDescriptorProto_TYPE_SINT32,
+		descriptorpb.FieldDescriptorProto_TYPE_SINT64,
+		descriptorpb.FieldDescriptorProto_TYPE_FIXED32,
+		descriptorpb.FieldDescriptorProto_TYPE_FIXED64:
+		return true
+	}
+	return false
+}
+
+// exportMsgName 把 proto 消息名转成 Go 导出名（loginReqDCPS -> LoginReqDCPS）。
+func exportMsgName(name string) string {
+	if name == "" {
+		return ""
+	}
+	parts := strings.Split(name, "_")
+	for i, p := range parts {
+		if p == "" {
+			continue
+		}
+		parts[i] = strings.ToUpper(p[:1]) + p[1:]
+	}
+	return strings.Join(parts, "")
+}
+
+func splitGoPackage(gp string) (pathPart, name string) {
+	if gp == "" {
+		return "", ""
+	}
+	if i := strings.LastIndex(gp, ";"); i >= 0 {
+		return gp[:i], gp[i+1:]
+	}
+	return gp, path.Base(gp)
+}
+
+// collectEnums 收集文件级与消息内嵌枚举的取值名。
+func collectEnums(fd *descriptorpb.FileDescriptorProto) map[string][]EnumValue {
+	out := map[string][]EnumValue{}
+	add := func(name string, vals []EnumValue) { out[name] = vals }
+	var walk func(prefix string, msgs []*descriptorpb.DescriptorProto)
+	walk = func(prefix string, msgs []*descriptorpb.DescriptorProto) {
+		for _, m := range msgs {
+			full := prefix + m.GetName()
+			for _, e := range m.GetEnumType() {
+				vals := make([]EnumValue, 0, len(e.GetValue()))
+				for _, v := range e.GetValue() {
+					vals = append(vals, EnumValue{Name: v.GetName(), Number: v.GetNumber()})
+				}
+				add(full+"."+e.GetName(), vals)
+			}
+			walk(full+".", m.GetNestedType())
+		}
+	}
+	prefix := fd.GetPackage()
+	if prefix != "" {
+		prefix += "."
+	}
+	for _, e := range fd.GetEnumType() {
+		vals := make([]EnumValue, 0, len(e.GetValue()))
+		for _, v := range e.GetValue() {
+			vals = append(vals, EnumValue{Name: v.GetName(), Number: v.GetNumber()})
+		}
+		add(prefix+e.GetName(), vals)
+	}
+	walk(prefix, fd.GetMessageType())
+	return out
+}
+
+func fieldsOf(md *descriptorpb.DescriptorProto, enums map[string][]EnumValue) []FieldInfo {
+	out := make([]FieldInfo, 0, len(md.GetField()))
+	for _, f := range md.GetField() {
+		fi := FieldInfo{
+			Name:     goFieldName(f.GetName()),
+			JSON:     f.GetJsonName(),
+			Repeated: f.GetLabel() == descriptorpb.FieldDescriptorProto_LABEL_REPEATED,
+			Number:   f.GetNumber(),
+		}
+		switch f.GetType() {
+		case descriptorpb.FieldDescriptorProto_TYPE_MESSAGE:
+			fi.Type, fi.TypeName = "message", strings.TrimPrefix(f.GetTypeName(), ".")
+		case descriptorpb.FieldDescriptorProto_TYPE_ENUM:
+			fi.Type, fi.TypeName = "enum", strings.TrimPrefix(f.GetTypeName(), ".")
+		default:
+			fi.Type = strings.ToLower(strings.TrimPrefix(f.GetType().String(), "TYPE_"))
+		}
+		_ = enums
+		out = append(out, fi)
+	}
+	return out
+}
+
+func goFieldName(s string) string {
+	parts := strings.Split(s, "_")
+	for i, p := range parts {
+		if p == "" {
+			continue
+		}
+		parts[i] = strings.ToUpper(p[:1]) + p[1:]
+	}
+	return strings.Join(parts, "")
+}

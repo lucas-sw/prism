@@ -1,0 +1,109 @@
+package interaction
+
+import (
+	"errors"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+)
+
+// ErrUnknownCommand 表示编解码遇到未声明的命令号。
+var ErrUnknownCommand = errors.New("prism/interaction: unknown command")
+
+// Codec 由生成的协议表实现。
+type Codec interface {
+	Decode(cmd uint32, payload []byte) (proto.Message, error)
+	Encode(cmd uint32, msg proto.Message) ([]byte, error)
+	// Seq 返回该请求的流水号（0 表示无）。
+	Seq(cmd uint32, msg proto.Message) uint64
+}
+
+// Handler 是一次请求的终点：把结果写进 c.Resp 或 c.Err。
+type Handler func(c *Context) error
+
+// Next / Middleware 是单层中间件链（只有 typed 一层）。
+type Next func(c *Context) error
+
+// Middleware 作用于已解码的报文。
+type Middleware interface {
+	Handle(c *Context, next Next) error
+}
+
+// Pipeline 是一条命令的处理链：解码 → 中间件 → handler → 编码 → Hook。
+type Pipeline struct {
+	codec   Codec
+	handler Handler
+	mw      []Middleware
+	hook    Hook
+}
+
+// NewPipeline 构造管线。
+func NewPipeline(codec Codec, handler Handler, mw []Middleware, hook Hook) *Pipeline {
+	if hook == nil {
+		hook = NopHook{}
+	}
+	return &Pipeline{codec: codec, handler: handler, mw: mw, hook: hook}
+}
+
+// Serve 执行一次完整处理。
+func (p *Pipeline) Serve(c *Context) error {
+	if p.handler == nil {
+		return nil
+	}
+	start := time.Now()
+
+	err := p.run(c)
+	if err != nil {
+		c.Err = err
+	}
+	p.hook.OnFrame(Event{
+		Dir:    "in",
+		Cmd:    c.Cmd,
+		Seq:    c.Seq,
+		Device: c.DeviceID,
+		Msg:    MessageName(c.Req),
+		Body:   c.Req,
+		Dur:    time.Since(start),
+		Err:    err,
+	})
+	return err
+}
+
+func (p *Pipeline) run(c *Context) error {
+	if c.Req == nil {
+		req, err := p.codec.Decode(c.Cmd, c.RawPayload)
+		if err != nil {
+			return err
+		}
+		c.Req = req
+	}
+
+	next := Next(func(c *Context) error { return p.handler(c) })
+	for i := len(p.mw) - 1; i >= 0; i-- {
+		mw := p.mw[i]
+		inner := next
+		next = func(c *Context) error { return mw.Handle(c, inner) }
+	}
+	if err := next(c); err != nil {
+		return err
+	}
+
+	if c.Resp == nil {
+		return nil
+	}
+	out, err := p.codec.Encode(c.Cmd, c.Resp)
+	if err != nil {
+		return err
+	}
+	c.ReplyRaw = out
+	c.Replied = true
+	return nil
+}
+
+// MessageName 返回消息短名，供观测使用。
+func MessageName(m proto.Message) string {
+	if m == nil {
+		return ""
+	}
+	return string(m.ProtoReflect().Descriptor().Name())
+}

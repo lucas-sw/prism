@@ -1,0 +1,145 @@
+# CEIS 协议路由表（生成期元数据）
+[protocol]
+roles      = ["client", "server"]
+reply_mask = 0x80
+framing    = "cmd16"
+
+# --- 运行参数（生成 configs/client.toml 与 configs/server.toml）---
+addr      = "127.0.0.1:19000"
+timeout   = 5
+log_level = "info"
+
+[protocol.client]
+device    = "DEVICE-001"
+reconnect = "1s"
+ui_addr   = "127.0.0.1:19101"
+
+[protocol.server]
+ui_addr   = "127.0.0.1:19100"
+
+# ---------------------------- 路由 ----------------------------
+[[command]]
+group      = "session"
+initiator  = "client"
+req_cmd    = 0x00
+req_msg    = "loginReqDCPS"
+resp_cmd   = 0x80
+resp_msg   = "loginAnsDcps"
+bind_field = "deviceSN"
+
+[[command]]
+group     = "session"
+initiator = "client"
+req_cmd   = 0x02
+req_msg   = "configV3Req"
+resp_cmd  = 0x82
+resp_msg  = "configAns"
+
+[[command]]
+group     = "session"
+initiator = "client"
+req_cmd   = 0x03
+req_msg   = "heartbeatReqDcps"
+resp_cmd  = 0x83
+resp_msg  = "heartbeatAnsDcps"
+periodic  = "5s"
+
+# ---------------------------- telemetry ----------------------------
+[[command]]
+group     = "telemetry"
+initiator = "client"
+req_cmd   = 0x06
+req_msg   = "DcpspTermStateV3Req"
+no_reply  = true
+
+[[command]]
+group     = "telemetry"
+initiator = "client"
+req_cmd   = 0x07
+req_msg   = "DcpspAppsReq"
+resp_cmd  = 0x87
+resp_msg  = "DcpspAppsAns"
+
+[[command]]
+group     = "telemetry"
+initiator = "client"
+req_cmd   = 0x08
+req_msg   = "DcpspADModuleReq"
+no_reply  = true
+
+[[command]]
+group     = "telemetry"
+initiator = "client"
+req_cmd   = 0x0B
+req_msg   = "DcpspOcpsChargingOrderV2Req"
+no_reply  = true
+
+# ---------------------------- order ----------------------------
+[[command]]
+group     = "order"
+initiator = "client"
+req_cmd   = 0x0A
+req_msg   = "DcpspOcpsStartOrderReq"
+resp_cmd  = 0x8A
+resp_msg  = "DcpspOcpsStartOrderAns"
+
+[[command]]
+group     = "order"
+initiator = "client"
+req_cmd   = 0x0C
+req_msg   = "DcpspOcpsStopOrderReq"
+resp_cmd  = 0x8C
+resp_msg  = "DcpspOcpsStopOrderAns"
+
+[[command]]
+group     = "order"
+initiator = "client"
+req_cmd   = 0x0D
+req_msg   = "DcpspOcpsOrderResultReq"
+resp_cmd  = 0x8D
+resp_msg  = "DcpspOcpsOrderResultAns"
+
+[[command]]
+group     = "order"
+initiator = "client"
+req_cmd   = 0x0E
+req_msg   = "DcpspOcpsStartSuccessReq"
+resp_cmd  = 0x8E
+resp_msg  = "DcpspOcpsStartSuccessAns"
+
+# ------------------- remote_cmd（服务端发起，按 msgId 并发配对）-------------------
+[[command]]
+group     = "remote_cmd"
+initiator = "server"
+req_cmd   = 0xCC
+req_msg   = "rcmdDcpsConfigReq"
+resp_cmd  = 0x4C
+resp_msg  = "rcmdDcpsConfigAns"
+seq_field = "msgId"
+
+[[command]]
+group     = "remote_cmd"
+initiator = "server"
+req_cmd   = 0xCF
+req_msg   = "rcmdCallPowerLimitReq"
+resp_cmd  = 0x4F
+resp_msg  = "rcmdCallPowerLimitAns"
+seq_field = "msgId"
+
+[[command]]
+group     = "remote_cmd"
+initiator = "server"
+req_cmd   = 0xDA
+req_msg   = "rcmdOrderRateQueryReq"
+resp_cmd  = 0x5A
+resp_msg  = "rcmdOrderRateQueryAns"
+seq_field = "msgId"
+
+[[command]]
+group     = "remote_cmd"
+initiator = "server"
+req_cmd   = 0xDC
+req_msg   = "rcmdFaultInputReq"
+resp_cmd  = 0x5C
+resp_msg  = "rcmdFaultInputAns"
+seq_field = "msgId"

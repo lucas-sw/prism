@@ -1,0 +1,18 @@
+# 由 prism 生成；可自由修改，重新生成不会覆盖
+# 协议路由与运行参数同源于 proto/*.toml 的 [protocol] 段
+[service]
+name = "ceis-client"
+role = "client"
+addr = "127.0.0.1:19000"
+device = "DEVICE-001"
+reconnect = "1s"
+
+[protocol]
+framing = "cmd16"
+timeout = 5
+
+[log]
+level = "info"
+
+[ui]
+addr = "127.0.0.1:19101"

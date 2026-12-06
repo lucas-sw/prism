@@ -1,0 +1,144 @@
+package session
+
+import (
+	"context"
+	"sync"
+
+	stdnet "net"
+
+	pframe "example.com/prism/pkg/frame"
+	pnet "example.com/prism/pkg/net"
+)
+
+// Server 是监听方：维护连接与设备身份寻址表。
+type Server struct {
+	ln        pnet.Listener
+	transport pnet.Transport
+	w         pnet.Wirer
+	f         pframe.Framer
+	m         Matcher
+	build     func(*Peer) map[uint32]HandlerFunc
+	reg       *PeerRegistry
+
+	peerCh   chan *Peer
+	closeOne sync.Once
+}
+
+// Listen 启动监听。
+func Listen(t pnet.Transport, addr string, w pnet.Wirer, f pframe.Framer, m Matcher, build func(*Peer) map[uint32]HandlerFunc) (*Server, error) {
+	return ListenWith(NewPeerRegistry(), t, addr, w, f, m, build)
+}
+
+// ListenWith 使用调用方提供的注册表启动监听。
+func ListenWith(reg *PeerRegistry, t pnet.Transport, addr string, w pnet.Wirer, f pframe.Framer, m Matcher, build func(*Peer) map[uint32]HandlerFunc) (*Server, error) {
+	if reg == nil {
+		reg = NewPeerRegistry()
+	}
+	ln, err := t.Listen(addr)
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{
+		ln:        ln,
+		transport: t,
+		w:         w,
+		f:         f,
+		m:         m,
+		build:     build,
+		reg:       reg,
+		peerCh:    make(chan *Peer, 16),
+	}
+	go s.acceptLoop()
+	return s, nil
+}
+
+func (s *Server) acceptLoop() {
+	for {
+		conn, err := s.ln.Accept()
+		if err != nil {
+			return
+		}
+		p := newPeer(conn, s.w, s.f, s.m)
+		p.start(s.build(p))
+		s.reg.Add(p)
+		go func() {
+			<-p.Done()
+			s.reg.Remove(p)
+		}()
+		select {
+		case s.peerCh <- p:
+		default:
+		}
+	}
+}
+
+// Addr 返回监听地址。
+func (s *Server) Addr() string { return s.ln.Addr() }
+
+// Peers 返回全部连接快照。
+func (s *Server) Peers() []*Peer { return s.reg.All() }
+
+// WaitPeer 等待首个连接。
+func (s *Server) WaitPeer(ctx context.Context) (*Peer, error) {
+	select {
+	case p := <-s.peerCh:
+		return p, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// Bind 绑定设备身份。
+func (s *Server) Bind(p *Peer, deviceID string) error { return s.reg.Bind(p, deviceID) }
+
+// To 按设备身份寻址。
+func (s *Server) To(deviceID string) (*Peer, bool) { return s.reg.To(deviceID) }
+
+// StopAccept 停止接收新连接（有序关闭第 1 步）。
+func (s *Server) StopAccept() error {
+	var err error
+	s.closeOne.Do(func() { err = s.ln.Close() })
+	return err
+}
+
+// Drain 等待在途请求与处理结束（有序关闭第 2 步）。
+func (s *Server) Drain(ctx context.Context) error {
+	for _, p := range s.reg.All() {
+		if err := p.Drain(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// CloseAll 关闭全部连接（有序关闭最后一步）。
+func (s *Server) CloseAll() error {
+	for _, p := range s.reg.All() {
+		_ = p.Close()
+	}
+	return nil
+}
+
+// Shutdown 按序关闭：停止接收 → 等待在途 → 关闭连接。
+func (s *Server) Shutdown(ctx context.Context) error {
+	_ = s.StopAccept()
+	if err := s.Drain(ctx); err != nil {
+		_ = s.CloseAll()
+		return err
+	}
+	return s.CloseAll()
+}
+
+// Dial 建立单条连接；device 是本端身份（客户端由配置注入，可为空）。
+func Dial(t pnet.Transport, addr string, w pnet.Wirer, f pframe.Framer, m Matcher, device string, build func(*Peer) map[uint32]HandlerFunc) (*Peer, error) {
+	conn, err := t.Dial(addr)
+	if err != nil {
+		return nil, err
+	}
+	p := newPeer(conn, w, f, m)
+	p.setDevice(device)
+	p.start(build(p))
+	return p, nil
+}
+
+var _ stdnet.Conn = (stdnet.Conn)(nil)

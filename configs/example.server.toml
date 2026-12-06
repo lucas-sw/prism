@@ -1,0 +1,12 @@
+# 服务端配置示例：复制为 <你的协议>.server.toml 后按需修改
+[service]
+name = "my-server"           # 日志与横幅里的服务名
+role = "server"              # client | server
+addr = "0.0.0.0:9000"        # 监听地址；不要写 device（身份由登录报文 bind）
+
+[protocol]
+framing = "cmd16"            # 目前仅支持 cmd16
+timeout = 5                  # 单次 Call 的等待秒数
+
+[log]
+level = "info"
