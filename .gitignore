@@ -7,10 +7,7 @@
 /protoc-gen-prism
 /prism
 
-# ---- 生成物（make gen / make prism 重建）----
-gen/
-internal/pb/
-prism_test/
+# ---- 生成临时文件 ----
 *.desc
 
 # ---- 依赖与缓存 ----

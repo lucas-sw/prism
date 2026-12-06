@@ -36,7 +36,7 @@ prism doctor    # 检查环境，缺什么给什么修复命令
 ## 一分钟看懂
 
 ```toml
-# proto/demo.toml —— 唯一需要写的配置文件
+# apps/demo/proto/demo.toml —— 协议契约：命令号 / 路由 / 分帧
 [prism]
 roles   = ["client", "server"]
 framing = "cmd16"
@@ -53,16 +53,17 @@ seq_field = "request_id"         # 并发请求按流水号配对
 ```
 
 ```go
-// handler/order/handlers.go —— 唯一需要写的业务
-func (h *Handlers) RemoteStartReq(c *interaction.Context, req *demo.RemoteStartReq) (*demo.RemoteStartAns, error) {
-    h.Log.Info("启动", "req_id", req.RequestId)
-    return &demo.RemoteStartAns{RequestId: req.RequestId, Accepted: true}, nil
+// apps/demo/controller/controller.go —— 业务只写这里
+func (c *Controller) RemoteStartReq(ctx *interaction.Context, req *demo.RemoteStartReq) (*demo.RemoteStartAns, error) {
+    p.Log.Info("启动", "req_id", req.GetRequestId())
+    return &demo.RemoteStartAns{RequestId: req.GetRequestId(), Accepted: true}, nil
 }
 ```
 
 ```bash
-make build    # protoc + 生成 + 编译，一步完成
-make run      # 起来后按 [ui] addr 暴露观测端点
+prism gen     # protoc + 协议胶水 + internal/gen 装配层
+prism check   # 5 条单向 DAG 隔离红线
+go build ./... && go run .
 ```
 
 ---
@@ -96,7 +97,7 @@ seq_field = "request_id"    # 并发请求按业务流水号配对
 
 ```
 ┌──────────────────────────────────────────────────────────────────┐
-│  L7  业务          handler/<group>/handlers.go                     │
+│  L7  业务          apps/<svc>/{controller,service,utils}           │
 ├──────────────────────────────────────────────────────────────────┤
 │  L6  装配          pkg/assembly   配置 → 实例，Build 不联网        │
 ├──────────────────────────────────────────────────────────────────┤
@@ -208,18 +209,19 @@ make build && go test ./...     # 编译并跑端到端
 
 ---
 
-## 配置：一份 TOML 两个读者
+## 一份 TOML 管生成，一份管运行
 
 ```
-proto/ogcp.toml
-├── [prism]              ← 生成器读：角色、命令路由
-│   ├── roles / framing
-│   ├── [prism.client] / [prism.server]
-│   └── [[command]] × N
-└── [service] / [protocol] / [log] / [ui]   ← 运行时读
+apps/ogcp/proto/ogcp.toml          ← 生成器读：角色、分帧、命令路由
+├── [prism]   roles / framing
+└── [[command]] × N
+
+prism.toml                          ← 运行时读：拓扑、端口、缓存、日志
+├── [log] level
+└── [services.<name>] listen / dial / reconnect / cache
 ```
 
-两边各忽略对方的段，因此可以共存于一份文件：**改一处，生成与运行同时生效**。
+编译期契约与运行期配置分离：改协议改前者，改部署改后者，`prism gen` 后再启动。
 
 | 声明 | 作用 |
 | --- | --- |
@@ -237,24 +239,28 @@ proto/ogcp.toml
 
 ```
 myservice/
-├── gen/ogcp/server/          z_*.go          协议胶水（只读）
-├── handler/
-│   ├── session/handlers.go   按 group 分包，编译期强制实现
-│   ├── telemetry/handlers.go
-│   └── order/handlers.go
-├── cmd/server/main.go        装配 + 信号 + 优雅关闭
-└── prism_test/
-    ├── z_ogcp_schema.json    协议元数据（字段、示例值）
-    └── z_ogcp_default.flow.json  默认测试流
+├── main.go                   仅调用 internal/gen/app.Run(ctx)
+├── prism.toml                运行期拓扑（端口/重连/缓存/日志）
+├── apps/ogcp/                目录即服务
+│   ├── app.go                极薄装配壳
+│   ├── proto/                ogcp.proto + ogcp.toml + 生成胶水
+│   ├── controller/           入站处理（按业务拆文件）
+│   ├── api/                  [按需] 跨服契约 type API interface
+│   ├── service/              [按需] 重业务引擎
+│   └── utils/                [按需] 本服工具
+└── internal/
+    ├── common/               consts / vars / errors / utils
+    └── gen/{p,app}           全局门面 + 全局装配（100% 机生）
 ```
 
-业务只实现接口方法：
+业务只写 controller 方法：
 
 ```go
-func (h *Handlers) StartTransactionReq(c *interaction.Context, req *ogcp.StartTransactionReq) (*ogcp.StartTransactionAns, error) {
-    tx := h.nextTx(req.ConnectorId, req.MeterStartWh)
-    h.Log.Info("业务: 开始交易", "tx", tx.ID, "meterStart", req.MeterStartWh)
-    return &ogcp.StartTransactionAns{TransactionId: tx.ID, Result: ogcp.RequestResult_REQUEST_ACCEPTED}, nil
+// apps/ogcp/controller/order.go
+func (c *Controller) StartTransactionReq(ctx *interaction.Context, req *ogcp.StartTransactionReq) (*ogcp.StartTransactionAns, error) {
+    tx := c.Engine.NextTx(req.GetConnectorId(), req.GetMeterStartWh())
+    p.Log.Info("业务: 开始交易", "tx", tx.ID, "meterStart", req.GetMeterStartWh())
+    return &ogcp.StartTransactionAns{TransactionId: tx.ID}, nil
 }
 ```
 

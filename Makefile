@@ -22,10 +22,10 @@ $(BIN)/protoc-gen-prism: $(wildcard cmd/protoc-gen-prism/*.go) go.mod
 	@mkdir -p $(BIN)
 	GOCACHE=$(GOCACHE) go build -o $@ ./cmd/protoc-gen-prism
 
-# prism CLI：环境自检
+# prism CLI：脚手架与编排器
 cli: $(BIN)/prism
 
-$(BIN)/prism: $(wildcard cmd/prism/*.go) go.mod
+$(BIN)/prism: $(wildcard cmd/prism/*.go) $(wildcard cmd/prism/templates/*.tmpl) go.mod
 	@mkdir -p $(BIN)
 	GOCACHE=$(GOCACHE) go build -o $@ ./cmd/prism
 

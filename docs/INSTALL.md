@@ -136,57 +136,39 @@ replace github.com/lucas-sw/prism => ../prism
 
 ---
 
-## 从零创建一个协议项目
+## 从零创建一个多服务项目
 
 ```bash
-mkdir myservice && cd myservice
-
-# 1. 写协议
-cat > proto/myservice.proto <<'PROTO'
-syntax = "proto3";
-package myservice;
-option go_package = "example.com/myservice/pb/myservice;myservice";
-
-message HelloReq  { string client_id = 1; }
-message HelloAns  { string greeting = 1; }
-PROTO
-
-# 2. 写路由表
-cat > proto/myservice.toml <<'TOML'
-[prism]
-roles   = ["client", "server"]
-framing = "cmd16"
-
-[service]
-name = "myservice"
-role = "server"
-addr = "127.0.0.1:9000"
-
-[[command]]
-group      = "session"
-initiator  = "client"
-req_cmd    = 0x01
-req_msg    = "HelloReq"
-resp_cmd   = 0x81
-resp_msg   = "HelloAns"
-bind_field = "client_id"
-TOML
-
-# 3. 生成
-protoc -I proto --go_out=. --go_opt=module=example.com/myservice \
-       --descriptor_set_out=.protoc.desc --include_imports proto/myservice.proto
-protoc-gen-prism -descriptor=.protoc.desc -config=proto/myservice.toml -role=server -out=.
-
-# 4. 填业务
-vim handler/session/handlers.go
-
-# 5. 运行
-go run ./cmd/server -config=proto/myservice.toml
+prism init example.com/myservice     # go.mod / main.go / prism.toml / internal/common
+prism add myservice --role=server --cache --addr=127.0.0.1:19100
+prism gen                            # protoc + 协议胶水 + internal/gen 装配层
 ```
 
-配置了 `[ui] addr` 时，本进程只暴露只读端点 `GET /api/state`；要看面板请用 `prismtt serve -observe http://127.0.0.1:<ui.addr>/api/state`。
+生成的工程结构（目录即服务）：
 
----
+```text
+myservice/
+├── main.go                 app.MustRun(ctx)
+├── prism.toml              拓扑 / 端口 / 重连 / 缓存 / 日志
+├── apps/myservice/
+│   ├── app.go              极薄装配壳（service + controller）
+│   ├── proto/              myservice.proto + myservice.toml + 生成胶水
+│   └── controller/         入站处理，按业务拆文件
+└── internal/
+    ├── common/             全局基座（consts / vars / errors / utils）
+    └── gen/{p,app}         全局门面 + 全局装配（100% 机生）
+```
+
+编写业务只需改两处：
+
+```bash
+vim apps/myservice/proto/myservice.proto   # 消息定义
+vim apps/myservice/controller/controller.go # 处理逻辑（日志用 p.Log）
+prism gen && go run .
+```
+
+运行期配置（端口/重连/缓存）在根目录 `prism.toml`；配置 `[ui] addr` 时本进程暴露只读端点
+`GET /api/state`，面板交给 `prismtt serve -observe http://127.0.0.1:<ui.addr>/api/state`。
 
 ## 常见问题
 
