@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	server "example.com/ogcp-server/gen/ogcp/server"
 	"example.com/ogcp-pb/ogcp"
 	"github.com/lucas-sw/prism/pkg/interaction"
 )
@@ -13,6 +14,7 @@ import (
 // Handlers 实现 SessionHandler。
 type Handlers struct {
 	Log *slog.Logger
+	Svc server.Service
 
 	mu  sync.Mutex
 	cps map[string]*cpInfo
@@ -26,8 +28,8 @@ type cpInfo struct {
 }
 
 // New 构造业务实现。
-func New(log *slog.Logger) *Handlers {
-	return &Handlers{Log: log, cps: map[string]*cpInfo{}}
+func New(log *slog.Logger, svc server.Service) *Handlers {
+	return &Handlers{Log: log, Svc: svc, cps: map[string]*cpInfo{}}
 }
 
 func (h *Handlers) BootNotificationReq(c *interaction.Context, req *ogcp.BootNotificationReq) (*ogcp.BootNotificationAns, error) {

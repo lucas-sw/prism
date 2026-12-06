@@ -8,15 +8,15 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"sync"
 	"syscall"
 	"time"
 
 	"example.com/ogcp-client/gen/ogcp/client"
+	handlersession "example.com/ogcp-client/handler/session"
+	handlertelemetry "example.com/ogcp-client/handler/telemetry"
 	handlerremote "example.com/ogcp-client/handler/remote_cmd"
 	"example.com/ogcp-pb/ogcp"
 	"github.com/lucas-sw/prism/pkg/assembly"
-	"github.com/lucas-sw/prism/pkg/interaction"
 	"github.com/lucas-sw/prism/pkg/session"
 )
 
@@ -37,27 +37,15 @@ func main() {
 	cfg.Service.ClientID = *cpID
 	cfg.UI.Addr = ""
 
-	remote := handlerremote.New(logger)
-	probe := client.NewService(nil, interaction.NewEgress(client.Protocol{}, 5*time.Second, interaction.RetryPolicy{}, nil))
-	probe.RegisterRemoteCmdHandler(remote)
-
-	var mu sync.Mutex
+	// ① Build：先拿到 Runtime，才能建 Service
 	var svc client.Service
-	var rt *assembly.Runtime
-	snap := &snapshotTask{}
-	hb := &heartbeatTask{}
-	rt, err = assembly.Build(cfg, assembly.Blueprint{
+	rt, err := assembly.Build(cfg, assembly.Blueprint{
 		Protocol:  client.Protocol{},
 		SetupPeer: client.RegisterSeq,
-		Handlers:  probe.Handlers(),
-		Tasks:     []interaction.Task{hb, snap},
 		Logger:    logger,
 		OnReconnect: func(ctx context.Context, peer *session.Peer) {
-			s := client.NewService(peer, rt.Egress())
-			mu.Lock()
-			svc = s
-			mu.Unlock()
-			if _, err := s.Session().BootNotificationReq(ctx, &ogcp.BootNotificationReq{
+			// svc 绑定的是动态连接视图，重连后无需重建，只需重新登录。
+			if _, err := svc.Session().BootNotificationReq(ctx, &ogcp.BootNotificationReq{
 				ChargePointId: *cpID, ChargePointVendor: "PrismEV", ChargePointModel: "CP-X1",
 				FirmwareVersion: "2.0.0", SerialNumber: *cpID + "-SN",
 			}); err != nil {
@@ -65,14 +53,36 @@ func main() {
 				return
 			}
 			logger.Info("重连后重新注册成功", "cp", *cpID)
-			hb.Set(func(c context.Context) error {
-				_, err := s.Session().HeartbeatReq(c, &ogcp.HeartbeatReq{ChargePointId: *cpID})
-				return err
-			})
 		},
 	})
 	if err != nil {
 		logger.Error("build", "err", err)
+		os.Exit(1)
+	}
+
+	// ② Service：绑定动态连接，全生命周期只创建一次
+	svc = client.NewService(rt.ClientConn(), rt.Egress())
+
+	// ③ handler 注入 svc 与业务数据
+	remote := handlerremote.New(logger, svc)
+	handlerSession := handlersession.New(logger, svc)
+	handlerSession.ClientID = *cpID
+	handlerTelemetry := handlertelemetry.New(logger, svc)
+	handlerTelemetry.ClientID = *cpID
+	handlerTelemetry.Connectors = *connectors
+
+	// ④ 注册入站处理与周期任务
+	svc.RegisterRemoteCmdHandler(remote)
+	if err := rt.RegisterHandlers(svc.Handlers()); err != nil {
+		logger.Error("register handlers", "err", err)
+		os.Exit(1)
+	}
+	if err := rt.RegisterTasks(client.RegisterSessionTasks(svc, handlerSession)...); err != nil {
+		logger.Error("register session tasks", "err", err)
+		os.Exit(1)
+	}
+	if err := rt.RegisterTasks(client.RegisterTelemetryTasks(svc, handlerTelemetry)...); err != nil {
+		logger.Error("register telemetry tasks", "err", err)
 		os.Exit(1)
 	}
 
@@ -88,12 +98,7 @@ func main() {
 		_ = rt.Shutdown(shut)
 	}()
 
-	first := client.NewService(rt.Peers()[0], rt.Egress())
-	mu.Lock()
-	svc = first
-	mu.Unlock()
-
-	ans, err := first.Session().BootNotificationReq(ctx, &ogcp.BootNotificationReq{
+	ans, err := svc.Session().BootNotificationReq(ctx, &ogcp.BootNotificationReq{
 		ChargePointId: *cpID, ChargePointVendor: "PrismEV", ChargePointModel: "CP-X1",
 		FirmwareVersion: "2.0.0", SerialNumber: *cpID + "-SN",
 	})
@@ -102,42 +107,14 @@ func main() {
 		os.Exit(1)
 	}
 	logger.Info("注册成功", "cp", *cpID, "state", ans.GetState().String(), "hb", ans.GetHeartbeatIntervalS())
+	rt.Scheduler().Resume() // 登录完成，开启周期任务
 
 	for i := 1; i <= *connectors; i++ {
-		_ = first.Session().StatusNotificationReq(ctx, &ogcp.StatusNotificationReq{
+		_ = svc.Session().StatusNotificationReq(ctx, &ogcp.StatusNotificationReq{
 			ConnectorId: uint32(i), Status: ogcp.ConnectorStatus_CONNECTOR_IDLE, ErrorCode: "NoError",
 			UpdatedAt: &ogcp.Timestamp{Millis: uint64(time.Now().UnixMilli())},
 		})
 	}
-
-	// 心跳：周期 + 有应答
-	hb.Set(func(c context.Context) error {
-		_, err := first.Session().HeartbeatReq(c, &ogcp.HeartbeatReq{ChargePointId: *cpID})
-		return err
-	})
-
-	// 定时单推：每 4s 上报一次连接器快照（单向，不等应答）
-	snap.Set(func(c context.Context) error {
-		mu.Lock()
-		s := svc
-		mu.Unlock()
-		if s == nil {
-			return nil
-		}
-		conns := make([]*ogcp.StatusNotificationReq, 0, *connectors)
-		for i := 1; i <= *connectors; i++ {
-			conns = append(conns, &ogcp.StatusNotificationReq{
-				ConnectorId: uint32(i), Status: ogcp.ConnectorStatus_CONNECTOR_IDLE, ErrorCode: "NoError",
-			})
-		}
-		return s.Telemetry().ConnectorSnapshotReq(c, &ogcp.ConnectorSnapshotReq{
-			ChargePointId:  *cpID,
-			State:          ogcp.ConnectionState_CONN_AVAILABLE,
-			ConnectorCount: uint32(*connectors),
-			Connectors:     conns,
-			SnapshotAt:     &ogcp.Timestamp{Millis: uint64(time.Now().UnixMilli())},
-		})
-	})
 
 	tick := time.NewTicker(*every)
 	defer tick.Stop()
@@ -147,10 +124,7 @@ func main() {
 			if ctx.Err() != nil {
 				return
 			}
-			mu.Lock()
-			s := svc
-			mu.Unlock()
-			runTransaction(ctx, s, logger, *cpID, uint32(i), remote, i)
+			runTransaction(ctx, svc, logger, *cpID, uint32(i), remote, i)
 			done++
 			if *rounds > 0 && done >= *rounds {
 				logger.Info("模拟结束", "transactions", done)
@@ -231,56 +205,4 @@ func runTransaction(ctx context.Context, svc client.Service, log *slog.Logger, c
 	}); err != nil {
 		log.Warn("结算上报失败", "err", err)
 	}
-}
-
-// snapshotTask 是定时单推任务：每 4s 发一次连接器快照，不等应答。
-type snapshotTask struct {
-	mu   sync.Mutex
-	fn   func(context.Context) error
-}
-
-func (t *snapshotTask) Name() string { return "connector-snapshot" }
-
-func (t *snapshotTask) Interval() time.Duration { return 4 * time.Second }
-
-func (t *snapshotTask) Set(fn func(context.Context) error) {
-	t.mu.Lock()
-	t.fn = fn
-	t.mu.Unlock()
-}
-
-func (t *snapshotTask) Run(c *interaction.Context) error {
-	t.mu.Lock()
-	fn := t.fn
-	t.mu.Unlock()
-	if fn == nil {
-		return nil
-	}
-	return fn(c.Ctx())
-}
-
-// heartbeatTask 是周期心跳任务（有应答），间隔取自 proto 的 periodic 声明。
-type heartbeatTask struct {
-	mu  sync.Mutex
-	fn  func(context.Context) error
-}
-
-func (t *heartbeatTask) Name() string { return "heartbeat" }
-
-func (t *heartbeatTask) Interval() time.Duration { return 3 * time.Second }
-
-func (t *heartbeatTask) Set(fn func(context.Context) error) {
-	t.mu.Lock()
-	t.fn = fn
-	t.mu.Unlock()
-}
-
-func (t *heartbeatTask) Run(c *interaction.Context) error {
-	t.mu.Lock()
-	fn := t.fn
-	t.mu.Unlock()
-	if fn == nil {
-		return nil
-	}
-	return fn(c.Ctx())
 }

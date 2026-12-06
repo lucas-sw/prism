@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	client "example.com/ogcp-client/gen/ogcp/client"
 	"example.com/ogcp-pb/ogcp"
 	"github.com/lucas-sw/prism/pkg/interaction"
 )
@@ -19,8 +20,8 @@ type Handlers struct {
 	txSeq  atomic.Uint32
 }
 
-// New 构造业务实现。
-func New(log *slog.Logger) *Handlers { return &Handlers{Log: log, limitA: 32} }
+// New 构造业务实现。svc 用于业务主动下发（本例中未使用，保留以对齐框架签名）。
+func New(log *slog.Logger, _ client.Service) *Handlers { return &Handlers{Log: log, limitA: 32} }
 
 // LimitA 返回当前限流值（供模拟器使用）。
 func (h *Handlers) LimitA() uint32 {

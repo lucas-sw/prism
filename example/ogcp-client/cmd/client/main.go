@@ -14,10 +14,11 @@ import (
 
 	client "example.com/ogcp-client/gen/ogcp/client"
 	"github.com/lucas-sw/prism/pkg/assembly"
-	"github.com/lucas-sw/prism/pkg/interaction"
-	handlerRemoteCmd "example.com/ogcp-client/handler/remote_cmd"
-	"example.com/ogcp-pb/ogcp"
 	"github.com/lucas-sw/prism/pkg/session"
+	handlerRemoteCmd "example.com/ogcp-client/handler/remote_cmd"
+	handlerSession "example.com/ogcp-client/handler/session"
+	handlerTelemetry "example.com/ogcp-client/handler/telemetry"
+	"example.com/ogcp-pb/ogcp"
 )
 
 func main() {
@@ -25,7 +26,7 @@ func main() {
 	selfcheck := flag.Bool("selfcheck", false, "send every declared command once and report")
 	noObserve := flag.Bool("no-observe", false, "disable the observe endpoint declared by [ui]")
 	sim := flag.Bool("sim", false, "run a business simulation over every declared command")
-	device := flag.String("device", "", "override service.device")
+	device := flag.String("device", "", "override service.client_id")
 	flag.Parse()
 
 	logger := assembly.NewLogger(assembly.LogOptions{Level: slog.LevelInfo})
@@ -43,37 +44,41 @@ func main() {
 		cfg.UI.Enabled = false
 	}
 
-	probe := client.NewService(nil, interaction.NewEgress(client.Protocol{}, 5*time.Second, interaction.RetryPolicy{}, nil))
-	probe.RegisterRemoteCmdHandler(handlerRemoteCmd.New(logger))
-	heartbeatReqTask := &client.HeartbeatReqTask{}
-	connectorSnapshotReqTask := &client.ConnectorSnapshotReqTask{}
-
-	var rt *assembly.Runtime
 	var svc client.Service
-	rt, err = assembly.Build(cfg, assembly.Blueprint{
+	rt, err := assembly.Build(cfg, assembly.Blueprint{
 		Protocol:  client.Protocol{},
 		SetupPeer: client.RegisterSeq,
-		Handlers:  probe.Handlers(),
-		Tasks:     []interaction.Task{heartbeatReqTask, connectorSnapshotReqTask},
 		OnReconnect: func(ctx context.Context, peer *session.Peer) {
-			svc = client.NewService(peer, rt.Egress())
 			if _, err := svc.Session().BootNotificationReq(ctx, &ogcp.BootNotificationReq{ChargePointId: cfg.Service.ClientID}); err != nil {
-				logger.Error("重连登录失败", "err", err)
+				logger.Error("relogin", "err", err)
 				return
 			}
-			logger.Info("重连成功", "device", cfg.Service.ClientID)
-			heartbeatReqTask.Send = func(c context.Context) error {
-				_, err := svc.Session().HeartbeatReq(c, &ogcp.HeartbeatReq{})
-				return err
-			}
-			connectorSnapshotReqTask.Send = func(c context.Context) error {
-				return svc.Telemetry().ConnectorSnapshotReq(c, &ogcp.ConnectorSnapshotReq{})
-			}
+			logger.Info("relogin ok", "client_id", cfg.Service.ClientID)
 		},
 		Logger:    logger,
 	})
 	if err != nil {
 		logger.Error("build", "err", err)
+		os.Exit(1)
+	}
+
+	svc = client.NewService(rt.ClientConn(), rt.Egress())
+
+	handlerRemoteCmdImpl := handlerRemoteCmd.New(logger, svc)
+	handlerSessionImpl := handlerSession.New(logger, svc)
+	handlerTelemetryImpl := handlerTelemetry.New(logger, svc)
+	svc.RegisterRemoteCmdHandler(handlerRemoteCmdImpl)
+	if err := rt.RegisterHandlers(svc.Handlers()); err != nil {
+		logger.Error("register handlers", "err", err)
+		os.Exit(1)
+	}
+
+	if err := rt.RegisterTasks(client.RegisterSessionTasks(svc, handlerSessionImpl)...); err != nil {
+		logger.Error("register tasks", "err", err)
+		os.Exit(1)
+	}
+	if err := rt.RegisterTasks(client.RegisterTelemetryTasks(svc, handlerTelemetryImpl)...); err != nil {
+		logger.Error("register tasks", "err", err)
 		os.Exit(1)
 	}
 
@@ -90,19 +95,11 @@ func main() {
 		_ = rt.Shutdown(shutdown)
 	}()
 
-	svc = client.NewService(rt.Peers()[0], rt.Egress())
 	if _, err := svc.Session().BootNotificationReq(ctx, &ogcp.BootNotificationReq{ChargePointId: cfg.Service.ClientID}); err != nil {
 		logger.Error("login", "err", err)
 		os.Exit(1)
 	}
-	logger.Info("login ok", "device", cfg.Service.ClientID)
-	heartbeatReqTask.Send = func(ctx context.Context) error {
-		_, err := svc.Session().HeartbeatReq(ctx, &ogcp.HeartbeatReq{})
-		return err
-	}
-	connectorSnapshotReqTask.Send = func(ctx context.Context) error {
-		return svc.Telemetry().ConnectorSnapshotReq(ctx, &ogcp.ConnectorSnapshotReq{})
-	}
+	logger.Info("login ok", "client_id", cfg.Service.ClientID)
 
 	if *selfcheck {
 		if !report("SELFCHECK client", client.SelfCheck(ctx, svc)) {

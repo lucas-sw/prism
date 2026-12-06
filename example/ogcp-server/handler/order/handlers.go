@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	server "example.com/ogcp-server/gen/ogcp/server"
 	"example.com/ogcp-pb/ogcp"
 	"github.com/lucas-sw/prism/pkg/interaction"
 )
@@ -23,6 +24,7 @@ type Transaction struct {
 // Handlers 实现 OrderHandler。
 type Handlers struct {
 	Log *slog.Logger
+	Svc server.Service
 
 	mu    sync.Mutex
 	txs   map[uint32]*Transaction
@@ -31,8 +33,8 @@ type Handlers struct {
 }
 
 // New 构造业务实现。
-func New(log *slog.Logger) *Handlers {
-	return &Handlers{Log: log, txs: map[uint32]*Transaction{}}
+func New(log *slog.Logger, svc server.Service) *Handlers {
+	return &Handlers{Log: log, Svc: svc, txs: map[uint32]*Transaction{}}
 }
 
 func (h *Handlers) AuthorizeReq(c *interaction.Context, req *ogcp.AuthorizeReq) (*ogcp.AuthorizeAns, error) {

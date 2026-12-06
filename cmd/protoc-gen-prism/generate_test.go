@@ -191,3 +191,89 @@ func TestResolveConfigDefault(t *testing.T) {
 		t.Fatal("expected config-not-found error from cwd")
 	}
 }
+
+// 周期任务必须生成分组接口与注册器，且不再出现旧的 Send 字段。
+func TestGenTasksUseGroupInterface(t *testing.T) {
+	desc, cfg, _ := fixture(t)
+	out := t.TempDir()
+	if err := RunGen(desc, cfg, "client", out, "example.com/fixture", false, false); err != nil {
+		t.Fatal(err)
+	}
+	tasks := readFile(t, filepath.Join(out, "gen", "fixture", "client", "z_tasks.pb.go"))
+	for _, want := range []string{
+		"type TelemetryTasks interface {",
+		"BuildReportReq(ctx context.Context) (*fixture.ReportReq, error)",
+		"func RegisterTelemetryTasks(svc Service, impl TelemetryTasks) []interaction.Task {",
+		"func (t *ReportReqTask) Interval() time.Duration",
+		"t.impl.BuildReportReq(c.Ctx())",
+		"req == nil",
+	} {
+		if !strings.Contains(tasks, want) {
+			t.Fatalf("z_tasks 缺少 %q", want)
+		}
+	}
+	if strings.Contains(tasks, "Send func(") {
+		t.Fatal("z_tasks 不应再生成 Send 字段")
+	}
+}
+
+// 服务端必须生成 To(clientID) 与按身份解析的出站方法。
+func TestGenServerToByClientID(t *testing.T) {
+	desc, cfg, _ := fixture(t)
+	out := t.TempDir()
+	if err := RunGen(desc, cfg, "server", out, "example.com/fixture", false, false); err != nil {
+		t.Fatal(err)
+	}
+	svc := readFile(t, filepath.Join(out, "gen", "fixture", "server", "z_service.pb.go"))
+	for _, want := range []string{
+		"func NewService(resolve func(string) interaction.Conn, eg *interaction.Egress) Service",
+		"To(clientID string) Service",
+		"PingReq(ctx context.Context, req *fixture.PingReq) (*fixture.PingAns, error)",
+		"a.resolver(a.target)",
+	} {
+		if !strings.Contains(svc, want) {
+			t.Fatalf("z_service 缺少 %q", want)
+		}
+	}
+}
+
+// main 必须走 Build → NewService → handler → RegisterHandlers → RegisterTasks → Start。
+func TestGenMainAssemblyOrder(t *testing.T) {
+	desc, cfg, _ := fixture(t)
+	out := t.TempDir()
+	if err := RunGen(desc, cfg, "client", out, "example.com/fixture", false, false); err != nil {
+		t.Fatal(err)
+	}
+	main := readFile(t, filepath.Join(out, "cmd", "client", "main.go"))
+	order := []string{
+		"assembly.Build(cfg,",
+		"NewService(rt.ClientConn(), rt.Egress())",
+		"handlerTelemetry.New(logger, svc)",
+		"rt.RegisterHandlers(",
+		"rt.RegisterTasks(",
+		"rt.Start(ctx)",
+	}
+	last := -1
+	for _, want := range order {
+		idx := strings.Index(main, want)
+		if idx < 0 {
+			t.Fatalf("main.go 缺少 %q", want)
+		}
+		if idx < last {
+			t.Fatalf("%q 顺序错误", want)
+		}
+		last = idx
+	}
+	if strings.Contains(main, ".Send = func(") {
+		t.Fatal("main.go 不应再出现 task.Send 赋值")
+	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}

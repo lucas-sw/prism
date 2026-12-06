@@ -95,12 +95,10 @@ func Build(cfg Config, bp Blueprint) (*Runtime, error) {
 		periodic = pr.Periodic()
 	}
 	oneway := map[uint32]bool{}
-	meta := map[uint32]interaction.CommandMeta{}
 	if m, ok := bp.Protocol.(interface {
 		Meta() map[uint32]interaction.CommandMeta
 	}); ok {
-		meta = m.Meta()
-		for cmd, cm := range meta {
+		for cmd, cm := range m.Meta() {
 			if cm.NoReply {
 				oneway[cmd] = true
 			}
@@ -178,8 +176,7 @@ func Build(cfg Config, bp Blueprint) (*Runtime, error) {
 		r.feed.add(r.observe)
 	}
 
-	// ⑤ banner（同时是 ready）
-	r.banner()
+	// ⑤ banner 在 Start 时打印：此时入站处理表已注册完毕，命令数才准确。
 	return r, nil
 }
 
@@ -195,7 +192,13 @@ func describe(r *Runtime) ObserveStatus {
 }
 
 func (r *Runtime) banner() {
-	cmds := len(r.bp.Handlers)
+	r.mu.RLock()
+	registered := len(r.pipes)
+	r.mu.RUnlock()
+	cmds := registered
+	if cmds == 0 {
+		cmds = len(r.bp.Handlers)
+	}
 	if r.cfg.Protocol.Commands > 0 {
 		cmds = r.cfg.Protocol.Commands
 	}
@@ -208,6 +211,34 @@ func (r *Runtime) banner() {
 		"hook", "slog",
 		"steps", len(Steps),
 	)
+}
+
+// RegisterTasks 在 Start 之前追加周期任务。
+// 用于先 Build 拿到 Runtime（从而拿到 Egress / ClientConn），再构造依赖它的任务。
+func (r *Runtime) RegisterTasks(ts ...interaction.Task) error {
+	for _, t := range ts {
+		if err := r.sched.Add(t); err != nil {
+			return fmt.Errorf("step register-tasks: %w", err)
+		}
+	}
+	return nil
+}
+
+// RegisterHandlers 在 Start 之前追加入站处理，key 为请求命令号。
+// 与 Blueprint.Handlers 等价，供「先 Build 后装配」的调用顺序使用。
+func (r *Runtime) RegisterHandlers(hs map[uint32]interaction.Handler) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for cmd, h := range hs {
+		if h == nil {
+			return fmt.Errorf("step register-handlers: nil handler for 0x%02X", cmd)
+		}
+		if _, dup := r.pipes[cmd]; dup {
+			return fmt.Errorf("step register-handlers: duplicate handler for 0x%02X", cmd)
+		}
+		r.pipes[cmd] = interaction.NewPipeline(r.protocol, h, r.bp.Middleware, r.hook)
+	}
+	return nil
 }
 
 // Start 是唯一的网络副作用点。
@@ -270,6 +301,8 @@ func (r *Runtime) Start(ctx context.Context) error {
 		return m
 	}
 
+	r.banner()
+
 	switch r.cfg.Service.Role {
 	case "server":
 		srv, err := session.ListenWith(r.reg, r.transport, r.cfg.Service.Addr, r.wirer, r.framer, r.protocol, build)
@@ -289,6 +322,11 @@ func (r *Runtime) Start(ctx context.Context) error {
 		r.peer = peer
 		r.mu.Unlock()
 		r.sched.Start()
+		// 未完成登录前不跑周期任务；有 OnReconnect（即需要登录）时先暂停，
+		// 由 OnReconnect 在重新登录成功后恢复。
+		if r.bp.OnReconnect != nil {
+			r.sched.Pause()
+		}
 		r.log.Info("dial", "addr", r.cfg.Service.Addr, "role", "client", "client_id", r.cfg.Service.ClientID)
 		if r.cfg.Service.ReconnectEvery > 0 {
 			go r.reconnectLoop(ctx, build)
@@ -313,7 +351,7 @@ func (r *Runtime) onLogin(p *session.Peer, device string) {
 }
 
 func (r *Runtime) onDisconnect(p *session.Peer) {
-	r.sched.Pause()
+	r.sched.Pause() // 断线期间不触发周期任务
 	device := p.ClientID()
 	// 面板类订阅者需要立刻知道设备离线；核心只暴露事件，不持有面板状态。
 	r.feed.emitLeave(device)
@@ -454,6 +492,7 @@ func (r *Runtime) reconnectLoop(ctx context.Context, build func(*session.Peer) m
 			if r.bp.OnReconnect != nil {
 				r.bp.OnReconnect(ctx, np)
 			}
+			r.sched.Resume() // 重连（含重新登录）完成后恢复周期任务
 			break
 		}
 	}

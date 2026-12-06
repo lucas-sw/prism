@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"sync"
 
+	server "example.com/ogcp-server/gen/ogcp/server"
 	"example.com/ogcp-pb/ogcp"
 	"github.com/lucas-sw/prism/pkg/interaction"
 )
@@ -13,6 +14,7 @@ import (
 // Handlers 实现 TelemetryHandler。
 type Handlers struct {
 	Log *slog.Logger
+	Svc server.Service
 
 	mu       sync.Mutex
 	snapshot map[string]uint64 // cp -> 上次快照时间
@@ -20,8 +22,8 @@ type Handlers struct {
 }
 
 // New 构造业务实现。
-func New(log *slog.Logger) *Handlers {
-	return &Handlers{Log: log, snapshot: map[string]uint64{}}
+func New(log *slog.Logger, svc server.Service) *Handlers {
+	return &Handlers{Log: log, Svc: svc, snapshot: map[string]uint64{}}
 }
 
 // ConnectorSnapshotReq 是定时单推：框架每 4s 触发一次，不等应答。

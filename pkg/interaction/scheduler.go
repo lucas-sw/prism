@@ -3,6 +3,7 @@ package interaction
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -12,6 +13,9 @@ var ErrDuplicateTask = errors.New("prism/interaction: duplicate task name")
 
 // ErrNoTask 表示任务不存在。
 var ErrNoTask = errors.New("prism/interaction: task not found")
+
+// ErrTaskDisabled 表示任务已被停用或调度器处于暂停态。
+var ErrTaskDisabled = errors.New("prism/interaction: task disabled")
 
 // Task 是周期任务。Interval 每轮重新询问，因此天然支持动态间隔。
 type Task interface {
@@ -25,6 +29,7 @@ type entry struct {
 	interval time.Duration
 	override bool
 	enabled  bool
+	reset    chan struct{} // 非阻塞信号：丢弃当前计时重新开始
 }
 
 // Scheduler 是动态定时任务管理器。
@@ -55,7 +60,7 @@ func (s *Scheduler) Add(t Task) error {
 	if _, dup := s.entries[t.Name()]; dup {
 		return ErrDuplicateTask
 	}
-	s.entries[t.Name()] = &entry{task: t, enabled: true}
+	s.entries[t.Name()] = &entry{task: t, enabled: true, reset: make(chan struct{}, 1)}
 	s.order = append(s.order, t.Name())
 	return nil
 }
@@ -87,6 +92,57 @@ func (s *Scheduler) SetEnabled(name string, enabled bool) error {
 	}
 	e.enabled = enabled
 	return nil
+}
+
+// Reset 重置指定任务的下一轮计时（从当前时刻重新起算）。
+// 常用于业务单独推送后，避免紧接着又触发一次周期推送。
+func (s *Scheduler) Reset(name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.entries[name]
+	if !ok {
+		return ErrNoTask
+	}
+	select {
+	case e.reset <- struct{}{}:
+	default: // 已有待处理的重置信号，合并
+	}
+	return nil
+}
+
+// Trigger 立即触发一轮执行，并重置计时。
+// 全局暂停或任务停用时返回 ErrTaskDisabled，不做任何动作。
+func (s *Scheduler) Trigger(name string) error {
+	s.mu.Lock()
+	e, ok := s.entries[name]
+	if !ok {
+		s.mu.Unlock()
+		return ErrNoTask
+	}
+	enabled := e.enabled && !s.paused
+	task := e.task
+	reset := e.reset
+	s.mu.Unlock()
+
+	if !enabled {
+		return ErrTaskDisabled
+	}
+	select {
+	case reset <- struct{}{}:
+	default:
+	}
+	c := NewContext(context.Background(), nil, "", 0, 0, nil)
+	return s.runTask(task, c)
+}
+
+// runTask 执行一轮任务，把 panic 隔离在调度协程之外。
+func (s *Scheduler) runTask(t Task, c *Context) (err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			err = fmt.Errorf("prism/interaction: task %s panic: %v", t.Name(), rec)
+		}
+	}()
+	return t.Run(c)
 }
 
 // Pause 暂停全部任务执行（保留协程与计时）。
@@ -149,16 +205,23 @@ func (s *Scheduler) loop(name string, stop <-chan struct{}) {
 		}
 
 		timer := time.NewTimer(d)
+		s.mu.Lock()
+		sig := e.reset
+		s.mu.Unlock()
 		select {
 		case <-stop:
 			timer.Stop()
 			return
+		case <-sig:
+			// 计时被重置：丢弃本轮，重新开始
+			timer.Stop()
+			continue
 		case <-timer.C:
 			if !enabled {
 				continue
 			}
 			c := NewContext(context.Background(), nil, "", 0, 0, nil)
-			_ = e.task.Run(c) // 错误只记日志，不中断循环
+			_ = s.runTask(e.task, c) // 错误只记日志，不中断循环
 		}
 	}
 }

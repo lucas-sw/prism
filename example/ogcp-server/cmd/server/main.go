@@ -14,7 +14,6 @@ import (
 
 	server "example.com/ogcp-server/gen/ogcp/server"
 	"github.com/lucas-sw/prism/pkg/assembly"
-	"github.com/lucas-sw/prism/pkg/interaction"
 	"github.com/lucas-sw/prism/pkg/session"
 	handlerOrder "example.com/ogcp-server/handler/order"
 	handlerSession "example.com/ogcp-server/handler/session"
@@ -39,21 +38,28 @@ func main() {
 		cfg.UI.Enabled = false
 	}
 
-	probe := server.NewService(interaction.NewEgress(server.Protocol{}, 5*time.Second, interaction.RetryPolicy{}, nil))
-	probe.RegisterOrderHandler(handlerOrder.New(logger))
-	probe.RegisterSessionHandler(handlerSession.New(logger))
-	probe.RegisterTelemetryHandler(handlerTelemetry.New(logger))
-
 	rt, err := assembly.Build(cfg, assembly.Blueprint{
 		Protocol:  server.Protocol{},
 		SetupPeer: server.RegisterSeq,
 		LoginCmd:  server.LoginCmd,
 		LoginKey:  server.BindKey,
-		Handlers:  probe.Handlers(),
 		Logger:    logger,
 	})
 	if err != nil {
 		logger.Error("build", "err", err)
+		os.Exit(1)
+	}
+
+	svc := server.NewService(rt.PeerConn, rt.Egress())
+
+	handlerOrderImpl := handlerOrder.New(logger, svc)
+	handlerSessionImpl := handlerSession.New(logger, svc)
+	handlerTelemetryImpl := handlerTelemetry.New(logger, svc)
+	svc.RegisterOrderHandler(handlerOrderImpl)
+	svc.RegisterSessionHandler(handlerSessionImpl)
+	svc.RegisterTelemetryHandler(handlerTelemetryImpl)
+	if err := rt.RegisterHandlers(svc.Handlers()); err != nil {
+		logger.Error("register handlers", "err", err)
 		os.Exit(1)
 	}
 
@@ -70,7 +76,6 @@ func main() {
 		_ = rt.Shutdown(shutdown)
 	}()
 
-
 	if *selfcheck {
 		var peer *session.Peer
 		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
@@ -80,8 +85,7 @@ func main() {
 			logger.Error("selfcheck: no peer connected")
 			os.Exit(1)
 		}
-		svc := server.NewService(rt.Egress())
-		if !report("server", server.SelfCheck(ctx, svc, peer)) {
+		if !report("server", server.SelfCheck(ctx, svc, peer.ClientID())) {
 			os.Exit(1)
 		}
 		return

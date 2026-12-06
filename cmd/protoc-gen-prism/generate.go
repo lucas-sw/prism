@@ -399,10 +399,17 @@ func renderService(p *Protocol, role string) string {
 	for _, g := range inGroups {
 		fmt.Fprintf(&b, "\t// Register%sHandler 挂载 %s 组的业务实现。\n\tRegister%sHandler(%sHandler)\n", goName(g), g, goName(g), goName(g))
 	}
-	b.WriteString("\t// Handlers 返回已注册的入站处理表。\n\tHandlers() map[uint32]interaction.Handler\n}\n\n")
+	b.WriteString("\t// Handlers 返回已注册的入站处理表。\n\tHandlers() map[uint32]interaction.Handler\n")
+	if role == "server" && len(outGroups) > 0 {
+		b.WriteString("\t// To 返回面向指定设备的出站能力（按身份定位，离线时调用返回 ErrOffline）。\n\tTo(clientID string) Service\n")
+	}
+	b.WriteString("}\n\n")
 
 	// 实现
 	b.WriteString("type service struct {\n")
+	if role == "server" {
+		b.WriteString("\tresolver func(string) interaction.Conn\n\ttarget   string\n")
+	}
 	if role == "client" {
 		b.WriteString("\tconn interaction.Conn\n")
 	}
@@ -411,7 +418,8 @@ func renderService(p *Protocol, role string) string {
 	if role == "client" {
 		b.WriteString("// NewService 构造客户端服务。\nfunc NewService(conn interaction.Conn, eg *interaction.Egress) Service {\n\treturn &service{conn: conn, eg: eg, handlers: make(map[uint32]interaction.Handler)}\n}\n\n")
 	} else {
-		b.WriteString("// NewService 构造服务端服务。\nfunc NewService(eg *interaction.Egress) Service {\n\treturn &service{eg: eg, handlers: make(map[uint32]interaction.Handler)}\n}\n\n")
+		b.WriteString("// NewService 构造服务端服务。\n// resolve 把设备身份解析为连接视图，通常传 assembly.Runtime.PeerConn。\nfunc NewService(resolve func(string) interaction.Conn, eg *interaction.Egress) Service {\n\treturn &service{resolver: resolve, eg: eg, handlers: make(map[uint32]interaction.Handler)}\n}\n\n")
+		b.WriteString("func (s *service) To(clientID string) Service {\n\treturn &service{resolver: s.resolver, target: clientID, eg: s.eg, handlers: s.handlers}\n}\n\n")
 	}
 
 	b.WriteString("func (s *service) Handlers() map[uint32]interaction.Handler { return s.handlers }\n\n")
@@ -427,14 +435,14 @@ func renderService(p *Protocol, role string) string {
 				if role == "client" {
 					fmt.Fprintf(&b, "\t%s(ctx context.Context, req *%s) error\n", c.Name, goType(p, c.Name))
 				} else {
-					fmt.Fprintf(&b, "\t%s(ctx context.Context, target interaction.Conn, req *%s) error\n", c.Name, goType(p, c.Name))
+					fmt.Fprintf(&b, "\t%s(ctx context.Context, req *%s) error\n", c.Name, goType(p, c.Name))
 				}
 				continue
 			}
 			if role == "client" {
 				fmt.Fprintf(&b, "\t%s(ctx context.Context, req *%s) (*%s, error)\n", c.Name, goType(p, c.Name), goType(p, c.ResType))
 			} else {
-				fmt.Fprintf(&b, "\t%s(ctx context.Context, target interaction.Conn, req *%s) (*%s, error)\n", c.Name, goType(p, c.Name), goType(p, c.ResType))
+				fmt.Fprintf(&b, "\t%s(ctx context.Context, req *%s) (*%s, error)\n", c.Name, goType(p, c.Name), goType(p, c.ResType))
 			}
 		}
 		b.WriteString("}\n\n")
@@ -442,6 +450,8 @@ func renderService(p *Protocol, role string) string {
 		fmt.Fprintf(&b, "type %sAPI struct {\n", unexport(gn))
 		if role == "client" {
 			b.WriteString("\tconn interaction.Conn\n")
+		} else {
+			b.WriteString("\tresolver func(string) interaction.Conn\n\ttarget   string\n")
 		}
 		b.WriteString("\teg *interaction.Egress\n}\n\n")
 
@@ -449,7 +459,7 @@ func renderService(p *Protocol, role string) string {
 		if role == "client" {
 			fmt.Fprintf(&b, "\treturn &%sAPI{conn: s.conn, eg: s.eg}\n}\n\n", unexport(gn))
 		} else {
-			fmt.Fprintf(&b, "\treturn &%sAPI{eg: s.eg}\n}\n\n", unexport(gn))
+			fmt.Fprintf(&b, "\treturn &%sAPI{resolver: s.resolver, target: s.target, eg: s.eg}\n}\n\n", unexport(gn))
 		}
 
 		for _, c := range cmds {
@@ -457,7 +467,7 @@ func renderService(p *Protocol, role string) string {
 				if role == "client" {
 					fmt.Fprintf(&b, "func (a *%sAPI) %s(ctx context.Context, req *%s) error {\n\treturn a.eg.Send(ctx, a.conn, Cmd%s, req)\n}\n\n", unexport(gn), c.Name, goType(p, c.Name), c.Name)
 				} else {
-					fmt.Fprintf(&b, "func (a *%sAPI) %s(ctx context.Context, target interaction.Conn, req *%s) error {\n\treturn a.eg.Send(ctx, target, Cmd%s, req)\n}\n\n", unexport(gn), c.Name, goType(p, c.Name), c.Name)
+					fmt.Fprintf(&b, "func (a *%sAPI) %s(ctx context.Context, req *%s) error {\n\treturn a.eg.Send(ctx, a.resolver(a.target), Cmd%s, req)\n}\n\n", unexport(gn), c.Name, goType(p, c.Name), c.Name)
 				}
 				continue
 			}
@@ -465,7 +475,7 @@ func renderService(p *Protocol, role string) string {
 				fmt.Fprintf(&b, "func (a *%sAPI) %s(ctx context.Context, req *%s) (*%s, error) {\n\tres := &%s{}\n\tif err := a.eg.Call(ctx, a.conn, Cmd%s, req, res); err != nil {\n\t\treturn nil, err\n\t}\n\treturn res, nil\n}\n\n",
 					unexport(gn), c.Name, goType(p, c.Name), goType(p, c.ResType), goType(p, c.ResType), c.Name)
 			} else {
-				fmt.Fprintf(&b, "func (a *%sAPI) %s(ctx context.Context, target interaction.Conn, req *%s) (*%s, error) {\n\tres := &%s{}\n\tif err := a.eg.Call(ctx, target, Cmd%s, req, res); err != nil {\n\t\treturn nil, err\n\t}\n\treturn res, nil\n}\n\n",
+				fmt.Fprintf(&b, "func (a *%sAPI) %s(ctx context.Context, req *%s) (*%s, error) {\n\tres := &%s{}\n\tif err := a.eg.Call(ctx, a.resolver(a.target), Cmd%s, req, res); err != nil {\n\t\treturn nil, err\n\t}\n\treturn res, nil\n}\n\n",
 					unexport(gn), c.Name, goType(p, c.Name), goType(p, c.ResType), goType(p, c.ResType), c.Name)
 			}
 		}
@@ -572,10 +582,11 @@ func genProject(p *Protocol, role, outDir, module, protoDir string, verbose bool
 		"Makefile": renderMakefile(role, module, protoDir),
 	}
 	for _, g := range p.groups(role) {
-		if len(p.commandsFor(role, "in-request", g)) == 0 {
+		// 有入站处理或有周期任务的组都需要业务实现
+		if len(p.commandsFor(role, "in-request", g)) == 0 && len(p.periodicFor(role, g)) == 0 {
 			continue
 		}
-		skels[filepath.Join("handler", g, "handlers.go")] = renderGroupHandlerPackage(p, role, module, g)
+		skels[filepath.Join("handler", g, "handlers.go")] = renderGroupHandlerPackage(p, role, module, protoDir, g)
 	}
 
 	for _, name := range sortedKeys(files) {
@@ -617,22 +628,22 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 	}
 	b.WriteString("\t\"log/slog\"\n\t\"os\"\n\t\"os/signal\"\n\t\"syscall\"\n\t\"time\"\n\n")
 	fmt.Fprintf(&b, "\t%s %q\n", role, module+"/gen/"+protoDir+"/"+role)
-	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/assembly\"\n\t\"github.com/lucas-sw/prism/pkg/interaction\"\n")
+	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/assembly\"\n")
+
 	if role == "server" && hasSelfCheck(p, role) {
 		b.WriteString("\t\"github.com/lucas-sw/prism/pkg/session\"\n")
 	}
+	if role == "client" && bindCommand(p) != nil {
+		b.WriteString("\t\"github.com/lucas-sw/prism/pkg/session\"\n")
+	}
 	for _, g := range p.groups(role) {
-		if len(p.commandsFor(role, "in-request", g)) == 0 {
+		if len(p.commandsFor(role, "in-request", g)) == 0 && len(p.periodicFor(role, g)) == 0 {
 			continue
 		}
 		fmt.Fprintf(&b, "\thandler%s %q\n", groupAPI(g), module+"/handler/"+g)
 	}
-	periodic := periodicCommands(p, role)
-	if role == "client" && (bindCommand(p) != nil || len(periodic) > 0) {
+	if role == "client" {
 		fmt.Fprintf(&b, "\t%q\n", p.PkgPath)
-	}
-	if role == "client" && bindCommand(p) != nil {
-		b.WriteString("\t\"github.com/lucas-sw/prism/pkg/session\"\n")
 	}
 	b.WriteString(")\n\n")
 
@@ -644,7 +655,7 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 		b.WriteString("\tsim := flag.Bool(\"sim\", false, \"run a business simulation over every declared command\")\n")
 	}
 	if role == "client" {
-		b.WriteString("\tdevice := flag.String(\"device\", \"\", \"override service.device\")\n")
+		b.WriteString("\tdevice := flag.String(\"device\", \"\", \"override service.client_id\")\n")
 	}
 	b.WriteString("\tflag.Parse()\n\n")
 	b.WriteString("\tlogger := assembly.NewLogger(assembly.LogOptions{Level: slog.LevelInfo})\n\n")
@@ -653,101 +664,96 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 		b.WriteString("\tif *device != \"\" {\n\t\tcfg.Service.ClientID = *device\n\t}\n")
 	}
 	b.WriteString("\tif *noObserve {\n\t\tcfg.UI.Enabled = false\n\t}\n\n")
-	egress := fmt.Sprintf("interaction.NewEgress(%s.Protocol{}, 5*time.Second, interaction.RetryPolicy{}, nil)", role)
-	if role == "client" {
-		fmt.Fprintf(&b, "\tprobe := %s.NewService(nil, %s)\n", role, egress)
+
+	bind := bindCommand(p)
+	// ① Build：只给协议与连接装配，业务稍后注入
+	if role == "client" && bind != nil {
+		fmt.Fprintf(&b, "\tvar svc %s.Service\n\trt, err := assembly.Build(cfg, assembly.Blueprint{\n", role)
 	} else {
-		fmt.Fprintf(&b, "\tprobe := %s.NewService(%s)\n", role, egress)
-	}
-	for _, g := range p.groups(role) {
-		if len(p.commandsFor(role, "in-request", g)) == 0 {
-			continue
-		}
-		fmt.Fprintf(&b, "\tprobe.Register%sHandler(handler%s.New(logger))\n", groupAPI(g), groupAPI(g))
-	}
-	for _, c := range periodic {
-		fmt.Fprintf(&b, "\t%s := &%s.%sTask{}\n", taskVar(c), role, c.GoName)
-	}
-	if role == "client" && bindCommand(p) != nil {
-		b.WriteString("\n\tvar rt *assembly.Runtime\n")
-		fmt.Fprintf(&b, "\tvar svc %s.Service\n", role)
-		b.WriteString("\trt, err = assembly.Build(cfg, assembly.Blueprint{\n")
-	} else {
-		b.WriteString("\n\trt, err := assembly.Build(cfg, assembly.Blueprint{\n")
+		b.WriteString("\trt, err := assembly.Build(cfg, assembly.Blueprint{\n")
 	}
 	fmt.Fprintf(&b, "\t\tProtocol:  %s.Protocol{},\n\t\tSetupPeer: %s.RegisterSeq,\n", role, role)
-	bind := bindCommand(p)
 	if bind != nil && role == "server" {
-		b.WriteString("\t\tLoginCmd:  " + role + ".LoginCmd,\n\t\tLoginKey:  " + role + ".BindKey,\n")
+		fmt.Fprintf(&b, "\t\tLoginCmd:  %s.LoginCmd,\n\t\tLoginKey:  %s.BindKey,\n", role, role)
 	}
-	b.WriteString("\t\tHandlers:  probe.Handlers(),\n")
-	if len(periodic) > 0 {
-		b.WriteString("\t\tTasks:     []interaction.Task{")
-		for i, c := range periodic {
-			if i > 0 {
-				b.WriteString(", ")
-			}
-			b.WriteString(taskVar(c))
-		}
-		b.WriteString("},\n")
-	}
-	if role == "client" && bindCommand(p) != nil {
-		bind := bindCommand(p)
+	if role == "client" && bind != nil {
 		b.WriteString("\t\tOnReconnect: func(ctx context.Context, peer *session.Peer) {\n")
-		fmt.Fprintf(&b, "\t\t\tsvc = %s.NewService(peer, rt.Egress())\n", role)
-		fmt.Fprintf(&b, "\t\t\tif _, err := svc.%s().%s(ctx, &%s.%s{%s: cfg.Service.ClientID}); err != nil {\n", groupAPI(bind.Group), bind.GoName, p.PkgName, bind.GoName, goField(bind.Bind))
-		b.WriteString("\t\t\t\tlogger.Error(\"重连登录失败\", \"err\", err)\n\t\t\t\treturn\n\t\t\t}\n")
-		b.WriteString("\t\t\tlogger.Info(\"重连成功\", \"device\", cfg.Service.ClientID)\n")
-		for _, c := range periodicCommands(p, role) {
-			lines := periodicCall(p, c, "c")
-			fmt.Fprintf(&b, "\t\t\t%s.Send = func(c context.Context) error {\n\t\t\t\t%s\n", taskVar(c), lines[0])
-			if !c.NoReply {
-				fmt.Fprintf(&b, "\t\t\t\t%s\n", lines[1])
-			}
-			b.WriteString("\t\t\t}\n")
-		}
-		b.WriteString("\t\t},\n")
+		fmt.Fprintf(&b, "\t\t\tif _, err := svc.%s().%s(ctx, &%s.%s{%s: cfg.Service.ClientID}); err != nil {\n",
+			groupAPI(bind.Group), bind.GoName, p.PkgName, bind.GoName, goField(bind.Bind))
+		b.WriteString("\t\t\t\tlogger.Error(\"relogin\", \"err\", err)\n\t\t\t\treturn\n\t\t\t}\n")
+		b.WriteString("\t\t\tlogger.Info(\"relogin ok\", \"client_id\", cfg.Service.ClientID)\n\t\t},\n")
 	}
 	b.WriteString("\t\tLogger:    logger,\n\t})\n")
 	b.WriteString("\tif err != nil {\n\t\tlogger.Error(\"build\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n\n")
+
+	// ② Service：客户端绑动态连接视图，服务端绑按身份解析
+	if role == "client" {
+		fmt.Fprintf(&b, "\tsvc = %s.NewService(rt.ClientConn(), rt.Egress())\n\n", role)
+	} else {
+		fmt.Fprintf(&b, "\tsvc := %s.NewService(rt.PeerConn, rt.Egress())\n\n", role)
+	}
+
+	// ③ handler 注入 svc 并注册
+	handlerGroups := p.groups(role)
+	needHandler := func(g string) bool {
+		return len(p.commandsFor(role, "in-request", g)) > 0 || len(p.periodicFor(role, g)) > 0
+	}
+	for _, g := range handlerGroups {
+		if needHandler(g) {
+			fmt.Fprintf(&b, "\thandler%sImpl := handler%s.New(logger, svc)\n", groupAPI(g), groupAPI(g))
+		}
+	}
+	for _, g := range handlerGroups {
+		if len(p.commandsFor(role, "in-request", g)) == 0 {
+			continue
+		}
+		// 先挂到 Service 上（生成的分组接口只暴露 Register*Handler），再交给 Runtime。
+		fmt.Fprintf(&b, "\tsvc.Register%sHandler(handler%sImpl)\n", groupAPI(g), groupAPI(g))
+	}
+	if len(p.commandsFor2(role)) > 0 {
+		b.WriteString("\tif err := rt.RegisterHandlers(svc.Handlers()); err != nil {\n\t\tlogger.Error(\"register handlers\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n\n")
+	}
+
+	// ④ 周期任务
+	var tasks []string
+	for _, g := range handlerGroups {
+		if len(p.periodicFor(role, g)) == 0 {
+			continue
+		}
+		tasks = append(tasks, fmt.Sprintf("rt.RegisterTasks(%s.Register%sTasks(svc, handler%sImpl)...)", role, groupAPI(g), groupAPI(g)))
+	}
+	if len(tasks) > 0 {
+		for _, t := range tasks {
+			fmt.Fprintf(&b, "\tif err := %s; err != nil {\n\t\tlogger.Error(\"register tasks\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n", t)
+		}
+		b.WriteString("\n")
+	}
+
+	// ⑤ Start
 	b.WriteString("\tctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)\n\tdefer stop()\n\n")
 	b.WriteString("\tif err := rt.Start(ctx); err != nil {\n\t\tlogger.Error(\"start\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n")
 	b.WriteString("\tdefer func() {\n\t\tshutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)\n\t\tdefer cancel()\n\t\t_ = rt.Shutdown(shutdown)\n\t}()\n\n")
 
-	if role == "client" {
-		if bind != nil {
-			fmt.Fprintf(&b, "\tsvc = %s.NewService(rt.Peers()[0], rt.Egress())\n", role)
-		} else {
-			fmt.Fprintf(&b, "\tsvc := %s.NewService(rt.Peers()[0], rt.Egress())\n", role)
-		}
-		if bind != nil {
-			fmt.Fprintf(&b, "\tif _, err := svc.%s().%s(ctx, &%s.%s{%s: cfg.Service.ClientID}); err != nil {\n", groupAPI(bind.Group), bind.GoName, p.PkgName, bind.GoName, goField(bind.Bind))
-			b.WriteString("\t\tlogger.Error(\"login\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n")
-			b.WriteString("\tlogger.Info(\"login ok\", \"device\", cfg.Service.ClientID)\n")
-		}
-		for _, c := range periodic {
-			lines := periodicCall(p, c, "ctx")
-			fmt.Fprintf(&b, "\t%s.Send = func(ctx context.Context) error {\n\t\t%s\n", taskVar(c), lines[0])
-			if !c.NoReply {
-				fmt.Fprintf(&b, "\t\t%s\n", lines[1])
-			}
-			b.WriteString("\t}\n")
-		}
-		if hasSelfCheck(p, role) {
-			b.WriteString("\n\tif *selfcheck {\n\t\tif !report(\"SELFCHECK client\", " + role + ".SelfCheck(ctx, svc)) {\n\t\t\tos.Exit(1)\n\t\t}\n\t\treturn\n\t}\n")
-			b.WriteString("\tif *sim {\n\t\tif !report(\"BUSINESS SIM\", " + role + ".SelfCheck(ctx, svc)) {\n\t\t\tos.Exit(1)\n\t\t}\n\t\treturn\n\t}\n\n")
-		} else {
-			b.WriteString("\n")
-		}
+	// ⑥ 登录（重连时由框架回调重新登录，不重建 svc）
+	if role == "client" && bind != nil {
+		fmt.Fprintf(&b, "\tif _, err := svc.%s().%s(ctx, &%s.%s{%s: cfg.Service.ClientID}); err != nil {\n",
+			groupAPI(bind.Group), bind.GoName, p.PkgName, bind.GoName, goField(bind.Bind))
+		b.WriteString("\t\tlogger.Error(\"login\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n")
+		b.WriteString("\tlogger.Info(\"login ok\", \"client_id\", cfg.Service.ClientID)\n")
+		b.WriteString("\trt.Scheduler().Resume() // 登录完成，开启周期任务\n\n")
+	}
+
+	if role == "client" && hasSelfCheck(p, role) {
+		b.WriteString("\tif *selfcheck {\n\t\tif !report(\"SELFCHECK client\", " + role + ".SelfCheck(ctx, svc)) {\n\t\t\tos.Exit(1)\n\t\t}\n\t\treturn\n\t}\n")
+		b.WriteString("\tif *sim {\n\t\tif !report(\"BUSINESS SIM\", " + role + ".SelfCheck(ctx, svc)) {\n\t\t\tos.Exit(1)\n\t\t}\n\t\treturn\n\t}\n\n")
 	}
 	if role == "server" && hasSelfCheck(p, role) {
-		b.WriteString("\n\tif *selfcheck {\n")
+		b.WriteString("\tif *selfcheck {\n")
 		b.WriteString("\t\tvar peer *session.Peer\n")
 		b.WriteString("\t\tfor deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {\n")
 		b.WriteString("\t\t\tif ps := rt.Peers(); len(ps) > 0 { peer = ps[0]; break }\n\t\t}\n")
 		b.WriteString("\t\tif peer == nil {\n\t\t\tlogger.Error(\"selfcheck: no peer connected\")\n\t\t\tos.Exit(1)\n\t\t}\n")
-		b.WriteString("\t\tsvc := " + role + ".NewService(rt.Egress())\n")
-		b.WriteString("\t\tif !report(\"server\", " + role + ".SelfCheck(ctx, svc, peer)) {\n\t\t\tos.Exit(1)\n\t\t}\n\t\treturn\n\t}\n\n")
+		b.WriteString("\t\tif !report(\"server\", " + role + ".SelfCheck(ctx, svc, peer.ClientID())) {\n\t\t\tos.Exit(1)\n\t\t}\n\t\treturn\n\t}\n\n")
 	}
 	b.WriteString("\t<-ctx.Done()\n}\n")
 
@@ -755,6 +761,30 @@ func renderMain(p *Protocol, role, module, protoDir string) string {
 		fmt.Fprintf(&b, "\nfunc report(title string, checks []%s.Check) bool {\n\tfail := false\n\tfmt.Printf(\"\\n%%s\\n\", title)\n\tfor _, c := range checks {\n\t\tstatus := \"ok\"\n\t\tif c.Err != nil {\n\t\t\tstatus = c.Err.Error()\n\t\t\tfail = true\n\t\t}\n\t\tfmt.Printf(\"  0x%%02X  %%-30s %%s\\n\", c.Cmd, c.Msg, status)\n\t}\n\treturn !fail\n}\n", role)
 	}
 	return b.String()
+}
+
+// commandsFor2 报告本端是否存在入站请求命令。
+func (p *Protocol) commandsFor2(role string) []Command {
+	var out []Command
+	for _, g := range p.groups(role) {
+		out = append(out, p.commandsFor(role, "in-request", g)...)
+	}
+	return out
+}
+
+// periodicFor 返回本端作为发起方的某一组周期命令。
+func (p *Protocol) periodicFor(role, group string) []Command {
+	var out []Command
+	for _, c := range p.Commands {
+		if c.Periodic <= 0 || c.IsReply || c.Group != group {
+			continue
+		}
+		if p.directionOf(c, role) != "out-initiate" {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 func bindCommand(p *Protocol) *Command {
@@ -767,17 +797,33 @@ func bindCommand(p *Protocol) *Command {
 }
 
 // renderGroupHandlerPackage 生成某个分组的业务骨架包。
-func renderGroupHandlerPackage(p *Protocol, role, module, group string) string {
+func renderGroupHandlerPackage(p *Protocol, role, module, protoDir, group string) string {
 	pkg := group
+	periodic := p.periodicFor(role, group)
+	inbound := p.commandsFor(role, "in-request", group)
+
 	var b strings.Builder
 	fmt.Fprintf(&b, "// Package %s 是 %s 组的业务实现。\n", pkg, group)
-	fmt.Fprintf(&b, "package %s\n\nimport (\n\t\"log/slog\"\n\n", pkg)
+	fmt.Fprintf(&b, "package %s\n\nimport (\n", pkg)
+	if len(periodic) > 0 {
+		b.WriteString("\t\"context\"\n")
+	}
+	b.WriteString("\t\"log/slog\"\n\n")
+	fmt.Fprintf(&b, "\t%s %q\n", role, module+"/gen/"+protoDir+"/"+role)
 	fmt.Fprintf(&b, "\t%q\n", p.PkgPath)
-	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/interaction\"\n)\n\n")
-	fmt.Fprintf(&b, "// Handlers 实现 %s 组接口。\ntype Handlers struct {\n\tLog *slog.Logger\n}\n\n", groupAPI(group))
-	fmt.Fprintf(&b, "// New 构造业务实现。\nfunc New(log *slog.Logger) *Handlers { return &Handlers{Log: log} }\n")
+	if len(inbound) > 0 {
+		b.WriteString("\t\"github.com/lucas-sw/prism/pkg/interaction\"\n")
+	}
+	b.WriteString(")\n\n")
 
-	for _, c := range p.commandsFor(role, "in-request", group) {
+	fmt.Fprintf(&b, "// Handlers 实现 %s 组接口。\ntype Handlers struct {\n\tLog *slog.Logger\n\tSvc %s.Service\n}\n\n", groupAPI(group), role)
+	fmt.Fprintf(&b, "// New 构造业务实现。\nfunc New(log *slog.Logger, svc %s.Service) *Handlers { return &Handlers{Log: log, Svc: svc} }\n", role)
+
+	if len(periodic) > 0 {
+		fmt.Fprintf(&b, "\n// 编译期断言：本组周期任务必须由本类型实现。\nvar _ %s.%sTasks = (*Handlers)(nil)\n", role, groupAPI(group))
+	}
+
+	for _, c := range inbound {
 		b.WriteString("\n")
 		if c.NoReply {
 			fmt.Fprintf(&b, "func (h *Handlers) %s(ctx *interaction.Context, req *%s.%s) error {\n\treturn nil\n}\n",
@@ -785,6 +831,17 @@ func renderGroupHandlerPackage(p *Protocol, role, module, group string) string {
 		} else {
 			fmt.Fprintf(&b, "func (h *Handlers) %s(ctx *interaction.Context, req *%s.%s) (*%s.%s, error) {\n\treturn &%s.%s{}, nil\n}\n",
 				c.GoName, p.PkgName, c.GoName, p.PkgName, c.ResType, p.PkgName, c.ResType)
+		}
+	}
+
+	for _, c := range periodic {
+		b.WriteString("\n")
+		fmt.Fprintf(&b, "// Build%s 构造本轮要发送的 %s；返回 nil 表示本轮跳过。\n", c.Name, c.Name)
+		fmt.Fprintf(&b, "func (h *Handlers) Build%s(ctx context.Context) (*%s.%s, error) {\n\treturn &%s.%s{}, nil\n}\n",
+			c.Name, p.PkgName, c.Name, p.PkgName, c.Name)
+		if !c.NoReply && c.ResType != "" {
+			fmt.Fprintf(&b, "\n// On%s 在收到应答或失败后回调。\n", c.ResType)
+			fmt.Fprintf(&b, "func (h *Handlers) On%s(ctx context.Context, ans *%s.%s, err error) {\n}\n", c.ResType, p.PkgName, c.ResType)
 		}
 	}
 	return b.String()
@@ -823,66 +880,94 @@ clean:
 `
 }
 
-// renderTasks 为声明了 periodic 的本端命令生成调度任务。
+// renderTasks 为声明了 periodic 的本端命令生成按 group 组织的任务接口与注册器。
+//
+// 业务在 handler/<group> 里实现 Build<Req>（必选）与 On<Resp>（有应答时），
+// 由生成物把「周期 + 构造 + 发送 + 回执」串起来。
 func renderTasks(p *Protocol, role string) string {
-	var out []Command
-	for _, c := range p.Commands {
-		if c.Periodic <= 0 || c.IsReply {
-			continue
-		}
-		if p.directionOf(c, role) != "out-initiate" {
-			continue
-		}
-		out = append(out, c)
-	}
-	if len(out) == 0 {
+	byGroup := p.periodicByGroup(role)
+	if len(byGroup) == 0 {
 		return ""
 	}
 
 	var b strings.Builder
 	b.WriteString(header(role))
-	b.WriteString("import (\n\t\"context\"\n\t\"sync\"\n\t\"time\"\n\n\t\"github.com/lucas-sw/prism/pkg/interaction\"\n)\n\n")
-	for _, c := range out {
-		fmt.Fprintf(&b, `// %[1]sTask 按 %[2]s 周期触发 %[3]s。
-type %[1]sTask struct {
-	mu   sync.Mutex
-	Send func(context.Context) error
-}
+	b.WriteString("import (\n\t\"context\"\n\t\"time\"\n\n")
+	fmt.Fprintf(&b, "\t%q\n\n", p.PkgPath)
+	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/interaction\"\n")
+	b.WriteString(")\n\n")
 
-func (t *%[1]sTask) Name() string { return %[4]q }
+	for _, entry := range byGroup {
+		g, cmds := entry.group, entry.cmds
+		gn := goName(g)
 
-func (t *%[1]sTask) Interval() time.Duration { return time.Duration(%[5]d) }
+		fmt.Fprintf(&b, "// %sTasks 是 %s 组的周期任务实现，由业务在 handler/%s 中提供。\n", gn, g, g)
+		fmt.Fprintf(&b, "type %sTasks interface {\n", gn)
+		for _, c := range cmds {
+			fmt.Fprintf(&b, "\t// Build%s 构造本轮要发送的 %s；返回 nil 表示本轮跳过。\n", c.Name, c.Name)
+			fmt.Fprintf(&b, "\tBuild%s(ctx context.Context) (*%s, error)\n", c.Name, goType(p, c.Name))
+			if !c.NoReply && c.ResType != "" {
+				fmt.Fprintf(&b, "\t// On%s 在收到应答或失败后回调。\n", c.ResType)
+				fmt.Fprintf(&b, "\tOn%s(ctx context.Context, ans *%s, err error)\n", c.ResType, goType(p, c.ResType))
+			}
+		}
+		b.WriteString("}\n\n")
 
-func (t *%[1]sTask) Run(c *interaction.Context) error {
-	t.mu.Lock()
-	send := t.Send
-	t.mu.Unlock()
-	if send == nil {
-		return nil
-	}
-	return send(c.Ctx())
-}
+		fmt.Fprintf(&b, "// Register%sTasks 把 %s 组的业务实现包装成调度任务。\n", gn, g)
+		fmt.Fprintf(&b, "func Register%sTasks(svc Service, impl %sTasks) []interaction.Task {\n", gn, gn)
+		b.WriteString("\treturn []interaction.Task{\n")
+		for _, c := range cmds {
+			fmt.Fprintf(&b, "\t\tnew%sTask(svc, impl),\n", c.Name)
+		}
+		b.WriteString("\t}\n}\n\n")
 
-`, c.GoName, c.Periodic, c.Name, c.Name, c.Periodic.Nanoseconds())
+		for _, c := range cmds {
+			fmt.Fprintf(&b, "type %sTask struct {\n\tsvc  Service\n\timpl %sTasks\n}\n\n", c.Name, gn)
+			fmt.Fprintf(&b, "func new%sTask(svc Service, impl %sTasks) *%sTask {\n\treturn &%sTask{svc: svc, impl: impl}\n}\n\n",
+				c.Name, gn, c.Name, c.Name)
+			fmt.Fprintf(&b, "func (t *%sTask) Name() string { return %q }\n\n", c.Name, c.Name)
+			fmt.Fprintf(&b, "func (t *%sTask) Interval() time.Duration { return time.Duration(%d) }\n\n", c.Name, c.Periodic.Nanoseconds())
+			fmt.Fprintf(&b, "func (t *%sTask) Run(c *interaction.Context) error {\n", c.Name)
+			fmt.Fprintf(&b, "\treq, err := t.impl.Build%s(c.Ctx())\n", c.Name)
+			b.WriteString("\tif err != nil {\n\t\treturn err\n\t}\n")
+			b.WriteString("\tif req == nil {\n\t\treturn nil // 本轮跳过\n\t}\n")
+			if c.NoReply || c.ResType == "" {
+				fmt.Fprintf(&b, "\treturn t.svc.%s().%s(c.Ctx(), req)\n}\n\n", gn, c.Name)
+				continue
+			}
+			fmt.Fprintf(&b, "\tans, err := t.svc.%s().%s(c.Ctx(), req)\n", gn, c.Name)
+			fmt.Fprintf(&b, "\tt.impl.On%s(c.Ctx(), ans, err)\n", c.ResType)
+			b.WriteString("\treturn err\n}\n\n")
+		}
 	}
 	return b.String()
 }
 
-func periodicCommands(p *Protocol, role string) []Command {
-	var out []Command
-	for _, c := range p.Commands {
-		if c.Periodic > 0 && !c.IsReply && p.directionOf(c, role) == "out-initiate" {
-			out = append(out, c)
+// periodicGroups 是按 group 分组的周期命令。
+type periodicGroup struct {
+	group string
+	cmds  []Command
+}
+
+// periodicByGroup 返回本端作为发起方的周期命令，按 group 分组。
+func (p *Protocol) periodicByGroup(role string) []periodicGroup {
+	var out []periodicGroup
+	for _, g := range p.groups(role) {
+		var cmds []Command
+		for _, c := range p.Commands {
+			if c.Periodic <= 0 || c.IsReply {
+				continue
+			}
+			if c.Group != g || p.directionOf(c, role) != "out-initiate" {
+				continue
+			}
+			cmds = append(cmds, c)
+		}
+		if len(cmds) > 0 {
+			out = append(out, periodicGroup{group: g, cmds: cmds})
 		}
 	}
 	return out
-}
-
-func taskVar(c Command) string {
-	if c.GoName == "" {
-		return "task"
-	}
-	return strings.ToLower(c.GoName[:1]) + c.GoName[1:] + "Task"
 }
 
 func hasPeriodic(p *Protocol) bool {
@@ -923,21 +1008,18 @@ func renderSelfCheck(p *Protocol, role string) string {
 	b.WriteString(header(role))
 	b.WriteString("import (\n\t\"context\"\n\n")
 	fmt.Fprintf(&b, "\t%q\n", p.PkgPath)
-	if role == "server" {
-		b.WriteString("\t\"github.com/lucas-sw/prism/pkg/session\"\n")
-	}
 	b.WriteString(")\n\n")
 	b.WriteString("// Check 是一条命令的自检结果。\ntype Check struct {\n\tCmd uint32\n\tMsg string\n\tErr error\n}\n\n")
 
 	if role == "server" {
-		b.WriteString("// SelfCheck 逐条发送本端可发起的命令（需已存在对端）。\nfunc SelfCheck(ctx context.Context, svc Service, peer *session.Peer) []Check {\n\tvar out []Check\n")
+		b.WriteString("// SelfCheck 逐条发送本端可发起的命令（对端以 clientID 定位）。\nfunc SelfCheck(ctx context.Context, svc Service, clientID string) []Check {\n\tvar out []Check\n\ttarget := svc.To(clientID)\n")
 	} else {
 		b.WriteString("// SelfCheck 逐条发送本端可发起的命令。\nfunc SelfCheck(ctx context.Context, svc Service) []Check {\n\tvar out []Check\n")
 	}
 	for _, c := range cmds {
 		call := fmt.Sprintf("svc.%s().%s(ctx, &%s.%s{})", groupAPI(c.Group), c.GoName, p.PkgName, c.GoName)
 		if role == "server" {
-			call = fmt.Sprintf("svc.%s().%s(ctx, peer, &%s.%s{})", groupAPI(c.Group), c.GoName, p.PkgName, c.GoName)
+			call = fmt.Sprintf("target.%s().%s(ctx, &%s.%s{})", groupAPI(c.Group), c.GoName, p.PkgName, c.GoName)
 		}
 		if c.NoReply {
 			fmt.Fprintf(&b, "\tout = append(out, Check{0x%02X, %q, %s})\n", c.Code, c.GoName, call)
@@ -947,13 +1029,4 @@ func renderSelfCheck(p *Protocol, role string) string {
 	}
 	b.WriteString("\treturn out\n}\n")
 	return b.String()
-}
-
-// periodicCall 返回周期任务的两行调用体（不含缩进）。
-func periodicCall(p *Protocol, c Command, ctxVar string) [2]string {
-	call := fmt.Sprintf("svc.%s().%s(%s, &%s.%s{})", groupAPI(c.Group), c.GoName, ctxVar, p.PkgName, c.GoName)
-	if c.NoReply {
-		return [2]string{"return " + call, "}"}
-	}
-	return [2]string{"_, err := " + call, "return err"}
 }

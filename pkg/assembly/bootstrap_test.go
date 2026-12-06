@@ -86,7 +86,7 @@ func TestBanner(t *testing.T) {
 	cfg, _ := Parse([]byte(emptyConfig))
 	cfg.Service.Addr = "127.0.0.1:0"
 
-	_, err := Build(cfg, Blueprint{
+	rt, err := Build(cfg, Blueprint{
 		Protocol: newStub(0x80, 0x00),
 		Logger:   slog.New(slog.NewTextHandler(&buf, nil)),
 		Handlers: map[uint32]interaction.Handler{0x00: func(*interaction.Context) error { return nil }},
@@ -94,6 +94,13 @@ func TestBanner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// banner 在 Start 时打印：此时入站表已注册，命令数才准确。
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := rt.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Shutdown(context.Background()) }()
 	line := buf.String()
 	for _, want := range []string{"banner", "app=svc", "role=server", "commands=1", "hook=slog", "steps=5"} {
 		if !strings.Contains(line, want) {
