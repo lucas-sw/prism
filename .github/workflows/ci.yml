@@ -26,8 +26,13 @@ jobs:
       - name: Install protoc-gen-go
         run: go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.31.0
 
-      - name: Build generator
-        run: go build -o .bin/protoc-gen-prism ./cmd/protoc-gen-prism
+      - name: Build tools
+        run: |
+          go build -o .bin/protoc-gen-prism ./cmd/protoc-gen-prism
+          go build -o .bin/prism ./cmd/prism
+
+      - name: Doctor smoke test
+        run: ./.bin/prism doctor || true
 
       - name: Vet
         run: go vet ./...

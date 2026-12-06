@@ -2,7 +2,7 @@
 GOCACHE ?= /tmp/gocache-prism
 BIN     := .bin
 
-.PHONY: all build test arch plugin clean
+.PHONY: all build test arch plugin cli doctor clean
 
 all: build test
 
@@ -21,6 +21,16 @@ plugin: $(BIN)/protoc-gen-prism
 $(BIN)/protoc-gen-prism: $(wildcard cmd/protoc-gen-prism/*.go) go.mod
 	@mkdir -p $(BIN)
 	GOCACHE=$(GOCACHE) go build -o $@ ./cmd/protoc-gen-prism
+
+# prism CLI：环境自检
+cli: $(BIN)/prism
+
+$(BIN)/prism: $(wildcard cmd/prism/*.go) go.mod
+	@mkdir -p $(BIN)
+	GOCACHE=$(GOCACHE) go build -o $@ ./cmd/prism
+
+doctor: $(BIN)/prism
+	@$(BIN)/prism doctor
 
 clean:
 	rm -rf $(BIN)

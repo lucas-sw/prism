@@ -16,7 +16,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Tests](https://img.shields.io/badge/tests-8%20packages%20passing-brightgreen)]()
 
-[快速开始](#快速开始) · [架构](#架构设计) · [示例](#示例ogcp) · [观测面板](#观测面板) · [设计取舍](#设计取舍)
+[安装](docs/INSTALL.md) · [快速开始](#快速开始) · [架构](#架构设计) · [示例](#示例ogcp) · [观测面板](#观测面板) · [设计取舍](#设计取舍)
 
 </div>
 
@@ -27,6 +27,17 @@
 <br>
 <sub>内置观测面板 · 请求与应答同行 · 实时 JSON 载荷 · 收发时间与 RTT · 心跳曲线</sub>
 </div>
+
+---
+
+## 30 秒安装
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/lucas-sw/prism/main/scripts/install.sh | bash
+prism doctor    # 检查环境，缺什么给什么修复命令
+```
+
+需要 **Go 1.21+** 与 **protoc 3.21+**，无其他依赖。详见 [安装指南](docs/INSTALL.md)。
 
 ---
 
@@ -169,6 +180,14 @@ socket ──► L1.Split          // 剥长度前缀，交出完整帧体
 ---
 
 ## 快速开始
+
+环境准备见 [安装指南](docs/INSTALL.md)，或直接：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/lucas-sw/prism/main/scripts/install.sh | bash
+```
+
+本地克隆体验示例：
 
 ```bash
 git clone git@github.com:lucas-sw/prism.git
@@ -337,7 +356,10 @@ prism/
 ├── internal/
 │   ├── ui/             观测面板（含内嵌前端）
 │   └── arch/           分层依赖断言
-├── cmd/protoc-gen-prism/   代码生成器
+├── cmd/
+│   ├── prism/              CLI：doctor / version
+│   └── protoc-gen-prism/   代码生成器
+├── scripts/install.sh      一键安装
 ├── example/ogcp-{server,client}/
 └── docs/ARCHITECTURE.md
 ```
@@ -345,6 +367,9 @@ prism/
 ## 命令
 
 ```bash
+prism doctor   # 环境自检，缺失项给出修复命令
+prism doctor -install   # 自动补齐
+
 make plugin    # 构建生成器
 make build     # 编译框架
 make test      # go test ./... -race
