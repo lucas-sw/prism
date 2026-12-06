@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sync"
 
+	appdb "example.com/agri-server/db"
 	server "example.com/agri-server/gen/agri/server"
 )
 
@@ -14,6 +15,7 @@ import (
 var (
 	Log *slog.Logger
 	Svc server.Service
+	DB  *appdb.Store
 )
 
 var (
@@ -25,6 +27,7 @@ var (
 type Options struct {
 	Log *slog.Logger
 	Svc server.Service
+	DB  *appdb.Store
 }
 
 // Init 在服务启动任何协程之前完成域内全局对象的唯一一次初始化。
@@ -43,6 +46,7 @@ func Init(opts Options) error {
 		}
 		Log = opts.Log
 		Svc = opts.Svc
+		DB = opts.DB
 		initErr = initUser()
 	})
 	if !called {

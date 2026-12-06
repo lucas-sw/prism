@@ -1,0 +1,33 @@
+-- 智慧农业：节点台账、环境采样、告警
+CREATE TABLE IF NOT EXISTS nodes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    node_id TEXT NOT NULL UNIQUE,
+    site TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    firmware TEXT NOT NULL DEFAULT '',
+    online INTEGER NOT NULL DEFAULT 0,
+    last_seen_ms INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS samples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    node_id TEXT NOT NULL,
+    temp_c REAL NOT NULL DEFAULT 0,
+    humidity REAL NOT NULL DEFAULT 0,
+    soil_moisture REAL NOT NULL DEFAULT 0,
+    light_lux INTEGER NOT NULL DEFAULT 0,
+    co2_ppm INTEGER NOT NULL DEFAULT 0,
+    sampled_at_ms INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_samples_node ON samples (node_id, sampled_at_ms);
+
+CREATE TABLE IF NOT EXISTS alarms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    node_id TEXT NOT NULL,
+    code TEXT NOT NULL,
+    level TEXT NOT NULL DEFAULT '',
+    value REAL NOT NULL DEFAULT 0,
+    happened_at_ms INTEGER NOT NULL DEFAULT 0
+);

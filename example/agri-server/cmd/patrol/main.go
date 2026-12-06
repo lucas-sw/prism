@@ -2,8 +2,10 @@
 package main
 
 import (
-	appp "example.com/agri-server/p"
 	"context"
+	appdb "example.com/agri-server/db"
+	appddl "example.com/agri-server/ddl"
+	appp "example.com/agri-server/p"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -12,11 +14,12 @@ import (
 	"syscall"
 	"time"
 
+	"example.com/agri-pb/agri"
 	server "example.com/agri-server/gen/agri/server"
 	handlerSession "example.com/agri-server/handler/session"
 	handlerTelemetry "example.com/agri-server/handler/telemetry"
-	"example.com/agri-pb/agri"
 	"github.com/lucas-sw/prism/pkg/assembly"
+	pkgdb "github.com/lucas-sw/prism/pkg/db"
 )
 
 func main() {
@@ -45,7 +48,28 @@ func main() {
 
 	svc = server.NewService(rt.PeerConn, rt.Egress())
 
-	if err := appp.Init(appp.Options{Log: logger, Svc: svc}); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	rawDB, err := pkgdb.Open(cfg.DB.DSN,
+		pkgdb.WithLogger(logger),
+		pkgdb.WithLogSQL(cfg.DB.LogSQL),
+		pkgdb.WithSlowThreshold(cfg.DB.SlowThresholdDuration),
+		pkgdb.WithMaxReadConns(cfg.DB.MaxReadConns),
+		pkgdb.WithBusyTimeout(cfg.DB.BusyTimeoutDuration),
+	)
+	if err != nil {
+		logger.Error("open db", "err", err)
+		os.Exit(1)
+	}
+	if err := rawDB.Migrate(ctx, appddl.FS); err != nil {
+		logger.Error("migrate", "err", err)
+		os.Exit(1)
+	}
+	dbStore := appdb.New(rawDB)
+	defer func() { _ = dbStore.Close() }()
+
+	if err := appp.Init(appp.Options{Log: logger, Svc: svc, DB: dbStore}); err != nil {
 		logger.Error("p init", "err", err)
 		os.Exit(1)
 	}
@@ -60,8 +84,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 	if err := rt.Start(ctx); err != nil {
 		logger.Error("start", "err", err)
 		os.Exit(1)

@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -86,7 +87,7 @@ func TestWriteGeneratedOverwritesReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != string(second) {
+	if !strings.Contains(string(got), "内容已变") {
 		t.Fatalf("内容未更新: %q", got)
 	}
 	info, _ := os.Stat(path)

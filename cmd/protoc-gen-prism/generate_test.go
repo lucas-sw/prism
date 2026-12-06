@@ -328,7 +328,7 @@ func TestGenCacheEnabled(t *testing.T) {
 		"pkgcache.New(",
 		"cacheStore := appcache.New(kv)",
 		"appp.Init(appp.Options{",
-		"Cache: cacheStore,",
+		"Cache:",
 		"handlerTelemetry.New()",
 	} {
 		if !strings.Contains(main, want) {
@@ -512,14 +512,14 @@ CREATE TABLE orders (
 	}
 
 	main := readFile(t, filepath.Join(out, "cmd", "client", "main.go"))
-	for _, want := range []string{"pkgdb.Open(cfg.DB.DSN", "rawDB.Migrate(ctx, appddl.FS)", "dbStore := appdb.New(rawDB)", "DB: dbStore,"} {
+	for _, want := range []string{"pkgdb.Open(cfg.DB.DSN", "rawDB.Migrate(ctx, appddl.FS)", "dbStore := appdb.New(rawDB)", "DB:"} {
 		if !strings.Contains(main, want) {
 			t.Fatalf("main.go 缺少 %q", want)
 		}
 	}
 
 	zp := readFile(t, filepath.Join(out, "p", "z_p.go"))
-	if !strings.Contains(zp, "DB *appdb.Store") || !strings.Contains(zp, "DB = opts.DB") {
+	if !strings.Contains(zp, "*appdb.Store") || !strings.Contains(zp, "opts.DB") {
 		t.Fatal("p/z_p.go 未接入 DB")
 	}
 

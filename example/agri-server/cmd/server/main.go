@@ -12,12 +12,15 @@ import (
 	"syscall"
 	"time"
 
+	appdb "example.com/agri-server/db"
+	appddl "example.com/agri-server/ddl"
 	server "example.com/agri-server/gen/agri/server"
-	"github.com/lucas-sw/prism/pkg/assembly"
-	"github.com/lucas-sw/prism/pkg/session"
 	handlerSession "example.com/agri-server/handler/session"
 	handlerTelemetry "example.com/agri-server/handler/telemetry"
 	appp "example.com/agri-server/p"
+	"github.com/lucas-sw/prism/pkg/assembly"
+	pkgdb "github.com/lucas-sw/prism/pkg/db"
+	"github.com/lucas-sw/prism/pkg/session"
 )
 
 func main() {
@@ -38,6 +41,9 @@ func main() {
 		cfg.UI.Enabled = false
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	rt, err := assembly.Build(cfg, assembly.Blueprint{
 		Protocol:  server.Protocol{},
 		SetupPeer: server.RegisterSeq,
@@ -52,9 +58,28 @@ func main() {
 
 	svc := server.NewService(rt.PeerConn, rt.Egress())
 
+	rawDB, err := pkgdb.Open(cfg.DB.DSN,
+		pkgdb.WithLogger(logger),
+		pkgdb.WithLogSQL(cfg.DB.LogSQL),
+		pkgdb.WithSlowThreshold(cfg.DB.SlowThresholdDuration),
+		pkgdb.WithMaxReadConns(cfg.DB.MaxReadConns),
+		pkgdb.WithBusyTimeout(cfg.DB.BusyTimeoutDuration),
+	)
+	if err != nil {
+		logger.Error("open db", "err", err)
+		os.Exit(1)
+	}
+	if err := rawDB.Migrate(ctx, appddl.FS); err != nil {
+		logger.Error("migrate", "err", err)
+		os.Exit(1)
+	}
+	dbStore := appdb.New(rawDB)
+	defer func() { _ = dbStore.Close() }()
+
 	if err := appp.Init(appp.Options{
 		Log: logger,
 		Svc: svc,
+		DB:  dbStore,
 	}); err != nil {
 		logger.Error("p init", "err", err)
 		os.Exit(1)
@@ -70,9 +95,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	if err := rt.Start(ctx); err != nil {
 		logger.Error("start", "err", err)
 		os.Exit(1)
@@ -86,7 +108,10 @@ func main() {
 	if *selfcheck {
 		var peer *session.Peer
 		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-			if ps := rt.Peers(); len(ps) > 0 { peer = ps[0]; break }
+			if ps := rt.Peers(); len(ps) > 0 {
+				peer = ps[0]
+				break
+			}
 		}
 		if peer == nil {
 			logger.Error("selfcheck: no peer connected")

@@ -19,6 +19,11 @@ level = "info"
 [ui]
 addr = "127.0.0.1:9401"
 
+[db]
+enabled  = true
+log_sql  = true
+slow_threshold = "100ms"
+
 # ---------- 会话 ----------
 
 # 节点注册：node_id 即连接身份

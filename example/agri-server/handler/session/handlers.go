@@ -2,6 +2,7 @@
 package session
 
 import (
+	appdb "example.com/agri-server/db"
 	appp "example.com/agri-server/p"
 	"sync"
 	"time"
@@ -12,19 +13,18 @@ import (
 
 // Node 是云端维护的节点台账。
 type Node struct {
-	ID        string
-	Site      string
-	Model     string
-	Firmware  string
-	Online    bool
-	UptimeS   uint32
+	ID           string
+	Site         string
+	Model        string
+	Firmware     string
+	Online       bool
+	UptimeS      uint32
 	RegisteredAt time.Time
-	LastSeen  time.Time
+	LastSeen     time.Time
 }
 
 // Handlers 实现 Session 组接口。
 type Handlers struct {
-
 	mu    sync.RWMutex
 	nodes map[string]*Node
 }
@@ -48,6 +48,24 @@ func (h *Handlers) RegisterReq(c *interaction.Context, req *agri.RegisterReq) (*
 	n.LastSeen = time.Now()
 	h.mu.Unlock()
 
+	// 台账落库：已存在则更新，否则插入
+	nowMs := time.Now().UnixMilli()
+	if cur, ok, err := appp.DB.Nodes.Query().
+		Where(appdb.NodesCol.NodeId.Eq(req.NodeId)).
+		First(c.Ctx()); err == nil && ok {
+		_, _ = appp.DB.Nodes.Update().
+			SetSite(req.Site).SetModel(req.Model).SetFirmware(req.Firmware).
+			SetOnline(1).SetLastSeenMs(nowMs).
+			Where(appdb.NodesCol.Id.Eq(cur.Id)).Exec(c.Ctx())
+	} else {
+		if _, err := appp.DB.Nodes.Insert(c.Ctx(), &appdb.Nodes{
+			NodeId: req.NodeId, Site: req.Site, Model: req.Model, Firmware: req.Firmware,
+			Online: 1, LastSeenMs: nowMs, CreatedAtMs: nowMs,
+		}); err != nil {
+			appp.Log.Warn("节点台账落库失败", "node", req.NodeId, "err", err)
+		}
+	}
+
 	appp.Log.Info("业务: 节点接入", "node", req.NodeId, "site", req.Site,
 		"model", req.Model, "fw", req.Firmware, "online", h.OnlineCount())
 	return &agri.RegisterAns{Accepted: true, SampleIntervalS: 5, ReportIntervalS: 30}, nil
@@ -63,6 +81,13 @@ func (h *Handlers) HeartbeatReq(c *interaction.Context, req *agri.HeartbeatReq) 
 	}
 	pending := 0
 	h.mu.Unlock()
+
+	// 心跳刷新台账
+	_, _ = appp.DB.Nodes.Update().
+		SetLastSeenMs(time.Now().UnixMilli()).
+		SetOnline(1).
+		Where(appdb.NodesCol.NodeId.Eq(req.NodeId)).Exec(c.Ctx())
+
 	return &agri.HeartbeatAns{
 		ServerTime:      now(),
 		CommandsPending: uint32(pending),

@@ -317,7 +317,7 @@ func (d *DB) logSQLf(op, sqlText string, args []any, dur time.Duration, err erro
 	if !d.opts.logSQL && !slow && err == nil {
 		return
 	}
-	attrs := []any{"op", op, "sql", sqlText, "duration", dur.String()}
+	attrs := []any{"op", op, "sql", oneLine(sqlText), "duration", dur.String()}
 	if len(args) > 0 {
 		attrs = append(attrs, "args", formatArgs(args))
 	}
@@ -332,6 +332,25 @@ func (d *DB) logSQLf(op, sqlText string, args []any, dur time.Duration, err erro
 		return
 	}
 	d.opts.logger.Info("sql", attrs...)
+}
+
+// oneLine 把多行 SQL 压成一行，避免日志跨行打散。
+func oneLine(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	space := false
+	for _, r := range s {
+		if r == '\n' || r == '\r' || r == '\t' {
+			space = true
+			continue
+		}
+		if space && b.Len() > 0 {
+			b.WriteByte(' ')
+			space = false
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // formatArgs 只在真正需要日志时才格式化参数。

@@ -41,19 +41,17 @@ func (d *DB) Migrate(ctx context.Context, fsys fs.FS) error {
 
 	for _, name := range files {
 		if applied[name] {
-			d.logSQLf("DDL", name, nil, 0, nil, "status", "skipped")
+			d.logSQLf("DDL", "", nil, 0, nil, "file", name, "status", "skipped")
 			continue
 		}
 		body, err := fs.ReadFile(fsys, name)
 		if err != nil {
 			return fmt.Errorf("prism/db: migrate: read %s: %w", name, err)
 		}
-		start := time.Now()
 		if err := d.applyOne(ctx, name, string(body)); err != nil {
-			d.logSQLf("DDL", name, nil, time.Since(start), err, "status", "failed")
+			d.logSQLf("DDL", "", nil, 0, err, "file", name, "status", "failed")
 			return err
 		}
-		d.logSQLf("DDL", string(body), nil, time.Since(start), nil, "file", name, "status", "applied")
 	}
 	return nil
 }
@@ -66,10 +64,13 @@ func (d *DB) applyOne(ctx context.Context, name, body string) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	for _, stmt := range splitStatements(body) {
+	for i, stmt := range splitStatements(body) {
+		start := time.Now()
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("prism/db: migrate %s: %w", name, err)
 		}
+		// 逐条 DDL 打印，便于确认建表细节
+		d.logSQLf("DDL", stmt, nil, time.Since(start), nil, "file", name, "stmt", i+1, "status", "applied")
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO _prism_migrations (version, applied_at) VALUES (?, ?)`,

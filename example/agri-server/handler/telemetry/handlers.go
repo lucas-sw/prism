@@ -2,6 +2,7 @@
 package telemetry
 
 import (
+	appdb "example.com/agri-server/db"
 	appp "example.com/agri-server/p"
 	"sync"
 
@@ -11,17 +12,16 @@ import (
 
 // 环境阈值：农业场景的默认判据。
 const (
-	tempHighC     = 32.0
-	tempLowC      = 12.0
-	soilDryRatio  = 0.30
-	co2HighPPM    = 1200
-	lightHighLux  = 60000
+	tempHighC    = 32.0
+	tempLowC     = 12.0
+	soilDryRatio = 0.30
+	co2HighPPM   = 1200
+	lightHighLux = 60000
 )
 
 // Handlers 实现 Telemetry 组接口。
 type Handlers struct {
-
-	mu    sync.RWMutex
+	mu     sync.RWMutex
 	latest map[string]*agri.SampleReq
 	alarms map[string]int
 }
@@ -43,6 +43,19 @@ func (h *Handlers) SampleReq(c *interaction.Context, req *agri.SampleReq) (*agri
 	h.latest[req.NodeId] = req
 	h.mu.Unlock()
 
+	// 采样落库
+	if _, err := appp.DB.Samples.Insert(c.Ctx(), &appdb.Samples{
+		NodeId:       req.NodeId,
+		TempC:        float64(req.TempC),
+		Humidity:     float64(req.Humidity),
+		SoilMoisture: float64(req.SoilMoisture),
+		LightLux:     int64(req.LightLux),
+		Co2Ppm:       int64(req.Co2Ppm),
+		SampledAtMs:  int64(req.SampledAt.GetMillis()),
+	}); err != nil {
+		appp.Log.Warn("采样落库失败", "node", req.NodeId, "err", err)
+	}
+
 	action, dur := evaluate(req)
 	appp.Log.Info("业务: 环境采样",
 		"node", req.NodeId,
@@ -57,6 +70,16 @@ func (h *Handlers) AlarmReq(c *interaction.Context, req *agri.AlarmReq) error {
 	h.mu.Lock()
 	h.alarms[req.Code]++
 	h.mu.Unlock()
+
+	if _, err := appp.DB.Alarms.Insert(c.Ctx(), &appdb.Alarms{
+		NodeId:       req.NodeId,
+		Code:         req.Code,
+		Level:        req.Level,
+		Value:        float64(req.Value),
+		HappenedAtMs: int64(req.HappenedAt.GetMillis()),
+	}); err != nil {
+		appp.Log.Warn("告警落库失败", "node", req.NodeId, "err", err)
+	}
 	appp.Log.Warn("业务: 告警",
 		"node", req.NodeId, "code", req.Code, "level", req.Level, "value", req.Value)
 	return nil
