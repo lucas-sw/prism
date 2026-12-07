@@ -58,16 +58,52 @@ apps/collector/
         └── service.go                              [首次]
 ```
 
-**展开到方法级**（service 侧，用户扩展点）：
+**展开到方法级**（两侧的职责差异）：
 
 ```text
 apps/collector/
-└── service/
+├── controller/                       # 生成器所有：消息转发与编排，薄
+│   └── telemetry/
+│       └── controller.go             # 校验 → 转换 → 调 1..N 个 service → 组装响应
+└── service/                          # 用户所有：业务实现，可自由拆文件
     └── telemetry/
-        ├── service.go        # [首次] 生成：type Service struct{} + 各方法空实现
-        ├── report.go         # [用户] 自建：把 ReportReq 的实现拆到这里
-        └── store.go          # [用户] 自建：本 group 私有的存储辅助
+        ├── service.go                # [首次] 生成：type Service + 各方法空实现（返回未实现错误）
+        ├── report.go                 # [用户] 自建：把 ReportReq 的业务拆到这里
+        └── store.go                  # [用户] 自建：本 group 私有的存储辅助
 ```
+
+**`controller` 只做转发（生成，用户不写）**：
+
+```go
+// apps/collector/controller/telemetry/controller.go
+func (c *Controller) ReportReq(ctx *interaction.Context, req *collectorpb.ReportReq) (*collectorpb.ReportAns, error) {
+    if req.GetDeviceId() == "" {                       // 协议层校验
+        return &collectorpb.ReportAns{Accepted: false, Reason: "device_id 为空"}, nil
+    }
+    res, err := c.svc.Report(ctx.Ctx(), req.GetDeviceId(), req.GetTempC())  // 交给业务
+    if err != nil {
+        return nil, err
+    }
+    return &collectorpb.ReportAns{Accepted: res.Accepted, Reason: res.Reason}, nil
+}
+```
+
+**`service` 是纯业务（用户写，不认识 proto 与 interaction）**：
+
+```go
+// apps/collector/service/telemetry/service.go
+type Service struct{ store *Store }
+
+func (s *Service) Report(ctx context.Context, deviceID string, tempC float64) (Result, error) {
+    if tempC > 200 {
+        return Result{Accepted: false, Reason: "温度超出量程"}, nil
+    }
+    return Result{Accepted: true}, s.store.Save(ctx, deviceID, tempC)
+}
+```
+
+> 这样 controller 是「协议 → 业务」的唯一转换点，service 可脱离协议单测。
+> 一个 controller 方法也可以编排本 app 的多个 service（如 `telemetry.Save` + `rule.Check`）。
 
 ## 3. 阶段一：`prism init` 之后
 

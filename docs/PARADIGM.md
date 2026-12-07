@@ -50,9 +50,9 @@ apps/<app>/
 ├── api.go          [生成] 对外强类型 interface + impler（组合各 group controller）
 ├── deps_gen.go     [生成] 本 app 需要的跨服契约（由 depends 决定）
 ├── controller/
-│   └── <group>/    [生成] 协议入口、参数适配与校验，调用 service/<group>
+│   └── <group>/    [生成] 消息转发与编排：校验 → 转换 → 调 1..N 个 service
 └── service/
-    └── <group>/    [用户·首次] 业务实现；空实现必须返回「未实现」错误
+    └── <group>/    [用户·首次] 业务实现；不依赖 proto 与 interaction.Context
 ```
 
 ### 所有权与生成规则
@@ -74,6 +74,78 @@ apps/<app>/
 2. `service/` 下有且仅有这 N 个 group，且每个方法都有空实现；
 3. `api.go` 的 interface 与 impler 完整组合这 N 个 group；
 4. `app_gen.go` 完整构造并注册这 N 个 group。
+
+### 各层职责与边界
+
+借鉴 GoFrame 的分层思路，但保留 prism 的 proto 驱动特性：
+
+| 层 | 职责 | 允许 | 禁止 |
+| --- | --- | --- | --- |
+| **`controller/<group>/`** | **消息转发与编排**：接收解码后的 proto 消息 → 参数校验 → 转换 → 调用 1..N 个 `service` → 组装 proto 响应 | 校验、转换、编排多个 service、错误码映射 | 写业务规则、碰 DB、跨 group 直接调用 |
+| **`service/<group>/`** | **业务实现**：用户自己的模块，可再拆多文件/子包 | 任意业务逻辑、调 `pkg/*`（cache/db）、调用其他 app 的 `API` | import `controller`、依赖 `interaction.Context`、依赖 proto 消息（建议） |
+| **`api.go`** | 对本 app 外部的**契约**：interface + DTO | 只放接口与数据结构 | 放实现 |
+| **`app_gen.go`** | 机械装配 | 构造、注入、注册 | 业务逻辑 |
+| **`app.go`** | 生命周期 | `API()/Start()/Stop()`、自定义依赖 | 编排 |
+
+关键约束：**`service` 层不依赖框架的 `interaction.Context`**，只接收标准 `context.Context` 与普通参数。这样业务逻辑可以脱离协议单测：
+
+```go
+// controller/<group>/controller.go（生成器所有，薄转发）
+func (c *Controller) ReportReq(ctx *interaction.Context, req *devicepb.ReportReq) (*devicepb.ReportAns, error) {
+    // 1. 入参校验（协议层职责）
+    if req.GetDeviceId() == "" {
+        return &devicepb.ReportAns{Accepted: false, Reason: "device_id 为空"}, nil
+    }
+    // 2. 转成业务层的普通参数
+    res, err := c.svc.Report(ctx.Ctx(), req.GetDeviceId(), req.GetTempC())
+    // 3. 业务结果 → 协议响应
+    if err != nil {
+        return nil, err
+    }
+    return &devicepb.ReportAns{Accepted: res.Accepted, Reason: res.Reason}, nil
+}
+```
+
+```go
+// service/<group>/service.go（用户所有，纯业务）
+type Service struct{ /* 用户自定义依赖 */ }
+
+func (s *Service) Report(ctx context.Context, deviceID string, tempC float64) (Result, error) {
+    // 这里不出现 proto、不出现 interaction.Context，可直接单测
+}
+```
+
+### controller 组合多个 service（编排）
+
+一个 controller 方法可以编排本 app 内多个 group 的 service：
+
+```go
+// controller/telemetry/controller.go
+func (c *Controller) ReportReq(ctx *interaction.Context, req *devicepb.ReportReq) (*devicepb.ReportAns, error) {
+    // 落地存储 + 触发规则 + 通知另一个 app
+    if err := c.telemetry.Save(ctx.Ctx(), req.GetDeviceId(), req.GetTempC()); err != nil {
+        return nil, err
+    }
+    if res, err := c.rule.Check(ctx.Ctx(), req.GetDeviceId(), req.GetTempC()); err == nil && res.Alert {
+        _ = c.deps.Apps.Notifier.API()... // 跨 app 通过 Deps 注入的契约调用
+    }
+    return &devicepb.ReportAns{Accepted: true}, nil
+}
+```
+
+这是 controller 作为**编排层**的价值：协议细节止步于此，下游 service 只认业务参数。
+
+### 与 GoFrame 的对照
+
+| GoFrame | prism 对应 | 说明 |
+| --- | --- | --- |
+| `api/`（接口 + 入参出参） | `api.go` + `protocol/<proto>/` | 入参出参由 proto 承担，不重复定义 |
+| `controller/` | `controller/<group>/` | 同为薄转发，语义一致 |
+| `service/`（接口） + `logic/`（实现） | **合并为 `service/<group>/`** | 我们是单团队单服务，接口层收益低；需要接口时用户在 service 内自建 |
+| `model/` | 用户按需在 `service/<group>/` 内自建 | 不预生成空抽屉 |
+| `dao/` | 用户按需 + `pkg/db` | 同上 |
+
+> 差异点：GoFrame 的 `service` 是接口、`logic` 是实现；prism 直接让 `service` 承载实现，少一层样板。若后续需要 mock，在 `service/<group>/` 内自行抽象接口即可。
 
 ## 4. 契约文件规范（`config/*.toml`）
 
