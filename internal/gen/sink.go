@@ -63,12 +63,28 @@ func runProtoc(protoPath, descPath string) error {
 }
 
 // scanFacades 用 AST 扫描 services/<name>/api.go 的对外方法。
-func scanFacades(root string, services []ir.Service) ([]ir.Facade, error) {
+//
+// overlay 是「本次生成即将写入」的文件内容（相对路径 → 源码）。
+// 首次生成时 api.go 还没落盘，必须从内存里读，否则门面永远为空，
+// 只有第二次 gen 才能看到 p.<Service>。
+func scanFacades(root string, services []ir.Service, overlay map[string][]byte) ([]ir.Facade, error) {
 	var out []ir.Facade
 	fset := token.NewFileSet()
 	for _, svc := range services {
-		path := filepath.Join(root, "services", svc.Name, "api.go")
-		file, err := parser.ParseFile(fset, path, nil, 0)
+		rel := filepath.Join("services", svc.Name, "api.go")
+		path := filepath.Join(root, rel)
+		// 磁盘优先：已存在的手写 api.go 才是真相；
+		// 只有首次生成（文件尚未落盘）才用本次内存里的骨架。
+		//
+		// src 必须是 any 而不是 []byte：typed nil 装进接口后不等于 nil，
+		// parser 会把它当成 0 字节源码并报 EOF。
+		var src any
+		if _, statErr := os.Stat(path); statErr != nil {
+			if b, ok := overlay[filepath.ToSlash(rel)]; ok {
+				src = b
+			}
+		}
+		file, err := parser.ParseFile(fset, path, src, 0)
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue

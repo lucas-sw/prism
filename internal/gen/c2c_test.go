@@ -471,7 +471,7 @@ func NewAPI(impl *Logic) *API {
 // Version 返回服务版本。
 func (a *API) Version() string { return "v1" }
 
-// Smoke 调用另一个服务并验证缓存并发安全（由 main 触发）。
+// Smoke 调用另一个服务并验证本服务 cache 的并发安全（由 main 触发）。
 func (a *API) Smoke() string {
 	p.EchoServer.Notify("dev-1")
 	v := p.EchoServer.Version()
@@ -482,9 +482,8 @@ func (a *API) Smoke() string {
 		go func(n int) {
 			defer wg.Done()
 			key := fmt.Sprintf("k%d", n)
-			p.Cache.Set(key, "v")
-			_, _ = p.Cache.Get(key)
-			p.Cache.Delete(key)
+			a.impl.Store.Save(key, "v")
+			_, _ = a.impl.Store.Load(key)
 		}(i)
 	}
 	wg.Wait()

@@ -50,17 +50,39 @@ func Run(root string) error {
 		return err
 	}
 
-	// ④ 扫描 services/*/api.go，得到对外接口。
-	facades, err := scanFacades(root, proj.Services)
+	// ④ 先发射 pb 与骨架：骨架产出的 services/*/api.go 是门面扫描的输入。
+	var files []emitter.Artifact
+	for _, e := range []emitter.Emitter{emitter.PbEmitter{}, emitter.SkeletonEmitter{Descs: p.Descs}} {
+		got, err := p.emitOne(proj, e)
+		if err != nil {
+			return err
+		}
+		files = append(files, got...)
+	}
+
+	// ⑤ 扫描 services/*/api.go，得到对外接口。
+	//
+	// 首次生成时 api.go 只存在于内存（即将落盘），因此按 overlay 读取，
+	// 否则门面永远为空，必须跑两次 gen 才看得到 p.<Service>。
+	overlay := map[string][]byte{}
+	for _, a := range files {
+		if strings.HasSuffix(a.Path, "/api.go") {
+			overlay[a.Path] = a.Content
+		}
+	}
+	facades, err := scanFacades(root, proj.Services, overlay)
 	if err != nil {
 		return err
 	}
 	proj.Facades = facades
 
-	// ⑤ 发射（纯内存）。
-	files, err := p.emit(proj)
-	if err != nil {
-		return err
+	// ⑥ 发射依赖门面的产物（gen/p 与 gen/boot），一起落盘。
+	for _, e := range []emitter.Emitter{emitter.FacadeEmitter{}, emitter.BootEmitter{Descs: p.Descs}} {
+		got, err := p.emitOne(proj, e)
+		if err != nil {
+			return err
+		}
+		files = append(files, got...)
 	}
 
 	// ⑥ 落盘。
@@ -77,24 +99,13 @@ func Run(root string) error {
 	return nil
 }
 
-// emit 依次运行全部发射器。
-func (p *Pipeline) emit(proj *ir.Project) ([]emitter.Artifact, error) {
-	descs := p.Descs
-	all := []emitter.Emitter{
-		emitter.PbEmitter{},
-		emitter.FacadeEmitter{},
-		emitter.BootEmitter{Descs: descs},
-		emitter.SkeletonEmitter{Descs: descs},
+// emitOne 运行单个发射器，错误带上发射器名。
+func (p *Pipeline) emitOne(proj *ir.Project, e emitter.Emitter) ([]emitter.Artifact, error) {
+	files, err := e.Emit(proj)
+	if err != nil {
+		return nil, fmt.Errorf("[emit:%s] %w", e.Name(), err)
 	}
-	var out []emitter.Artifact
-	for _, e := range all {
-		files, err := e.Emit(proj)
-		if err != nil {
-			return nil, fmt.Errorf("[emit:%s] %w", e.Name(), err)
-		}
-		out = append(out, files...)
-	}
-	return out, nil
+	return files, nil
 }
 
 // resolveCmds 让驱动回填命令号。

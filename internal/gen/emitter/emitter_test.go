@@ -225,11 +225,16 @@ func TestFacadeNoServicesImport(t *testing.T) {
 	}
 	files := emit(t, emitter.FacadeEmitter{}, p)
 
+	// gen/p 只保留进程级日志：cache/db 已改为按服务装配，
+	// 生成器不再在这里伪造内存实现。
 	base := files["gen/p/base.go"]
 	assertParses(t, "base.go", base)
-	for _, want := range []string{"sync.RWMutex", "c.mu.RLock()", "c.mu.Lock()"} {
-		if !strings.Contains(base, want) {
-			t.Fatalf("base.go 缺少锁保护 %q:\n%s", want, base)
+	if !strings.Contains(base, "var Log *slog.Logger") {
+		t.Fatalf("base.go 应保留进程级日志:\n%s", base)
+	}
+	for _, forbidden := range []string{"memCache", "noopDB", "CacheAPI", "DBAPI"} {
+		if strings.Contains(base, forbidden) {
+			t.Fatalf("gen/p 不得再伪造 %q（应由各服务装配）:\n%s", forbidden, base)
 		}
 	}
 

@@ -154,11 +154,13 @@ func (e SkeletonEmitter) emitLogic(p *ir.Project, svc ir.Service) ([]byte, error
 		g.Use("context")
 		pb = g.Use(ProtoModule(p))
 	}
-	g.L("// Logic 承载业务逻辑（纯 Go，不依赖框架）。")
-	g.L("type Logic struct{}")
+	g.L("// Logic 承载业务逻辑，并持有本服务独占的 Store。")
+	g.L("type Logic struct {")
+	g.L("\tStore *Store")
+	g.L("}")
 	g.L("")
-	g.L("// NewLogic 构造业务逻辑。")
-	g.L("func NewLogic() *Logic { return &Logic{} }")
+	g.L("// NewLogic 构造业务逻辑（装配本服务的 cache）。")
+	g.L("func NewLogic() *Logic { return &Logic{Store: NewStore()} }")
 	g.L("")
 
 	for _, r := range incoming {
@@ -186,19 +188,26 @@ func (e SkeletonEmitter) emitLogic(p *ir.Project, svc ir.Service) ([]byte, error
 // emitStore 生成数据访问骨架。
 func emitStore(svc ir.Service) ([]byte, error) {
 	g := goFile(svc.Name)
-	g.L("// Store 封装本服务的数据访问。")
+	cachePkg := g.Use("github.com/lucas-sw/prism/pkg/cache")
+
+	g.L("// Store 是本服务独占的数据访问层：每个服务一份实例，互不共享。")
 	g.L("//")
-	g.L("// 需要缓存/DB 时在这里封装（gen/p 的 p.Cache / p.DB）；")
-	g.L("// 跨服务数据经 p.<Service> 获取，不要 import 其他 services 包。")
+	g.L("// Cache 用框架的 pkg/cache（分片锁 + TTL + 惰性过期）。")
+	g.L("// 跨服务取数请走 p.<Service>，不要 import 其他 services 包。")
 	g.L("type Store struct {")
-	g.L("\tdata map[string]string")
+	g.L("\tCache *%s.Store", cachePkg)
 	g.L("}")
 	g.L("")
-	g.L("// NewStore 构造数据访问层。")
-	g.L("func NewStore() *Store { return &Store{data: map[string]string{}} }")
+	g.L("// NewStore 构造本服务的数据访问层。")
+	g.L("func NewStore() *Store {")
+	g.L("\treturn &Store{Cache: %s.New()}", cachePkg)
+	g.L("}")
 	g.L("")
-	g.L("// Save 写入一个键值（示例）。")
-	g.L("func (s *Store) Save(key, value string) { s.data[key] = value }")
+	g.L("// Save 写入一个键（示例：替换为真实业务）。")
+	g.L("func (s *Store) Save(key, value string) { s.Cache.SetString(key, value) }")
+	g.L("")
+	g.L("// Load 读取一个键。")
+	g.L("func (s *Store) Load(key string) (string, bool) { return s.Cache.GetString(key) }")
 	return g.Bytes()
 }
 

@@ -35,69 +35,16 @@ func (FacadeEmitter) Emit(p *ir.Project) ([]Artifact, error) {
 	return out, nil
 }
 
-// emitPBase 生成基础组件槽（Log / Cache / DB）。
+// emitPBase 生成 gen/p 的基础组件槽。
+//
+// 只保留进程级日志：cache 与 db 是服务级资源，由每个服务在自己的
+// gen/boot/<svc> 里装配，生成器不再在 gen/p 里伪造内存实现。
 func emitPBase() ([]byte, error) {
 	g := goFile("p")
 	g.Use("log/slog")
-	g.Use("sync")
 
-	g.L("// 基础组件槽：由 main.go 注入；未注入时使用最小可用实现。")
-	g.L("var (")
-	g.L("\t// Log 全局日志。")
-	g.L("\tLog *slog.Logger = slog.Default()")
-	g.L("\t// Cache 全局缓存；未注入时为内存实现。")
-	g.L("\tCache CacheAPI = newMemCache()")
-	g.L("\t// DB 全局数据层；未注入时为 noop。")
-	g.L("\tDB DBAPI = noopDB{}")
-	g.L(")")
-	g.L("")
-
-	g.L("// CacheAPI 是极简缓存接口，不强绑定任何第三方驱动。")
-	g.L("type CacheAPI interface {")
-	g.L("\tGet(key string) (string, bool)")
-	g.L("\tSet(key, value string)")
-	g.L("\tDelete(key string)")
-	g.L("}")
-	g.L("")
-
-	g.L("// DBAPI 是极简数据层接口；默认 noop，业务可替换为 SQLite / MySQL / PG。")
-	g.L("type DBAPI interface {")
-	g.L("\tExec(query string, args ...any) error")
-	g.L("\tQuery(query string, args ...any) (string, bool, error)")
-	g.L("}")
-	g.L("")
-
-	g.L("type memCache struct {")
-	g.L("\tmu sync.RWMutex")
-	g.L("\tm  map[string]string")
-	g.L("}")
-	g.L("")
-	g.L("func newMemCache() *memCache { return &memCache{m: map[string]string{}} }")
-	g.L("")
-	g.L("func (c *memCache) Get(k string) (string, bool) {")
-	g.L("\tc.mu.RLock()")
-	g.L("\tdefer c.mu.RUnlock()")
-	g.L("\tv, ok := c.m[k]")
-	g.L("\treturn v, ok")
-	g.L("}")
-	g.L("")
-	g.L("func (c *memCache) Set(k, v string) {")
-	g.L("\tc.mu.Lock()")
-	g.L("\tdefer c.mu.Unlock()")
-	g.L("\tc.m[k] = v")
-	g.L("}")
-	g.L("")
-	g.L("func (c *memCache) Delete(k string) {")
-	g.L("\tc.mu.Lock()")
-	g.L("\tdefer c.mu.Unlock()")
-	g.L("\tdelete(c.m, k)")
-	g.L("}")
-	g.L("")
-	g.L("type noopDB struct{}")
-	g.L("")
-	g.L("func (noopDB) Exec(string, ...any) error                { return nil }")
-	g.L("func (noopDB) Query(string, ...any) (string, bool, error) { return \"\", false, nil }")
-
+	g.L("// Log 是进程级日志；各服务的 cache / db 由 gen/boot/<svc> 独立装配。")
+	g.L("var Log *slog.Logger = slog.Default()")
 	return g.Bytes()
 }
 
