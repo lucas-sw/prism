@@ -28,6 +28,8 @@ func run(args []string) int {
 		return cmdDoctor(args[1:])
 	case "proxy":
 		return cmdProxy(args[1:])
+	case "doc":
+		return cmdDoc(args[1:])
 	case "version", "-v", "--version":
 		fmt.Println("prism", version)
 		return 0
@@ -53,6 +55,8 @@ func usage() {
   prism doctor [-install]                 检查工具链（protoc / protoc-gen-go / protoc-gen-prism）
   prism proxy [<目录> | <代理地址>]        设置 prism 自身模块来源（默认 GitHub）
   prism proxy --unset                     清除设置，恢复默认
+  prism doc web [-addr host:port]         启动内置文档服务（默认 127.0.0.1:8099）
+  prism doc export <目录>                  导出文档为静态站点
   prism version                           打印版本
 
 目录约定:

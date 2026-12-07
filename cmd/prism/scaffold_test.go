@@ -65,13 +65,16 @@ func TestScaffoldAddServer(t *testing.T) {
 	if err := scaffoldAdd(root, "ceis", "server", true, "127.0.0.1:19100", ""); err != nil {
 		t.Fatal(err)
 	}
+	// add 只产出契约与装配壳；controller/<group>/ 与 service/<group>/ 由 gen 生成。
 	for _, f := range []string{
-		"apps/ceis/proto/ceis.proto", "apps/ceis/proto/ceis.toml",
-		"apps/ceis/app.go", "apps/ceis/controller/controller.go",
+		"apps/ceis/proto/ceis.proto", "apps/ceis/proto/ceis.toml", "apps/ceis/app.go",
 	} {
 		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
 			t.Fatalf("缺少 %s", f)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "apps/ceis/controller/controller.go")); err == nil {
+		t.Fatal("不应再生成旧的单文件 controller.go")
 	}
 	protoSrc := readFileT(t, filepath.Join(root, "apps/ceis/proto/ceis.proto"))
 	if !strings.Contains(protoSrc, `option go_package = "example.com/demo/apps/ceis/proto;ceispb"`) {
@@ -101,8 +104,8 @@ func TestScaffoldAddDerived(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "apps/cloud_backup/proto")); err == nil {
 		t.Fatal("派生服务不应创建 proto/")
 	}
-	if _, err := os.Stat(filepath.Join(root, "apps/cloud_backup/controller/controller.go")); err != nil {
-		t.Fatal("派生服务应有 controller/")
+	if _, err := os.Stat(filepath.Join(root, "apps/cloud_backup/controller/controller.go")); err == nil {
+		t.Fatal("派生服务不应生成旧的单文件 controller.go")
 	}
 	tomlAll := readFileT(t, filepath.Join(root, "prism.toml"))
 	if !strings.Contains(tomlAll, "[services.cloud_backup]") || !strings.Contains(tomlAll, `proto = "cloud"`) {

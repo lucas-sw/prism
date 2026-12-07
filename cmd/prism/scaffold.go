@@ -214,7 +214,7 @@ func scaffoldAdd(root, name, role string, cache bool, addr, baseProto string) er
 		fmt.Println("       go mod tidy                         首次需补依赖")
 	}
 	fmt.Printf("    3) prism gen                            生成协议胶水\n")
-	fmt.Printf("    4) 编辑 apps/%s/controller/controller.go   实现业务\n", name)
+	fmt.Printf("    4) 编辑 apps/%s/service/<group>/service.go   实现业务（prism gen 后生成）\n", name)
 	return nil
 }
 

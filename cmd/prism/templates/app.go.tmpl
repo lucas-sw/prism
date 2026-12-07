@@ -1,29 +1,28 @@
-// Package {{.Pkg}} 是服务 {{.Svc}} 的装配壳：只组装协议出入站与生命周期。
+// Package {{.Pkg}} 是服务 {{.Svc}} 的装配壳：负责生命周期，分组装配由 app_gen.go 完成。
 //
-// 跨服契约 apps/{{.Svc}}/api.API 由 controller 实现（可委托给 service/ 引擎）。
+// 业务实现写在 service/<group>/；跨服契约写在 api/ 并由本文件实现。
 package {{.Pkg}}
 
 import (
 	"context"
 
 	{{.ProtoPkg}} "{{.Module}}/apps/{{.ProtoPath}}/proto"
-	"{{.Module}}/apps/{{.Svc}}/controller"
 	"github.com/lucas-sw/prism/pkg/interaction"
 )
 
-// Service 是服务 {{.Svc}} 的运行时装配产物。
+// Service 是服务 {{.Svc}} 的运行时实例。
 type Service struct {
-	Out        {{.ProtoPkg}}.{{.OutType}}
-	Controller *controller.Controller
+	handlers map[uint32]interaction.Handler
 }
 
-// New 组装协议出入站；复杂业务放 controller/、service/、utils/。
+// New 组装全部分组；out 是协议出入站句柄。
 func New(out {{.ProtoPkg}}.{{.OutType}}) *Service {
-	return &Service{Out: out, Controller: controller.New(out)}
+	_, handlers, _ := build()
+	return &Service{handlers: handlers}
 }
 
-// Handlers 返回入站处理表（由 controller 注册）。
-func (s *Service) Handlers() map[uint32]interaction.Handler { return s.Out.Handlers() }
+// Handlers 返回入站处理表（各分组控制器的转发入口）。
+func (s *Service) Handlers() map[uint32]interaction.Handler { return s.handlers }
 
 // OnStart 在运行时启动前回调。
 func (s *Service) OnStart(ctx context.Context) error { return nil }

@@ -49,8 +49,8 @@ func TestRenderNamespace(t *testing.T) {
 	}
 
 	runGo := readFileT(t, filepath.Join(root, "internal/gen/app/run.go"))
-	if !strings.Contains(runGo, "API: rCeisInst.Controller") {
-		t.Fatalf("run.go 应注入 API 实现:\n%s", runGo)
+	if !strings.Contains(runGo, "API: rCeisInst") {
+		t.Fatalf("run.go 应注入 API 实现（四层布局下 Service 即 API）:\n%s", runGo)
 	}
 	if strings.Contains(runGo, `Framing: "cmd16"`) {
 		t.Fatal("生成代码不应写死 framing")
@@ -85,7 +85,7 @@ func TestWriteIdempotent(t *testing.T) {
 	for _, f := range []string{
 		"internal/gen/p/prism.go", "internal/gen/app/run.go",
 		"main.go", "internal/common/consts.go",
-		"apps/ceis/app.go", "apps/ceis/controller/controller.go",
+		"apps/ceis/app.go",
 	} {
 		snap[f] = readFileT(t, filepath.Join(root, f))
 	}
@@ -108,7 +108,8 @@ func TestWriteIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, f := range []string{"internal/gen/p/prism.go", "internal/gen/app/run.go", "main.go", "internal/common/consts.go", "apps/ceis/controller/controller.go"} {
+	// 本测试只覆盖 ensureScaffold + writeNamespace 的幂等性，不涉及四层生成。
+	for _, f := range []string{"internal/gen/p/prism.go", "internal/gen/app/run.go", "main.go", "internal/common/consts.go"} {
 		if got := readFileT(t, filepath.Join(root, f)); got != snap[f] {
 			t.Fatalf("%s 生成不稳定", f)
 		}
@@ -169,9 +170,9 @@ func TestGenEndToEnd(t *testing.T) {
 		t.Fatalf("声明 API 后应生成字段:\n%s", prismGo)
 	}
 
-	// controller 实现该接口（Go 编译器强校验）
-	ctrlPath := filepath.Join(root, "apps/gateway/controller/controller.go")
-	src := readFileT(t, ctrlPath) + "\n// Ping 实现 api.API。\nfunc (c *Controller) Ping() error { return nil }\n"
+	// 跨服契约由 app.go 实现（四层布局下 controller 是生成物，不可手改）
+	ctrlPath := filepath.Join(root, "apps/gateway/app.go")
+	src := readFileT(t, ctrlPath) + "\n// Ping 实现 api.API。\nfunc (s *Service) Ping() error { return nil }\n"
 	if err := os.WriteFile(ctrlPath, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}

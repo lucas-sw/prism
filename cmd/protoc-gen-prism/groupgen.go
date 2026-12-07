@@ -271,7 +271,10 @@ func renderAppGen(p *Protocol, role, appPkg, appImport string, groups, withCtl [
 	b.WriteString("// 本文件是机械装配代码，随 group 增删自动更新；不要手改。\n\n")
 	fmt.Fprintf(&b, "package %s\n\n", appPkg)
 
-	b.WriteString("import (\n\t\"fmt\"\n\n")
+	b.WriteString("import (\n")
+	if len(withCtl) > 0 {
+		b.WriteString("\t\"fmt\"\n\n")
+	}
 	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/interaction\"\n")
 	for _, g := range withCtl {
 		low := strings.ToLower(g)
@@ -301,21 +304,20 @@ func renderAppGen(p *Protocol, role, appPkg, appImport string, groups, withCtl [
 	b.WriteString("\t}\n\n")
 
 	b.WriteString("\thandlers := map[uint32]interaction.Handler{}\n")
-	b.WriteString("\tregister := func(cmd uint32, h interaction.Handler) error {\n")
-	b.WriteString("\t\tif _, dup := handlers[cmd]; dup {\n")
-	b.WriteString("\t\t\treturn fmt.Errorf(\"duplicate handler for 0x%02X\", cmd)\n")
-	b.WriteString("\t\t}\n")
-	b.WriteString("\t\thandlers[cmd] = h\n")
-	b.WriteString("\t\treturn nil\n")
-	b.WriteString("\t}\n")
+	if len(withCtl) > 0 {
+		b.WriteString("\tregister := func(cmd uint32, h interaction.Handler) error {\n")
+		b.WriteString("\t\tif _, dup := handlers[cmd]; dup {\n")
+		b.WriteString("\t\t\treturn fmt.Errorf(\"duplicate handler for 0x%02X\", cmd)\n")
+		b.WriteString("\t\t}\n")
+		b.WriteString("\t\thandlers[cmd] = h\n")
+		b.WriteString("\t\treturn nil\n")
+		b.WriteString("\t}\n")
+	}
 	for _, g := range withCtl {
 		low := strings.ToLower(g)
 		fmt.Fprintf(&b, "\tfor cmd, h := range %sController.Handlers() {\n", low)
 		b.WriteString("\t\tif err := register(cmd, h); err != nil {\n")
 		b.WriteString("\t\t\treturn nil, nil, err\n\t\t}\n\t}\n")
-	}
-	if len(withCtl) == 0 {
-		b.WriteString("\t_ = pb.CmdLoginReq\n")
 	}
 	b.WriteString("\n\treturn api, handlers, nil\n}\n")
 	return b.String()

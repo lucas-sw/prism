@@ -268,6 +268,10 @@ func genAppLayers(proj *Project, verbose bool) error {
 			AppName:     s.Name,
 			AppPackage:  appPkgName(filepath.Join(proj.Root, "apps", s.Name), s.Name),
 			ProtoImport: proj.Module + "/apps/" + pr.Name + "/proto",
+			// 派生实例（--proto）角色可能与基础协议声明相反：
+			// 传 MsgImport 让生成器接受对侧角色，复用基础协议的消息包。
+			MsgImport: msgImportFor(proj, pr, s),
+			MsgAlias:  pr.PkgName,
 		})
 		_ = os.Remove(descPath)
 		if err != nil {
@@ -297,4 +301,13 @@ func appPkgName(appDir, fallback string) string {
 	s := strings.ToLower(fallback)
 	s = strings.ReplaceAll(s, "_", "")
 	return strings.ReplaceAll(s, "-", "")
+}
+
+// msgImportFor 在派生实例角色与基础协议相反时返回基础协议的消息包路径，
+// 让生成器允许生成对侧角色；同角色或自有协议时返回空串。
+func msgImportFor(proj *Project, pr Proto, s Service) string {
+	if s.Name == pr.Name || s.Role == pr.Role {
+		return ""
+	}
+	return proj.Module + "/apps/" + pr.Name + "/proto"
 }
