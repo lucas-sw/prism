@@ -203,10 +203,18 @@ func normalizeRoute(path string, i int, raw RawRoute) (Route, error) {
 	if r.Name == "" {
 		r.Name = strings.TrimSuffix(raw.Req, "Req")
 	}
-	if n, ok := toUint(raw.Cmd); ok {
+	if raw.Cmd != nil {
+		n, ok := toUint(raw.Cmd)
+		if !ok {
+			return Route{}, fmt.Errorf("[ir:route] %s: 第 %d 条 req_cmd = %v 不是合法命令号 -> Hint: 写 0x01 或 1", rel(path), i+1, raw.Cmd)
+		}
 		r.Cmd, r.HasCmd = n, true
 	}
-	if n, ok := toUint(raw.RespCmd); ok {
+	if raw.RespCmd != nil {
+		n, ok := toUint(raw.RespCmd)
+		if !ok {
+			return Route{}, fmt.Errorf("[ir:route] %s: 第 %d 条 resp_cmd = %v 不是合法命令号 -> Hint: 写 0x81 或 129", rel(path), i+1, raw.RespCmd)
+		}
 		r.RespCmd, r.HasResp = n, true
 	}
 	if r.Unary() && raw.RespCmd != nil {
@@ -328,6 +336,7 @@ func parseDur(s string, def time.Duration) (time.Duration, error) {
 // toUint 把 TOML 数值转成无符号整数。
 func toUint(v any) (uint32, bool) {
 	switch n := v.(type) {
+	case string:
 	case int64:
 		if n < 0 || n > 0xFFFFFFFF {
 			return 0, false

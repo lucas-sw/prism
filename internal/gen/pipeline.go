@@ -128,6 +128,19 @@ func (p *Pipeline) resolveCmds(proj *ir.Project) error {
 			if err != nil {
 				return fmt.Errorf("[codec] %s: %w", svc.Name, err)
 			}
+			// 驱动回填与显式声明不一致时必须报错：曾出现 envelope 模式写
+			// req_cmd = 0x01、实际按 oneof 字段号 0x02 生成且无任何提示。
+			for i := range svc.Routes {
+				old, got := svc.Routes[i], routes[i]
+				if old.HasCmd && got.Cmd != old.Cmd {
+					return fmt.Errorf("[codec] %s: 路由 %s 声明 req_cmd = 0x%02X，但 %s 模式按契约推导为 0x%02X -> Hint: 该模式请删除 req_cmd",
+						svc.Name, old.Name, old.Cmd, d.Name(), got.Cmd)
+				}
+				if old.HasResp && got.RespCmd != old.RespCmd {
+					return fmt.Errorf("[codec] %s: 路由 %s 声明 resp_cmd = 0x%02X，但 %s 模式按契约推导为 0x%02X -> Hint: 该模式请删除 resp_cmd",
+						svc.Name, old.Name, old.RespCmd, d.Name(), got.RespCmd)
+				}
+			}
 			svc.Routes = routes
 		}
 	}

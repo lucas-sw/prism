@@ -207,7 +207,7 @@ func emitStore(svc ir.Service) ([]byte, error) {
 	g.L("//")
 	g.L("// 参数来自契约里的 [cache] / [db]，改契约重新 gen 即可，不用改这里。")
 	g.L("type Store struct {")
-	g.L("\tCache *%s.Store", cachePkg)
+	g.L("\tCache *%s.Store // nil 表示契约未启用 [cache]", cachePkg)
 	if svc.DB.Enabled {
 		dbPkg := g.Use("github.com/lucas-sw/prism/pkg/db")
 		g.L("\tDB    *%s.DB", dbPkg)
@@ -216,7 +216,11 @@ func emitStore(svc ir.Service) ([]byte, error) {
 	g.L("")
 	g.L("// NewStore 构造本服务的数据访问层。")
 	g.L("func NewStore() *Store {")
-	g.L("\treturn &Store{Cache: %s.New(%s)}", cachePkg, strings.Join(copt, ", "))
+	if svc.Cache.Enabled {
+		g.L("\treturn &Store{Cache: %s.New(%s)}", cachePkg, strings.Join(copt, ", "))
+	} else {
+		g.L("\treturn &Store{}")
+	}
 	g.L("}")
 
 	if svc.DB.Enabled {
@@ -271,10 +275,20 @@ func emitStore(svc ir.Service) ([]byte, error) {
 
 	g.L("")
 	g.L("// Save 写入一个键（示例：替换为真实业务）。")
-	g.L("func (s *Store) Save(key, value string) { s.Cache.SetString(key, value) }")
+	g.L("func (s *Store) Save(key, value string) {")
+	g.L("\tif s.Cache == nil {")
+	g.L("\t\treturn")
+	g.L("\t}")
+	g.L("\ts.Cache.SetString(key, value)")
+	g.L("}")
 	g.L("")
 	g.L("// Load 读取一个键。")
-	g.L("func (s *Store) Load(key string) (string, bool) { return s.Cache.GetString(key) }")
+	g.L("func (s *Store) Load(key string) (string, bool) {")
+	g.L("\tif s.Cache == nil {")
+	g.L("\t\treturn \"\", false")
+	g.L("\t}")
+	g.L("\treturn s.Cache.GetString(key)")
+	g.L("}")
 	return g.Bytes()
 }
 

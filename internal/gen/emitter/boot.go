@@ -194,7 +194,9 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g := goFile("boot")
 	svcPkg := g.Use(p.Module + "/services/" + svc.Name)
 	pb := ""
-	if _, hasTask := svc.IntervalRoute(); hasTask {
+	// 只有「本端就是发起端」时才真的会生成周期任务，否则 pb 无人使用，
+	// 导入会变成 unused（envelope 模式下 server 端曾因此编译失败）。
+	if r, hasTask := svc.IntervalRoute(); hasTask && r.From == svc.Role {
 		pb = g.Use(ProtoModule(p))
 	}
 	g.Use("github.com/lucas-sw/prism/pkg/assembly")
