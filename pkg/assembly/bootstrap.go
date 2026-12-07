@@ -41,6 +41,10 @@ type Blueprint struct {
 	SetupPeer   func(*session.Peer)
 	Middleware  []interaction.Middleware
 
+	// Envelope 非空时启用信封收发：头部布局与关联号由它决定。
+	// 由生成的 envelope_gen.go 提供；未配置 [envelope] 时保持 nil。
+	Envelope session.EnvelopeCodec
+
 	// 在线状态回调：框架只提供事件，不做持久化补传。
 	OnOnline  func(clientID string)
 	OnOffline func(clientID string)
@@ -246,6 +250,10 @@ func (r *Runtime) RegisterHandlers(hs map[uint32]interaction.Handler) error {
 // Start 是唯一的网络副作用点。
 func (r *Runtime) Start(ctx context.Context) error {
 	build := func(p *session.Peer) map[uint32]session.HandlerFunc {
+		// 信封模式：必须在 Peer.start 之前注入，build 回调正是这个时机。
+		if r.bp.Envelope != nil {
+			p.UseEnvelope(r.bp.Envelope)
+		}
 		if r.bp.SetupPeer != nil {
 			r.bp.SetupPeer(p)
 		}

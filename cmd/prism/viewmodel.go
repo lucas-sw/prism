@@ -47,10 +47,10 @@ type prismVM struct {
 
 // serviceRunVM 是 run.go 中单个服务的装配片段。
 type serviceRunVM struct {
-	Module                            string
-	Name, Role, Var, SvcPkg, ProtoPkg string
-	FieldName, TypeName               string
-	Server, Cache, API, Fatal         bool
+	Module                                    string
+	Name, Role, Var, SvcPkg, ProtoPkg, AppPkg string
+	FieldName, TypeName                       string
+	Server, Cache, API, Fatal                 bool
 }
 
 // runVM 渲染 internal/gen/app/run.go。
@@ -166,6 +166,8 @@ func newRunVM(proj *Project, apiSet map[string]bool) runVM {
 	for _, s := range sortedServices(proj) {
 		ref := proj.ProtoRefOf(s)
 		addImport(ref.PkgName, ref.ImportPath)
+		// 各 app 的装配壳：run.go 需要它来取 EnvelopeCodec。
+		addImport(appPkgName(filepath.Join(proj.Root, "apps", s.Name), s.Name), proj.Module+"/apps/"+s.Name)
 	}
 	for _, s := range sortedServices(proj) {
 		ref := proj.ProtoRefOf(s)
@@ -173,6 +175,7 @@ func newRunVM(proj *Project, apiSet map[string]bool) runVM {
 			Module: proj.Module,
 			Name:   s.Name, Role: s.Role, Var: "r" + goExported(s.Name),
 			SvcPkg: "svc" + goExported(s.Name), ProtoPkg: ref.PkgName,
+			AppPkg:    appPkgName(filepath.Join(proj.Root, "apps", s.Name), s.Name),
 			FieldName: goExported(s.Name), TypeName: s.HandleType(),
 			Server: s.Role == "server", Cache: s.Cache,
 			API: apiSet[s.Name], Fatal: s.Role == "server",

@@ -3,6 +3,8 @@
 	{{.Var}}RT, err := assembly.Build(buildConfig(cfg, "{{.Name}}", "{{.Role}}"), assembly.Blueprint{
 		Protocol:  {{.ProtoPkg}}.Protocol{},
 		SetupPeer: {{.ProtoPkg}}.RegisterSeq,
+		// 信封编解码器：未配置 [envelope] 时为 nil，沿用既有收发格式。
+		Envelope:  {{.AppPkg}}.EnvelopeCodec(),
 {{- if .Server}}
 		LoginCmd:  {{.ProtoPkg}}.LoginCmd,
 		LoginKey:  {{.ProtoPkg}}.BindKey,

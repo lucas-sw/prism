@@ -58,6 +58,19 @@ type Peer struct {
 	inflight sync.WaitGroup
 	done     chan struct{}
 	closed   sync.Once
+
+	// envelope 非 nil 时改走信封收发：由 HeaderCodec 决定头部布局，
+	// 用 Header.ReqID 代替 Seq 做应答配对。
+	// 为 nil 时保持既有 Frame/Cmd/Seq 路径不变。
+	envelope EnvelopeCodec
+}
+
+// UseEnvelope 让本 Peer 改走信封收发。
+//
+// 必须在 start 之前调用；传 nil 表示恢复既有路径。
+// 信封模式下，头部布局与关联号（ReqID）都由 codec 决定。
+func (p *Peer) UseEnvelope(c EnvelopeCodec) {
+	p.envelope = c
 }
 
 func newPeer(conn stdnet.Conn, w pnet.Wirer, f pframe.Framer, m Matcher) *Peer {
@@ -157,6 +170,14 @@ func (p *Peer) readLoop() {
 			_ = p.Close()
 			return
 		}
+		// 信封模式：整帧交给 codec 解析头与关联号。
+		if p.envelope != nil {
+			if p.readEnvelope(body) {
+				continue
+			}
+			return
+		}
+
 		cmd, start, err := p.f.Locate(body)
 		if err != nil || start < 0 || start > len(body) {
 			continue
@@ -214,17 +235,47 @@ func (p *Peer) serve(f Frame, h HandlerFunc) {
 	if !ok {
 		return
 	}
-	_ = p.write(replyCmd, reply)
+	_ = p.writeReply(replyCmd, f.Seq, reply)
 }
 
-func (p *Peer) write(cmd uint32, payload []byte) error {
-	body := make([]byte, 1+len(payload))
-	body[0] = byte(cmd)
-	copy(body[1:], payload)
+// write 发送一帧。
+//
+// 信封模式由 codec 决定头部布局，seq 作为 ReqID 写入；
+// 否则沿用既有 [cmd, payload] 格式。
+func (p *Peer) write(cmd uint32, seq uint64, payload []byte) error {
+	var body []byte
+	if p.envelope != nil {
+		env := Envelope{Cmd: cmd, ReqID: uint32(seq), Body: EnvelopeBody{Raw: payload}}
+		// 应答帧由 serve 单独构造，这里只发请求/单向消息。
+		raw, err := p.envelope.Encode(env)
+		if err != nil {
+			return err
+		}
+		body = raw
+	} else {
+		body = make([]byte, 1+len(payload))
+		body[0] = byte(cmd)
+		copy(body[1:], payload)
+	}
 
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
 	return p.w.Wrap(p.conn, body)
+}
+
+// writeReply 发送应答帧（信封模式下标记 IsResp）。
+func (p *Peer) writeReply(cmd uint32, seq uint64, payload []byte) error {
+	if p.envelope == nil {
+		return p.write(cmd, seq, payload)
+	}
+	reply := p.envelope.BuildReply(Envelope{Cmd: cmd, ReqID: uint32(seq)}, payload)
+	raw, err := p.envelope.Encode(reply)
+	if err != nil {
+		return err
+	}
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	return p.w.Wrap(p.conn, raw)
 }
 
 // Send 发送单向消息；连接不在线时返回 ErrOffline。
@@ -240,7 +291,8 @@ func (p *Peer) Send(cmd uint32, _ uint64, payload []byte) error {
 		return ErrOffline
 	default:
 	}
-	return p.write(cmd, payload)
+	// 单向消息无关联号，信封模式下 ReqID 填 0。
+	return p.write(cmd, 0, payload)
 }
 
 // Call 发送请求并等待应答载荷。
@@ -274,7 +326,7 @@ func (p *Peer) Call(ctx context.Context, cmd uint32, seq uint64, payload []byte)
 		p.mu.Unlock()
 	}()
 
-	if err := p.write(cmd, payload); err != nil {
+	if err := p.write(cmd, seq, payload); err != nil {
 		return nil, err
 	}
 
@@ -286,4 +338,46 @@ func (p *Peer) Call(ctx context.Context, cmd uint32, seq uint64, payload []byte)
 	case <-p.done:
 		return nil, ErrOffline
 	}
+}
+
+// readEnvelope 处理一帧信封报文，返回 false 表示连接应关闭。
+//
+// 应答帧直接唤醒等待方，绝不进入业务 Handler（避免死锁）；
+// 请求帧按 Cmd 分派给已注册的 Handler。
+func (p *Peer) readEnvelope(body []byte) bool {
+	env, err := p.envelope.Decode(body)
+	if err != nil {
+		// 解码失败属于协议层错误：记录后丢弃该帧，不断开连接。
+		p.mu.Lock()
+		obs := p.observer
+		p.mu.Unlock()
+		if obs != nil {
+			obs(Frame{Cmd: 0, ClientID: p.ClientID()})
+		}
+		return true
+	}
+
+	payload := env.Body.Raw
+	if env.IsResp {
+		p.mu.Lock()
+		obs := p.observer
+		p.mu.Unlock()
+		if obs != nil {
+			obs(Frame{Cmd: env.Cmd, Seq: uint64(env.ReqID), ClientID: p.ClientID(), Payload: payload})
+		}
+		p.deliver(env.Cmd, uint64(env.ReqID), payload)
+		return true
+	}
+
+	p.mu.Lock()
+	h := p.handlers[env.Cmd]
+	p.mu.Unlock()
+	if h != nil {
+		p.inflight.Add(1)
+		go p.serve(Frame{
+			Cmd: env.Cmd, Seq: uint64(env.ReqID),
+			ClientID: p.ClientID(), Payload: payload,
+		}, h)
+	}
+	return true
 }

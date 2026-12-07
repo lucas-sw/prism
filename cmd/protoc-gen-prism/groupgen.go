@@ -276,6 +276,7 @@ func renderAppGen(p *Protocol, role, appPkg, appImport string, groups, withCtl [
 		b.WriteString("\t\"fmt\"\n\n")
 	}
 	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/interaction\"\n")
+	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/session\"\n")
 	for _, g := range withCtl {
 		low := strings.ToLower(g)
 		fmt.Fprintf(&b, "\t%sCtl %q\n", low, appImport+"/controller/"+low)
@@ -320,7 +321,28 @@ func renderAppGen(p *Protocol, role, appPkg, appImport string, groups, withCtl [
 		b.WriteString("\t\t\treturn nil, nil, err\n\t\t}\n\t}\n")
 	}
 	b.WriteString("\n\treturn api, handlers, nil\n}\n")
+	renderEnvelopeAccessor(&b, p)
 	return b.String()
+}
+
+// renderEnvelopeAccessor 生成 assembly 注入信封所需的访问函数。
+//
+// 未配置 [envelope] 时返回 nil，运行期沿用既有 Frame/Cmd/Seq 路径。
+func renderEnvelopeAccessor(b *strings.Builder, p *Protocol) {
+	b.WriteString("\n// EnvelopeCodec 返回本 app 的信封编解码器。\n")
+	b.WriteString("//\n// 未配置 [envelope] 时返回 nil，运行期保持既有收发格式。\n")
+	b.WriteString("func EnvelopeCodec() session.EnvelopeCodec {\n")
+	// 生成物实现的是 HeaderCodec（只处理头），
+	// 组合成 EnvelopeCodec 交给会话层使用。
+	switch {
+	case len(p.Envelope.BinaryHeader) > 0:
+		b.WriteString("\treturn session.NewEnvelopePipeline(BinaryHeaderCodec{}, nil)\n")
+	case p.Envelope.Message != "":
+		fmt.Fprintf(b, "\treturn session.NewEnvelopePipeline(%sHeaderCodec{}, nil)\n", p.Envelope.Message)
+	default:
+		b.WriteString("\treturn nil\n")
+	}
+	b.WriteString("}\n")
 }
 
 func generatedHeader() string {
