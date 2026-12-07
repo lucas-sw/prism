@@ -204,7 +204,7 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 	if len(incoming) > 0 {
 		pb = g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
 		q = g.Use(p.Module + "/services/" + svc.Name + "/reqctx")
-		g.Use("fmt")
+		g.Use("google.golang.org/protobuf/proto")
 	}
 
 	g.L("// Handler 承载本服务的全部入站处理（按契约 file 键分文件）。")
@@ -245,32 +245,28 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 
 	if len(incoming) > 0 {
 		g.L("")
-		g.L("// Handlers 把强类型方法适配成命令号分发表（生成物，业务不用写）。")
+		g.L("// Handlers 是命令号分发表：类型校验与错误语义由 interaction.NewHandlers 统一处理。")
 		g.L("func (h *Handler) Handlers() map[uint32]%s.Handler {", inter)
-		g.L("\tm := map[uint32]%s.Handler{}", inter)
+		g.L("\treturn %s.NewHandlers([]%s.HandlerSpec{", inter, inter)
 		for _, r := range incoming {
-			g.L("\tm[%s.Cmd%s] = func(c *%s.Context) error {", pb, ir.GoIdent(r.Name), inter)
-			g.L("\t\treq, ok := c.Req.(*%s.%s)", pb, r.Req)
-			g.L("\t\tif !ok {")
-			g.L("\t\t\treturn fmt.Errorf(%s, c.Req)", quote("unexpected request for "+r.Req+": %T"))
-			g.L("\t\t}")
-			g.L("\t\tctx := %s.New(c, h.Store, %s.To(h.lookup))", q, q)
-			if r.Model(svc.Role) == ir.ModelRecvOnly {
-				g.L("\t\treturn h.%s(ctx, req)", r.Name)
+			g.L("\t\t{")
+			g.L("\t\t\tCmd: %s.Cmd%s,", pb, ir.GoIdent(r.Name))
+			g.L("\t\t\tNew: func() proto.Message { return &%s.%s{} },", pb, r.Req)
+			g.L("\t\t\tHandle: func(c *%s.Context, m proto.Message) error {", inter)
+			g.L("\t\t\t\tctx := %s.New(c, h.Store, %s.To(h.lookup))", q, q)
+			if r.Unary() {
+				g.L("\t\t\t\treturn h.%s(ctx, m.(*%s.%s))", r.Name, pb, r.Req)
 			} else {
-				g.L("\t\tres, err := h.%s(ctx, req)", r.Name)
-				g.L("\t\tif err != nil {")
-				g.L("\t\t\tc.Err = err")
-				g.L("\t\t}")
-				g.L("\t\tc.Resp = res")
-				g.L("\t\treturn err")
+				g.L("\t\t\t\tres, err := h.%s(ctx, m.(*%s.%s))", r.Name, pb, r.Req)
+				g.L("\t\t\t\tc.Resp = res")
+				g.L("\t\t\t\treturn err")
 			}
-			g.L("\t}")
+			g.L("\t\t\t},")
+			g.L("\t\t},")
 		}
-		g.L("\treturn m")
+		g.L("\t})")
 		g.L("}")
 	}
-
 	src, err := g.Bytes()
 	if err != nil {
 		return nil, err

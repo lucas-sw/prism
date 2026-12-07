@@ -69,12 +69,7 @@ func (e BootEmitter) emitService(p *ir.Project, svc ir.Service) ([]Artifact, err
 		out = append(out, Artifact{Path: dir + "/bind.go", Content: bindFile, Policy: Overwrite})
 	}
 
-	// ③ handlers.go：强类型 Handler 接口 + 分发胶水（仅本端有入站命令时）。
-	if hs, ok, err := e.emitHandlers(p, svc); err != nil {
-		return nil, err
-	} else if ok {
-		out = append(out, Artifact{Path: dir + "/handlers.go", Content: hs, Policy: Overwrite})
-	}
+	// ③ 分发胶水已由 services/<svc>/handler/z_handler.go 承担（见 SkeletonEmitter）。
 
 	// ④ envelope.go：信封 codec（仅 envelope 模式）。
 	if env, ok, err := e.emitEnvelope(p, svc); err != nil {
@@ -470,68 +465,6 @@ func stringFields(desc *codec.ProtoDesc, msg string) []string {
 		}
 	}
 	return out
-}
-
-// emitHandlers 生成 gen/boot/<svc>/handlers.go：强类型 Handler 接口 + 分发胶水。
-//
-// 协议细节（命令号、interaction.Handler 适配、ctx.Req 断言）全部收口在这里，
-// services/<svc>/handler.go 只保留强类型业务方法。
-func (e BootEmitter) emitHandlers(p *ir.Project, svc ir.Service) ([]byte, bool, error) {
-	incoming := svc.IncomingRoutes()
-	if len(incoming) == 0 {
-		return nil, false, nil
-	}
-
-	g := goFile("boot")
-	pb := g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
-	inter := g.Use("github.com/lucas-sw/prism/pkg/interaction")
-	g.Use("context")
-	g.Use("fmt")
-
-	// ① 强类型 Handler 接口。
-	g.L("// Handler 是本服务的协议入口：方法签名由契约决定。")
-	g.L("type Handler interface {")
-	for _, r := range incoming {
-		if r.Model(svc.Role) == ir.ModelSendOnly || r.Model(svc.Role) == ir.ModelRecvOnly {
-			g.L("\t%s(ctx context.Context, req *%s.%s) error", r.Name, pb, r.Req)
-			continue
-		}
-		g.L("\t%s(ctx context.Context, req *%s.%s) (*%s.%s, error)", r.Name, pb, r.Req, pb, r.Resp)
-	}
-	g.L("}")
-	g.L("")
-
-	// ② 分发胶水：命令号 → interaction.Handler，含类型断言。
-	g.L("// Handlers 把强类型 Handler 适配成命令号分发表。")
-	g.L("func Handlers(h Handler) map[uint32]%s.Handler {", inter)
-	g.L("\tm := map[uint32]%s.Handler{}", inter)
-	for _, r := range incoming {
-		g.L("\tm[Cmd%s] = func(c *%s.Context) error {", ir.GoIdent(r.Name), inter)
-		g.L("\t\treq, ok := c.Req.(*%s.%s)", pb, r.Req)
-		g.L("\t\tif !ok {")
-		g.L("\t\t\treturn fmt.Errorf(\"unexpected request for %s\")", r.Req)
-		g.L("\t\t}")
-		if r.Model(svc.Role) == ir.ModelSendOnly || r.Model(svc.Role) == ir.ModelRecvOnly {
-			g.L("\t\treturn h.%s(c.Ctx(), req)", r.Name)
-		} else {
-			// resp 与 err 同时非空时必须回包：业务可能返回带错误码的应答。
-			g.L("\t\tres, err := h.%s(c.Ctx(), req)", r.Name)
-			g.L("\t\tc.Resp = res")
-			g.L("\t\tif err != nil {")
-			g.L("\t\t\tc.Err = err")
-			g.L("\t\t}")
-			g.L("\t\treturn err")
-		}
-		g.L("\t}")
-	}
-	g.L("\treturn m")
-	g.L("}")
-
-	src, err := g.Bytes()
-	if err != nil {
-		return nil, false, err
-	}
-	return src, true, nil
 }
 
 // emitEnvelope 生成 gen/boot/<svc>/envelope.go：信封 codec。

@@ -120,17 +120,16 @@ func TestUnarySignature(t *testing.T) {
 	p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{s}, Protos: []string{"/p/echo.proto"}}
 	descs := map[string]*codec.ProtoDesc{"echo": desc()}
 
-	boot := emit(t, emitter.BootEmitter{Descs: descs}, p)
-	handlers := boot["gen/boot/echo_server/handlers.go"]
-	assertParses(t, "handlers.go", handlers)
-	if !strings.Contains(handlers, "Kick(ctx context.Context, req *pb.KickReq) error") {
-		t.Fatalf("单向应生成无返回值签名:\n%s", handlers)
+	skel := emit(t, emitter.SkeletonEmitter{Descs: descs}, p)
+	handlers := skel["services/echo_server/handler/z_handler.go"]
+	assertParses(t, "z_handler.go", handlers)
+	if !strings.Contains(handlers, "h.Kick(ctx, m.(*pb.KickReq))") {
+		t.Fatalf("单向应直接返回 error:\n%s", handlers)
 	}
 	if strings.Contains(handlers, "*pb.KickAns") {
 		t.Fatal("单向不应出现应答类型")
 	}
 
-	skel := emit(t, emitter.SkeletonEmitter{Descs: descs}, p)
 	h := skel["services/echo_server/handler/default.go"]
 	assertParses(t, "default.go", h)
 	if !strings.Contains(h, "func (h *Handler) Kick(ctx *reqctx.ReqCtx, req *pb.KickReq) error") {
@@ -162,11 +161,11 @@ func TestBootHasDispatch(t *testing.T) {
 	s := svc(ir.RoleServer, "cmd16")
 	s.Routes = []ir.Route{route("Ping", ir.RoleClient, false, 0x01, 0x81)}
 	p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{s}, Protos: []string{"/p/echo.proto"}}
-	boot := emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
-	h := boot["gen/boot/echo_server/handlers.go"]
-	for _, want := range []string{"type Handler interface", "Ping(ctx context.Context", "func Handlers(h Handler)", "m[CmdPing]", "c.Req.(*pb.PingReq)"} {
+	skel := emit(t, emitter.SkeletonEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
+	h := skel["services/echo_server/handler/z_handler.go"]
+	for _, want := range []string{"interaction.NewHandlers", "Cmd: pb.CmdPing", "New: func() proto.Message { return &pb.PingReq{} }", "h.Ping(ctx, m.(*pb.PingReq))"} {
 		if !strings.Contains(h, want) {
-			t.Fatalf("handlers.go 缺少 %q:\n%s", want, h)
+			t.Fatalf("z_handler.go 缺少 %q:\n%s", want, h)
 		}
 	}
 }
