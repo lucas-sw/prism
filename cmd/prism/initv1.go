@@ -140,7 +140,20 @@ func sortedKeysV1(m map[string]string) []string {
 
 // goModV1 生成 go.mod。
 func goModV1(module string) string {
-	return "module " + module + "\n\ngo 1.21\n\nrequire (\n\tgithub.com/BurntSushi/toml v1.5.0\n\tgithub.com/lucas-sw/prism v0.1.0\n\tgoogle.golang.org/protobuf v1.31.0\n)\n"
+	const req = "github.com/lucas-sw/prism"
+	if moduleDir != "" {
+		// 本地构建的 CLI：直接把依赖指到源码，省掉手写 replace。
+		return "module " + module + "\n\ngo 1.21\n\nrequire (\n" +
+			"\tgithub.com/BurntSushi/toml v1.5.0\n" +
+			"\t" + req + " v0.0.0\n" +
+			"\tgoogle.golang.org/protobuf v1.31.0\n)\n\n" +
+			"replace " + req + " => " + moduleDir + "\n"
+	}
+	return "module " + module + "\n\ngo 1.21\n\nrequire (\n" +
+		"\tgithub.com/BurntSushi/toml v1.5.0\n" +
+		"\t" + req + " v0.1.1\n" +
+		"\tgoogle.golang.org/protobuf v1.31.0\n)\n"
+
 }
 
 // mainV1 生成同进程双端入口：先起 server，再起 client。

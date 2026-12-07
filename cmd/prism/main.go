@@ -13,6 +13,10 @@ var (
 	// commit 与 buildTime 同样由构建注入，缺省为空。
 	commit    = ""
 	buildTime = ""
+	// moduleDir 是构建时所在仓库的绝对路径（make cli 注入）。
+	// 有它时 prism init 直接写 replace，指向本地源码，做到开箱即用；
+	// 发布版没有它，则退回 require 已发布版本。
+	moduleDir = ""
 )
 
 func main() { os.Exit(run(os.Args[1:])) }
