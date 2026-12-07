@@ -30,6 +30,28 @@ type appSpec struct {
 	Target  string   // client 连接的 server app 名
 	Depends []string // 依赖的其他 app 名
 	Groups  []string // [[group]] name 列表
+	// 以下为协议级声明，同一 proto 的多份 TOML 应保持一致。
+	Framing  string
+	Commands []commandSpec
+}
+
+// commandSpec 是一条命令的声明，字段与既有 [[command]] 语义相同。
+type commandSpec struct {
+	Group     string `toml:"group"`
+	Initiator string `toml:"initiator"`
+	ReqCmd    uint32 `toml:"req_cmd"`
+	ReqMsg    string `toml:"req_msg"`
+	RespCmd   uint32 `toml:"resp_cmd"`
+	RespMsg   string `toml:"resp_msg"`
+	NoReply   bool   `toml:"no_reply"`
+	BindField string `toml:"bind_field"`
+	SeqField  string `toml:"seq_field"`
+	Periodic  string `toml:"periodic"`
+}
+
+// prismSection 是 [prism] 段。
+type prismSection struct {
+	Framing string `toml:"framing"`
 }
 
 // appConfigFile 是 TOML 的解析结构。
@@ -43,32 +65,79 @@ type appConfigFile struct {
 	Group   []struct {
 		Name string `toml:"name"`
 	} `toml:"group"`
+	Prism   prismSection  `toml:"prism"`
+	Command []commandSpec `toml:"command"`
 }
 
-// loadAppSpecs 读取 config 目录下全部 *.toml 并解析为 appSpec。
+// loadAppSpecs 递归读取 configs 目录下全部 *.toml 并解析为 appSpec。
+//
+// 布局约定（一个协议一个目录）：
+//
+//	configs/<proto>/<proto>.proto
+//	configs/<proto>/<proto>.server.toml
+//	configs/<proto>/<proto>.client.toml
+//
+// 也接受 configs/ 下直接放 toml（不分协议目录）。
 func loadAppSpecs(configDir string) ([]appSpec, error) {
-	entries, err := os.ReadDir(configDir)
+	var specs []appSpec
+	err := filepath.WalkDir(configDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".toml") {
+			return nil
+		}
+		spec, lerr := loadAppSpec(path)
+		if lerr != nil {
+			return lerr
+		}
+		specs = append(specs, spec)
+		return nil
+	})
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("[config:read] 读取 %s 失败: %w", configDir, err)
+		return nil, err
 	}
-
-	var specs []appSpec
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".toml") {
-			continue
-		}
-		path := filepath.Join(configDir, e.Name())
-		spec, err := loadAppSpec(path)
-		if err != nil {
-			return nil, err
-		}
-		specs = append(specs, spec)
-	}
-	sort.Slice(specs, func(i, j int) bool { return specs[i].App < specs[j].App })
 	return specs, nil
+}
+
+// inferProtoFile 在 TOML 未写 proto 时按文件名推导：<proto>.<type>.toml -> <proto>.proto。
+func inferProtoFile(tomlPath string) string {
+	base := filepath.Base(tomlPath)
+	base = strings.TrimSuffix(base, ".toml")
+	for _, suffix := range []string{".server", ".client"} {
+		if strings.HasSuffix(base, suffix) {
+			stem := strings.TrimSuffix(base, suffix)
+			return filepath.Join(filepath.Dir(tomlPath), stem+".proto")
+		}
+	}
+	return ""
+}
+
+// inferType 从文件名推导 type（<proto>.server.toml -> server）。
+func inferType(tomlPath string) string {
+	base := strings.TrimSuffix(filepath.Base(tomlPath), ".toml")
+	if strings.HasSuffix(base, ".server") {
+		return "server"
+	}
+	if strings.HasSuffix(base, ".client") {
+		return "client"
+	}
+	return ""
+}
+
+// inferApp 从文件名推导 app 名：<proto>.server.toml -> <proto>-server。
+func inferApp(tomlPath string) string {
+	base := strings.TrimSuffix(filepath.Base(tomlPath), ".toml")
+	if t := inferType(tomlPath); t != "" {
+		return strings.TrimSuffix(base, "."+t) + "-" + t
+	}
+	return base
 }
 
 // loadAppSpec 解析单份 TOML。
@@ -95,15 +164,40 @@ func loadAppSpec(path string) (appSpec, error) {
 		groups = append(groups, g.Name)
 	}
 
+	// 未显式声明的字段按文件布局推导，保证「文件名 = 意图」。
+	proto := f.Proto
+	if proto == "" {
+		if inferred := inferProtoFile(path); inferred != "" {
+			proto = filepath.Base(inferred)
+		}
+	}
+	app := f.App
+	if app == "" {
+		app = inferApp(path)
+	}
+	typ := f.Type
+	if typ == "" {
+		typ = inferType(path)
+	}
+	// [[group]] 未声明时用 proto 文件名推导：一个协议即一个 service（group）。
+	if len(groups) == 0 && proto != "" {
+		stem := strings.TrimSuffix(filepath.Base(proto), ".proto")
+		if stem != "" {
+			groups = []string{stem}
+		}
+	}
+
 	return appSpec{
-		Source:  path,
-		Proto:   resolveProtoPath(path, f.Proto),
-		App:     f.App,
-		Type:    f.Type,
-		Port:    f.Port,
-		Target:  f.Target,
-		Depends: f.Depends,
-		Groups:  groups,
+		Source:   path,
+		Proto:    resolveProtoPath(path, proto),
+		App:      app,
+		Type:     typ,
+		Port:     f.Port,
+		Target:   f.Target,
+		Depends:  f.Depends,
+		Groups:   groups,
+		Framing:  f.Prism.Framing,
+		Commands: f.Command,
 	}, nil
 }
 
@@ -312,7 +406,7 @@ func cmdConfig(args []string) int {
 
 // configUsage 是 prism config 的用法说明。
 const configUsage = `用法:
-  prism config check [-dir config]   校验 config/ 下的全部契约
+  prism config check [-dir configs]   校验 configs/ 下的全部契约
 
 校验项:
   · 每份契约的 app / type / port / [[group]] 合法性
@@ -326,7 +420,7 @@ const configUsage = `用法:
 
 // cmdConfigCheck 校验 config 目录下的契约。
 func cmdConfigCheck(args []string) int {
-	dir := "config"
+	dir := "configs"
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "-dir", "--dir":
@@ -370,4 +464,184 @@ func cmdConfigCheck(args []string) int {
 	}
 	fmt.Printf("\n启动顺序（被依赖者优先）：%s\n", strings.Join(order, " → "))
 	return 0
+}
+
+// projectFromConfig 由 config/ 下的契约构建生成器所需的 Project。
+//
+// 与 Discover 的区别：Discover 扫描 apps/ 目录，本函数以 config/ 为唯一输入。
+// 协议产物统一落到 protocol/<proto>/，服务按 app 名建目录。
+func projectFromConfig(root, configDir string) (*Project, error) {
+	module, err := readModule(root)
+	if err != nil {
+		return nil, err
+	}
+	specs, err := loadAppSpecs(configDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateAppSpecs(specs); err != nil {
+		return nil, err
+	}
+
+	proj := &Project{Root: root, Module: module}
+
+	// 协议按 proto 绝对路径去重：同一份 .proto 只生成一份消息与胶水。
+	protoByName := map[string]*Proto{}
+	for _, s := range specs {
+		stem := strings.TrimSuffix(filepath.Base(s.Proto), ".proto")
+		if _, seen := protoByName[stem]; seen {
+			continue
+		}
+		protoByName[stem] = &Proto{
+			Name:      stem,
+			ProtoDir:  filepath.Join(root, "protocol", stem),
+			ProtoFile: s.Proto,
+			TOMLFile:  s.Source,
+			PkgName:   protoPkg(stem),
+		}
+	}
+
+	// 服务：每份 TOML 一个 app。
+	for _, s := range specs {
+		stem := strings.TrimSuffix(filepath.Base(s.Proto), ".proto")
+		proj.Services = append(proj.Services, Service{
+			Name:   s.App,
+			Proto:  stem,
+			AppDir: filepath.Join("apps", s.App),
+			Role:   s.Type,
+			Addr:   fmt.Sprintf("127.0.0.1:%d", s.Port),
+		})
+	}
+
+	// 协议：基础角色取第一个声明它的 app。
+	for _, p := range protoByName {
+		for _, s := range specs {
+			stem := strings.TrimSuffix(filepath.Base(s.Proto), ".proto")
+			if stem == p.Name {
+				p.Role = s.Type
+				break
+			}
+		}
+		proj.Protos = append(proj.Protos, *p)
+	}
+	// 为每个协议生成一份 route TOML（生成器输入）：protocol/<proto>/<proto>.toml
+	// roles 取所有引用该协议的 app 类型；命令取各端声明的并集。
+	// 两端命令是否一致由用户自行保证，框架不做校验或补全。
+	if err := os.MkdirAll(filepath.Join(root, "apps"), 0o755); err != nil {
+		return nil, err
+	}
+	for i := range proj.Protos {
+		pr := &proj.Protos[i]
+		owners, err := specsForProto(specs, pr.Name)
+		if err != nil {
+			return nil, err
+		}
+		dir := filepath.Join(root, "protocol", pr.Name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, err
+		}
+		routePath := filepath.Join(dir, pr.Name+".toml")
+		if err := writeRouteTOML(routePath, pr, owners); err != nil {
+			return nil, err
+		}
+		pr.TOMLFile = routePath
+	}
+
+	sort.Slice(proj.Protos, func(i, j int) bool { return proj.Protos[i].Name < proj.Protos[j].Name })
+	return proj, nil
+}
+
+// specsForProto 返回全部声明该协议的契约（server 与 client 各一份）。
+func specsForProto(specs []appSpec, protoName string) ([]appSpec, error) {
+	var out []appSpec
+	for _, s := range specs {
+		if strings.TrimSuffix(filepath.Base(s.Proto), ".proto") == protoName {
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("[config:validate] 协议 %q 没有任何契约引用", protoName)
+	}
+	return out, nil
+}
+
+// writeRouteTOML 把 config 契约里的协议级声明编译成生成器可读的 route TOML。
+//
+// 生成器只需要 [prism].roles/framing 与 [[command]]；app 编排信息（app/port/
+// depends/target）不参与代码生成，故不写入。
+func writeRouteTOML(path string, p *Proto, owners []appSpec) error {
+	framing := ""
+	for _, o := range owners {
+		if o.Framing != "" {
+			framing = o.Framing
+			break
+		}
+	}
+	if framing == "" {
+		framing = "cmd16"
+	}
+	// roles：本协议存在的全部端。
+	var roles []string
+	for _, r := range []string{"server", "client"} {
+		for _, o := range owners {
+			if o.Type == r {
+				roles = append(roles, r)
+				break
+			}
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString("# 由 prism gen 从 configs/ 契约生成，请勿手改。\n")
+	b.WriteString("[prism]\n")
+	b.WriteString("roles = [")
+	for i, r := range roles {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		fmt.Fprintf(&b, "%q", r)
+	}
+	b.WriteString("]\n")
+	fmt.Fprintf(&b, "framing = %q\n", framing)
+
+	// 命令：取各端声明的并集，按 (req_cmd, name) 去重。
+	// 两端是否写成一致由用户负责——框架只保证不丢命令。
+	seen := map[uint32]bool{}
+	for _, o := range owners {
+		for _, c := range o.Commands {
+			if seen[c.ReqCmd] {
+				continue
+			}
+			seen[c.ReqCmd] = true
+			b.WriteString("\n[[command]]\n")
+			fmt.Fprintf(&b, "group = %q\n", c.Group)
+			fmt.Fprintf(&b, "initiator = %q\n", c.Initiator)
+			fmt.Fprintf(&b, "req_cmd = 0x%02X\n", c.ReqCmd)
+			fmt.Fprintf(&b, "req_msg = %q\n", c.ReqMsg)
+			if c.NoReply {
+				b.WriteString("no_reply = true\n")
+			} else {
+				fmt.Fprintf(&b, "resp_cmd = 0x%02X\n", c.RespCmd)
+				fmt.Fprintf(&b, "resp_msg = %q\n", c.RespMsg)
+			}
+			if c.BindField != "" {
+				fmt.Fprintf(&b, "bind_field = %q\n", c.BindField)
+			}
+			if c.SeqField != "" {
+				fmt.Fprintf(&b, "seq_field = %q\n", c.SeqField)
+			}
+			if c.Periodic != "" {
+				fmt.Fprintf(&b, "periodic = %q\n", c.Periodic)
+			}
+		}
+	}
+	return os.WriteFile(path, []byte(b.String()), 0o644)
+}
+
+// protoPkg 返回协议生成包名（去分隔符 + pb 后缀）。
+func protoPkgFor(stem string) string {
+	s := strings.ToLower(stem)
+	s = strings.ReplaceAll(s, "-", "")
+	s = strings.ReplaceAll(s, "_", "")
+	return s + "pb"
 }

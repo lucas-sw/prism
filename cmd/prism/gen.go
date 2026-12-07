@@ -9,14 +9,18 @@ import (
 	"strings"
 )
 
-// generate 是 gen 命令的编排入口：扫描 → 协议生成 → 装配 → 隔离检查。
+// generate 是 gen 命令的编排入口。
+//
+// 输入有两种来源，优先 config/：
+//   - config/ 下有多 TOML 契约时，以它为准（协议产物落 protocol/<proto>/）
+//   - 否则回退到扫描 apps/<svc>/proto/（兼容既有工程）
 func generate(root string, verbose bool) error {
-	proj, err := Discover(root)
+	proj, err := projectForGen(root, verbose)
 	if err != nil {
 		return err
 	}
 	if len(proj.Protos) == 0 {
-		return errors.New("apps/ 下没有找到协议目录，先执行 prism add <name>")
+		return errors.New("未找到协议：请在 configs/ 下放置契约，或先执行 prism add <name>")
 	}
 	if verbose {
 		fmt.Printf("[prism] module=%s protos=%d services=%d\n", proj.Module, len(proj.Protos), len(proj.Services))
@@ -103,7 +107,10 @@ func ensureScaffold(proj *Project) error {
 	return nil
 }
 
-// genProtoAPIs 生成一个协议的胶水：基础角色 + 所有派生角色（同 proto 多角色）。
+// genProtoAPIs 生成一个协议的胶水。
+//
+// 一份协议可能同时存在 server 与 client 两端：生成器一次只接受一个 role，
+// 因此按用到该协议的 app 逐个生成，各自落到独立文件。
 func genProtoAPIs(proj *Project, p Proto, verbose bool) error {
 	descPath, err := runProtoc(proj, p)
 	if err != nil {
@@ -111,11 +118,34 @@ func genProtoAPIs(proj *Project, p Proto, verbose bool) error {
 	}
 	defer func() { _ = os.Remove(descPath) }()
 
+	// 收集本协议出现的全部角色。
+	roleSet := map[string]bool{}
+	for _, s := range proj.Services {
+		if s.Proto == p.Name && !s.SeparateGlue {
+			roleSet[s.Role] = true
+		}
+	}
+	if len(roleSet) == 0 {
+		roleSet[p.Role] = true
+	}
+	roles := make([]string, 0, len(roleSet))
+	for _, r := range []string{"server", "client"} {
+		if roleSet[r] {
+			roles = append(roles, r)
+		}
+	}
+
+	// 一次传入全部 role：生成器会把两端的胶水合并进同一个 package，
+	// 避免同包重复声明。
+	apiFile := p.Name + "_prism.go"
 	if err := runPlugin(proj, pluginArgs{
-		Descriptor: descPath, Config: p.TOMLFile, Role: p.Role,
-		Out: p.ProtoDir, APIPkg: p.PkgName, APIFile: p.Name + "_prism.go",
+		Descriptor: descPath, Config: p.TOMLFile, Role: strings.Join(roles, ","),
+		Out: p.ProtoDir, APIPkg: p.PkgName, APIFile: apiFile,
 	}); err != nil {
-		return fmt.Errorf("%s: protoc-gen-prism: %w", p.Name, err)
+		return fmt.Errorf("%s(%s): protoc-gen-prism: %w", p.Name, strings.Join(roles, ","), err)
+	}
+	if verbose {
+		fmt.Printf("[prism] api %s(%s) -> %s/%s\n", p.Name, strings.Join(roles, "+"), p.ProtoDir, apiFile)
 	}
 	if verbose {
 		fmt.Printf("[prism] api %s -> apps/%s/proto/%s_prism.go\n", p.Name, p.Name, p.Name)
@@ -259,15 +289,21 @@ func genAppLayers(proj *Project, verbose bool) error {
 		if err != nil {
 			return err
 		}
+		routeTOML := pr.TOMLFile
+		if s.RouteTOML != "" {
+			routeTOML = s.RouteTOML
+		}
 		err = runPlugin(proj, pluginArgs{
-			Descriptor:  descPath,
-			Config:      pr.TOMLFile,
-			Role:        s.Role,
-			Out:         filepath.Join(proj.Root, "apps", s.Name),
-			Layers:      true,
-			AppName:     s.Name,
-			AppPackage:  appPkgName(filepath.Join(proj.Root, "apps", s.Name), s.Name),
-			ProtoImport: proj.Module + "/apps/" + pr.Name + "/proto",
+			Descriptor: descPath,
+			Config:     routeTOML,
+			Role:       s.Role,
+			Out:        filepath.Join(proj.Root, "apps", s.Name),
+			Layers:     true,
+			AppName:    s.Name,
+			AppPackage: appPkgName(filepath.Join(proj.Root, "apps", s.Name), s.Name),
+			// 四层生成的 controller 需要胶水包里的 Cmd* 常量与 Handler 接口；
+			// 双端协议时胶水在子包，故用 ProtoRefOf 的结果。
+			ProtoImport: proj.ProtoRefOf(Service{Name: s.Name, Proto: pr.Name, Role: s.Role}).ImportPath,
 			// 派生实例（--proto）角色可能与基础协议声明相反：
 			// 传 MsgImport 让生成器接受对侧角色，复用基础协议的消息包。
 			MsgImport: msgImportFor(proj, pr, s),
@@ -310,4 +346,27 @@ func msgImportFor(proj *Project, pr Proto, s Service) string {
 		return ""
 	}
 	return proj.Module + "/apps/" + pr.Name + "/proto"
+}
+
+// projectForGen 选择生成输入：优先 config/ 契约，其次 apps/ 扫描。
+func projectForGen(root string, verbose bool) (*Project, error) {
+	cfgDir := filepath.Join(root, "configs")
+	specs, err := loadAppSpecs(cfgDir)
+	if err != nil {
+		return nil, err
+	}
+	if len(specs) > 0 {
+		if err := validateAppSpecs(specs); err != nil {
+			return nil, err
+		}
+		proj, err := projectFromConfig(root, cfgDir)
+		if err != nil {
+			return nil, err
+		}
+		if verbose {
+			fmt.Printf("[prism] 从 configs/ 读取 %d 份契约\n", len(specs))
+		}
+		return proj, nil
+	}
+	return Discover(root)
 }

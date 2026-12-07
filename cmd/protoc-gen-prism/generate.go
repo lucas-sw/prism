@@ -23,7 +23,10 @@ type GenOptions struct {
 	APIOnly bool
 	// Layers 启用四层目录生成：controller/<group>、service/<group>、api.go、app_gen.go。
 	// AppName 是目标 app 包名（apps/<AppName>/），ProtoImport 是协议产物包的 import 路径。
-	Layers      bool
+	Layers bool
+	// APISubPkg 非空表示胶水落在消息包的子目录里（如 protocol/<proto>/server），
+	// 此时本包需要 import 消息包并保留其类型前缀。
+	APISubPkg   string
 	AppName     string // 目录名（apps/<AppName>），用于拼 import 路径
 	AppPackage  string // Go 包名，可能与目录名不同（如 ogcp_backup -> ogcpbackup）
 	ProtoImport string
@@ -87,22 +90,28 @@ func RunGenWith(opts GenOptions) error {
 
 	roles := p.Roles
 	if onlyRole != "" {
+		// 允许 "-role=client,server" 一次生成两端，合并为同一 package。
+		want := strings.Split(onlyRole, ",")
+		for i := range want {
+			want[i] = strings.TrimSpace(want[i])
+		}
 		// 派生角色胶水（-api-msg-import）允许生成基础协议未声明的对侧角色，
 		// 用于「同一 proto 同时产出 server 与 client」。
-		if opts.APIMsgImport != "" {
-			roles = []string{onlyRole}
-		} else {
-			found := false
-			for _, r := range p.Roles {
-				if r == onlyRole {
-					found = true
+		if opts.APIMsgImport == "" {
+			for _, r := range want {
+				declared := false
+				for _, pr := range p.Roles {
+					if pr == r {
+						declared = true
+						break
+					}
+				}
+				if !declared {
+					return fmt.Errorf("prism/gen: role %q not declared in roles %v", r, p.Roles)
 				}
 			}
-			if !found {
-				return fmt.Errorf("prism/gen: role %q not declared in roles %v", onlyRole, p.Roles)
-			}
-			roles = []string{onlyRole}
 		}
+		roles = want
 	}
 
 	fmt.Printf("[prism] proto=%s config=%s\n", p.Source, configPath)
@@ -137,14 +146,29 @@ func RunGenWith(opts GenOptions) error {
 }
 
 // genAPIOnly 只生成协议胶水并合并成单个文件，供目录即服务架构使用。
+//
+// roles 可以有多于一个：同一份协议同时定义 server 与 client 时，
+// 两端的胶水合并进同一个文件、同一个 package，避免重复声明。
 func genAPIOnly(p *Protocol, roles []string, outDir string, opts GenOptions, verbose bool) error {
-	if len(roles) != 1 {
-		return fmt.Errorf("prism/gen: api-only 模式需要唯一 role，实际 %v", roles)
+	if len(roles) == 0 {
+		return fmt.Errorf("[gen:api-only] 没有 role -> Hint: 检查 [prism].roles 或 configs 下的 type")
 	}
-	role := roles[0]
-	files, _, err := renderRole(p, role)
-	if err != nil {
-		return err
+	// 多 role 分别落到 outDir/server 与 outDir/client 两个子包，
+	// 各自是独立 package，不会重复声明。
+	if len(roles) > 1 {
+		for _, role := range roles {
+			sub := filepath.Join(outDir, role)
+			if err := os.MkdirAll(sub, 0o755); err != nil {
+				return err
+			}
+			subOpts := opts
+			subOpts.APIPackage = opts.APIPackage + role
+			subOpts.APISubPkg = role
+			if err := genAPIOnly(p, []string{role}, sub, subOpts, verbose); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	pkg := opts.APIPackage
 	if pkg == "" {
@@ -154,16 +178,32 @@ func genAPIOnly(p *Protocol, roles []string, outDir string, opts GenOptions, ver
 	if name == "" {
 		name = "prism.pb.go"
 	}
+
+	role := roles[0]
+	files, _, err := renderRole(p, role)
+	if err != nil {
+		return err
+	}
+	// 子包模式（server/client 分子目录）时，本包不是消息包本身：
+	// 必须 import 消息包并保留类型前缀。用 MsgImport/MsgAlias 表达这种关系。
+	selfPath := p.PkgPath
+	msgAlias := opts.APIMsgAlias
+	msgImport := opts.APIMsgImport
+	if opts.APISubPkg != "" {
+		selfPath = "" // 不要剔除消息包 import
+		msgAlias = p.PkgName
+		msgImport = p.PkgPath
+	}
 	content := mergeRoleFiles(files, mergeOptions{
-		Pkg: pkg, Role: role, SelfPath: p.PkgPath, MsgPkg: p.PkgName,
-		MsgAlias: opts.APIMsgAlias, MsgImport: opts.APIMsgImport,
+		Pkg: pkg, Role: role, SelfPath: selfPath, MsgPkg: p.PkgName,
+		MsgAlias: msgAlias, MsgImport: msgImport,
 		MsgTypes: messageTypes(p),
 	})
 	if _, err := WriteGenerated(filepath.Join(outDir, name), []byte(content)); err != nil {
 		return err
 	}
 	if verbose {
-		fmt.Printf("[prism] %s api -> %s/%s\n", role, outDir, name)
+		fmt.Printf("[prism] %s api -> %s/%s\n", strings.Join(roles, "+"), outDir, name)
 	}
 	return nil
 }

@@ -210,8 +210,8 @@ func TestValidateUnknownKey(t *testing.T) {
 	}
 }
 
-// TestValidateEmptyGroups 验证缺少 group 报错。
-func TestValidateEmptyGroups(t *testing.T) {
+// TestGroupInferredFromProto 验证未写 [[group]] 时按 proto 文件名推导。
+func TestGroupInferredFromProto(t *testing.T) {
 	cfgDir := writeConfig(t, map[string]string{
 		"demo.proto":          validProto,
 		"a.server.prism.toml": "proto=\"demo.proto\"\napp=\"a\"\ntype=\"server\"\nport=19400\n",
@@ -220,8 +220,10 @@ func TestValidateEmptyGroups(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = validateAppSpecs(specs)
-	if err == nil || !strings.Contains(err.Error(), "[[group]]") {
-		t.Fatalf("缺少 group 应报错，得到 %v", err)
+	if len(specs) != 1 || len(specs[0].Groups) != 1 || specs[0].Groups[0] != "demo" {
+		t.Fatalf("应从 proto 文件名推导出 group=demo，得到 %+v", specs[0].Groups)
+	}
+	if err := validateAppSpecs(specs); err != nil {
+		t.Fatalf("推导出 group 后应通过校验，得到 %v", err)
 	}
 }

@@ -72,6 +72,9 @@ type Service struct {
 	// SeparateGlue 表示派生实例与基础协议角色相反，需要在自己的
 	// apps/<name>/proto 下生成角色专属胶水包（引用基础协议消息）。
 	SeparateGlue bool
+	// RouteTOML 是本 app 专属的命令表（configs 模式下由 configs/*.toml 生成）。
+	// 为空时回退到协议目录下的 <proto>.toml。
+	RouteTOML string
 }
 
 // ProtoRef 是服务使用的协议胶水包信息。
@@ -79,6 +82,9 @@ type ProtoRef struct {
 	PkgName    string // 生成包名，如 ceispb / iotedgepb
 	ImportPath string // 完整 import 路径
 	Dir        string // 相对工程根目录，如 apps/ceis/proto
+	// 双端协议（server/client 分子包）时，消息包与本包不同：
+	MsgImport string // 消息包的 import 路径
+	MsgPkg    string // 消息包的包名
 }
 
 // ProtoRefOf 返回服务对应的协议胶水包。
@@ -87,7 +93,28 @@ func (p *Project) ProtoRefOf(s Service) ProtoRef {
 		dir := "apps/" + s.Name + "/proto"
 		return ProtoRef{PkgName: protoPkg(s.Name), ImportPath: p.Module + "/" + dir, Dir: dir}
 	}
-	spec, _ := p.ProtoByName(s.Proto)
+	spec, ok := p.ProtoByName(s.Proto)
+	if ok && spec.ProtoDir != "" {
+		// 协议产物目录由 Proto 决定：config 模式为 protocol/<proto>，
+		// 旧布局为 apps/<proto>/proto。
+		dir := filepath.ToSlash(spec.ProtoDir)
+		if rel, err := filepath.Rel(p.Root, spec.ProtoDir); err == nil {
+			dir = filepath.ToSlash(rel)
+		}
+		// 双端协议：胶水按 role 落在子包 server/ client/，
+		// 服务句柄类型（ServerService / ClientService）也在子包里。
+		if p.ProtoIsMultiRole(s.Proto) {
+			sub := dir + "/" + s.Role
+			return ProtoRef{
+				PkgName:    spec.PkgName + s.Role,
+				ImportPath: p.Module + "/" + sub,
+				Dir:        sub,
+				MsgImport:  p.Module + "/" + dir,
+				MsgPkg:     spec.PkgName,
+			}
+		}
+		return ProtoRef{PkgName: spec.PkgName, ImportPath: p.Module + "/" + dir, Dir: dir}
+	}
 	return ProtoRef{PkgName: spec.PkgName, ImportPath: p.Module + "/apps/" + s.Proto + "/proto", Dir: "apps/" + s.Proto + "/proto"}
 }
 
@@ -277,4 +304,15 @@ func hasCache(proj *Project) bool {
 		}
 	}
 	return false
+}
+
+// ProtoIsMultiRole 判断某协议是否同时存在 server 与 client 两端。
+func (p *Project) ProtoIsMultiRole(protoName string) bool {
+	seen := map[string]bool{}
+	for _, s := range p.Services {
+		if s.Proto == protoName && !s.SeparateGlue {
+			seen[s.Role] = true
+		}
+	}
+	return seen["server"] && seen["client"]
 }

@@ -94,6 +94,10 @@ func ruleViolation(owner, imp string) string {
 			return "业务层不得反向 import internal/gen/app"
 		}
 		ownerSvc := secondSegment(owner)
+		// protocol/<proto> 是共享协议包（configs 布局），业务层可自由引用。
+		if isSharedProtocol(imp) {
+			return ""
+		}
 		impSvc, rest, ok := splitAppPath(imp)
 		if !ok || impSvc == ownerSvc {
 			return ""
@@ -104,6 +108,17 @@ func ruleViolation(owner, imp string) string {
 		return fmt.Sprintf("服务 %s 不得 import 服务 %s 的业务包（仅允许 proto/api）", ownerSvc, impSvc)
 	}
 	return ""
+}
+
+// isSharedProtocol 判断 import 是否指向顶层 protocol/<proto> 共享协议包。
+//
+// import 可能是完整模块路径（example.com/x/protocol/device），
+// 也可能是相对工程的路径（protocol/device），两者都认。
+func isSharedProtocol(imp string) bool {
+	if strings.HasPrefix(imp, "protocol/") {
+		return true
+	}
+	return strings.Contains(imp, "/protocol/")
 }
 
 // isProtoLayer 判断目录是否属于 apps/<svc>/proto。

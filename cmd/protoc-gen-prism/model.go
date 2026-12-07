@@ -200,8 +200,27 @@ type routeConfig struct {
 	Periodic  string `toml:"periodic"`
 }
 
-var allowedGroups = map[string]struct{}{
-	"session": {}, "telemetry": {}, "order": {}, "remote_cmd": {},
+// validGroupName 判断 group 名是否合法。
+//
+// group 就是用户的 service 名，不做白名单限制——用户定义是什么就是什么。
+// 只要求能构成合法的 Go 包名：小写字母、数字、下划线，且不以数字开头。
+func validGroupName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z':
+		case r >= '0' && r <= '9':
+			if i == 0 {
+				return false
+			}
+		case r == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func loadRouteTable(path string) (*routeTable, error) {
@@ -386,8 +405,8 @@ func buildModel(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*Protocol
 }
 
 func validateRoute(rc routeConfig) error {
-	if _, ok := allowedGroups[rc.Group]; !ok {
-		return fmt.Errorf("prism/gen: group %q not allowed (session|telemetry|order|remote_cmd)", rc.Group)
+	if !validGroupName(rc.Group) {
+		return fmt.Errorf("[gen:group] %q 不是合法的 group 名 -> Hint: 只用小写字母、数字、下划线，且以字母开头（如 session、telemetry、my_service）", rc.Group)
 	}
 	if rc.Initiator != "client" && rc.Initiator != "server" {
 		return fmt.Errorf("prism/gen: initiator must be client or server, got %q", rc.Initiator)

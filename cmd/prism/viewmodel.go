@@ -22,7 +22,9 @@ type tomlVM struct {
 
 // appVM 渲染 apps/<svc>/app.go。
 type appVM struct {
-	Module, Svc, Pkg, ProtoPath, ProtoPkg, OutType string
+	Module, Svc, Pkg, ProtoPath, ProtoPkg, ProtoImport, OutType string
+	// MsgImport/MsgPkg 非空表示胶水在子包：消息类型需从消息包导入。
+	MsgImport, MsgPkg string
 }
 
 // importVM 是生成代码中的一个 import。
@@ -92,8 +94,11 @@ func newAppVM(proj *Project, s Service) appVM {
 	ref := proj.ProtoRefOf(s)
 	return appVM{
 		Module: proj.Module, Svc: s.Name, Pkg: pkgOf(s.Name),
-		ProtoPath: strings.TrimSuffix(strings.TrimPrefix(ref.Dir, "apps/"), "/proto"),
-		ProtoPkg:  ref.PkgName, OutType: outTypeOf(s.Role),
+		ProtoPath:   strings.TrimSuffix(strings.TrimPrefix(ref.Dir, "apps/"), "/proto"),
+		ProtoImport: ref.ImportPath,
+		MsgImport:   ref.MsgImport,
+		MsgPkg:      ref.MsgPkg,
+		ProtoPkg:    ref.PkgName, OutType: outTypeOf(s.Role),
 	}
 }
 
@@ -108,8 +113,12 @@ func newPrismVM(proj *Project, apiSet map[string]bool) prismVM {
 		seen[importPath] = true
 		*into = append(*into, importVM{PkgName: pkgName, ImportPath: importPath})
 	}
-	for _, p := range proj.Protos {
-		addImport(p.PkgName, proj.Module+"/apps/"+p.Name+"/proto", &vm.Protos)
+	for _, s := range sortedServices(proj) {
+		if s.SeparateGlue {
+			continue
+		}
+		ref := proj.ProtoRefOf(s)
+		addImport(ref.PkgName, ref.ImportPath, &vm.Protos)
 	}
 	for _, s := range sortedServices(proj) {
 		if !s.SeparateGlue {
@@ -147,8 +156,12 @@ func newRunVM(proj *Project, apiSet map[string]bool) runVM {
 		seen[importPath] = true
 		vm.Protos = append(vm.Protos, importVM{PkgName: pkgName, ImportPath: importPath})
 	}
-	for _, p := range proj.Protos {
-		addImport(p.PkgName, proj.Module+"/apps/"+p.Name+"/proto")
+	for _, s := range sortedServices(proj) {
+		if s.SeparateGlue {
+			continue
+		}
+		ref := proj.ProtoRefOf(s)
+		addImport(ref.PkgName, ref.ImportPath)
 	}
 	for _, s := range sortedServices(proj) {
 		ref := proj.ProtoRefOf(s)
@@ -174,4 +187,19 @@ func outTypeOf(role string) string {
 		return "ClientService"
 	}
 	return "ServerService"
+}
+
+// protoImportOf 返回协议产物包的完整 import 路径。
+//
+// 支持两种布局：configs 模式落 protocol/<proto>，
+// 旧布局落 apps/<proto>/proto。
+func protoImportOf(proj *Project, p Proto) string {
+	if p.ProtoDir == "" {
+		return proj.Module + "/apps/" + p.Name + "/proto"
+	}
+	dir := filepath.ToSlash(p.ProtoDir)
+	if rel, err := filepath.Rel(proj.Root, p.ProtoDir); err == nil {
+		dir = filepath.ToSlash(rel)
+	}
+	return proj.Module + "/" + dir
 }
