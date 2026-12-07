@@ -50,12 +50,41 @@ prism init example.com/tutorial
 prism add echo --role=server --addr=127.0.0.1:19700
 ```
 
-生成 4 个文件：`app.go`、`controller/controller.go`、`proto/echo.proto`、`proto/echo.toml`。
+生成 3 个文件，都是**你的**：
+
+```
+apps/echo/
+├── app.go              装配壳（生命周期）
+└── proto/
+    ├── echo.proto      ★ 消息定义
+    └── echo.toml       ★ 命令表
+```
+
+`controller/<group>/` 与 `service/<group>/` 要等 `prism gen` 之后才出现（下一步）。
 
 ## 0.4 生成并运行（先用脚手架自带协议）
 
 ```bash
 prism gen
+```
+
+**应该看到**：
+
+```
+✓ 生成完成：1 个协议、1 个服务
+```
+
+这一步补齐了四层结构：
+
+```
+apps/echo/
+├── api.go                        对外接口（生成）
+├── app_gen.go                    机械装配（生成）
+├── controller/session/           协议入口（生成）
+└── service/session/service.go    ★ 你的业务实现
+```
+
+```bash
 go mod tidy
 go build ./...
 go run .
@@ -75,6 +104,9 @@ ss -ltn | grep 19700
 ```
 
 **到这里已经跑通了。** 想改成自己的协议，看第 3 章。
+
+> `service/session/service.go` 里生成的空实现会返回 `not implemented` 错误。
+> 填上业务逻辑就能真正应答——见 3.1。
 
 ## 0.5 内网环境的两类依赖（最容易混）
 
