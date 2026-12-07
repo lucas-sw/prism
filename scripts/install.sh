@@ -79,7 +79,7 @@ explain_go_install_failure() {
   elif has "$log" '\b(404|410)\b|not found: module|reading .*@v/.*: '; then
     dim "    → Go proxy 上暂无该模块（仓库可能仍为私有，或 proxy 尚未缓存）。可选："
     dim "        · 用 git 直连安装：GOPROXY=direct ./scripts/install.sh"
-    dim "        · 或在克隆目录内本地构建：cd prism && make plugin && export PATH=\$PWD/.bin:\$PATH"
+    dim "        · 或在克隆目录内本地构建：cd prism && make cli && export PATH=\$PWD/.bin:\$PATH"
   elif has "$log" 'Permission denied|permission denied|terminal prompts disabled|Host key verification|Authentication failed|could not read Username|could not read Password'; then
     dim "    → git 认证失败（仓库可能为私有）。确认凭据可用，或改用 HTTPS + token："
     dim "        git config --global url.\"https://<token>@github.com/\".insteadOf git@github.com:"
