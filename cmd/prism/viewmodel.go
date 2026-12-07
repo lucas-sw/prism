@@ -59,8 +59,19 @@ type runVM struct {
 	Module           string
 	HasCache         bool
 	NeedsInteraction bool
-	Protos           []importVM
-	Services         []serviceRunVM
+	// ConfigsMode 为 true 时运行期配置取自契约，不再依赖 prism.toml。
+	ConfigsMode bool
+	// Defaults 是契约推导出的各服务默认运行期配置。
+	Defaults []serviceDefaultVM
+	Protos   []importVM
+	Services []serviceRunVM
+}
+
+// serviceDefaultVM 是一个服务的契约默认值。
+type serviceDefaultVM struct {
+	Name     string
+	Addr     string
+	ClientID string
 }
 
 // pkgOf 返回服务的 Go 包名（去下划线）。
@@ -148,7 +159,17 @@ func newPrismVM(proj *Project, apiSet map[string]bool) prismVM {
 
 // newRunVM 构造 internal/gen/app/run.go 视图。
 func newRunVM(proj *Project, apiSet map[string]bool) runVM {
-	vm := runVM{Module: proj.Module, HasCache: hasCache(proj), NeedsInteraction: true}
+	vm := runVM{
+		Module: proj.Module, HasCache: hasCache(proj), NeedsInteraction: true,
+		ConfigsMode: proj.ConfigsMode,
+	}
+	if proj.ConfigsMode {
+		for _, s := range sortedServices(proj) {
+			vm.Defaults = append(vm.Defaults, serviceDefaultVM{
+				Name: s.Name, Addr: s.Addr, ClientID: s.Name + "-001",
+			})
+		}
+	}
 	seen := map[string]bool{}
 	addImport := func(pkgName, importPath string) {
 		if seen[importPath] {

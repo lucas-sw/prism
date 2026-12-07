@@ -55,6 +55,8 @@ fi
 blue "② 单元测试与架构断言"
 # ---------------------------------------------------------------------------
 step "go test ./... -race" env GOCACHE="${GOCACHE:-/tmp/gocache-prism}" go test ./... -race -count=1 -timeout 300s
+# e2e 测试会调用 go build，与上面的并发测试互相干扰，因此单独顺序执行。
+step "go test -tags e2e（生成-编译集成）" env GOCACHE="${GOCACHE:-/tmp/gocache-prism}" go test -tags e2e ./cmd/prism -count=1 -timeout 300s
 step "archtest 架构断言"    env GOCACHE="${GOCACHE:-/tmp/gocache-prism}" go test ./archtest -count=1
 
 # ---------------------------------------------------------------------------

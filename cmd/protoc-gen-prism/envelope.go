@@ -124,12 +124,13 @@ func validateEnvelopeFields(ec envelopeConfig, md *descriptorpb.DescriptorProto,
 
 	for _, spec := range envelopeFields(ec.Fields) {
 		if spec.Name == "" {
-			// code 为可选：DCPS 等协议没有状态码字段。
-			if spec.Kind == kindInt32 {
-				continue
+			// 只有 cmd 是必需字段；其余均按协议可选。
+			// 缺省时不校验、不记录类型，生成器会跳过对应赋值。
+			if spec.Kind == kindCmd {
+				return ec, fmt.Errorf(
+					"[gen:envelope] [envelope.fields] 缺少 cmd -> Hint: 必须指明命令号字段名，如 cmd = \"command\"")
 			}
-			return ec, fmt.Errorf(
-				"[gen:envelope] [envelope.fields] 缺少必需字段 -> Hint: cmd 必需；req_id/src_term_id/dst_term_id 视协议而定；code 可选")
+			continue
 		}
 		path := parseFieldPath(spec.Name)
 		fd, err := resolvePath(ec.Message, md, path, msgs)

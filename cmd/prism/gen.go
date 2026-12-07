@@ -53,8 +53,11 @@ func generate(root string, verbose bool) error {
 	if err := ensureScaffold(proj); err != nil {
 		return err
 	}
-	if err := ensurePrismTOML(proj); err != nil {
-		return err
+	// configs 模式下运行期配置由契约承载，不生成根目录 prism.toml。
+	if !proj.ConfigsMode {
+		if err := ensurePrismTOML(proj); err != nil {
+			return err
+		}
 	}
 	warnOrphanApps(proj)
 
@@ -177,6 +180,12 @@ func genProtoAPIs(proj *Project, p Proto, verbose bool) error {
 
 // runProtoc 生成 descriptor（.pb.go 同时落到 apps/<proto>/proto）。
 func runProtoc(proj *Project, p Proto) (string, error) {
+	// 先做 proto 级预检：protoc-gen-go 对缺 go_package 的报错很难懂，
+	// 且此时已产生部分产物。在这里拦住更直接。
+	if err := precheckProto(p); err != nil {
+		return "", err
+	}
+
 	descPath := filepath.Join(os.TempDir(), fmt.Sprintf("prism-%s-%d.desc", p.Name, os.Getpid()))
 	args := []string{
 		"-I", filepath.Dir(p.ProtoFile),
@@ -368,4 +377,19 @@ func projectForGen(root string, verbose bool) (*Project, error) {
 		return proj, nil
 	}
 	return Discover(root)
+}
+
+// precheckProto 在调用 protoc 之前检查 .proto 的必要声明。
+func precheckProto(p Proto) error {
+	data, err := os.ReadFile(p.ProtoFile)
+	if err != nil {
+		return fmt.Errorf("[gen:proto] 读取 %s 失败: %w -> Hint: 检查文件权限与路径", p.ProtoFile, err)
+	}
+	src := string(data)
+	if !strings.Contains(src, "option go_package") {
+		return fmt.Errorf(
+			"[gen:proto] %s 缺少 option go_package -> Hint: 加上 option go_package = \"<module>/protocol/%s;%spb\"",
+			filepath.Base(p.ProtoFile), p.Name, p.Name)
+	}
+	return nil
 }

@@ -66,7 +66,10 @@ type serviceConfig struct {
 	CacheShards int    `toml:"cache_shards"`
 }
 
-// loadConfig 读取 prism.toml。
+// loadConfig 读取运行期配置。
+//
+// configs 模式下配置来自契约（下方 defaults 常量），
+// 不再依赖根目录 prism.toml；文件存在时仍可覆盖。
 func loadConfig(path string) (fileConfig, error) {
 	var cfg fileConfig
 	data, err := os.ReadFile(path)

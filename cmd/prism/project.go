@@ -14,11 +14,14 @@ import (
 
 // Project 是整个工程的中间表示（ProjectIR）。
 type Project struct {
-	Root     string
-	Module   string
-	Config   PrismConfig
-	Protos   []Proto
-	Services []Service
+	// ConfigsMode 为 true 表示输入来自 configs/ 契约。
+	// 此模式下运行期配置直接取自契约，不再生成根目录 prism.toml。
+	ConfigsMode bool
+	Root        string
+	Module      string
+	Config      PrismConfig
+	Protos      []Proto
+	Services    []Service
 }
 
 // PrismConfig 对应工程根目录的 prism.toml（运行期配置）。

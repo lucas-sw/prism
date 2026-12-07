@@ -548,7 +548,7 @@ func projectFromConfig(root, configDir string) (*Project, error) {
 		return nil, err
 	}
 
-	proj := &Project{Root: root, Module: module}
+	proj := &Project{Root: root, Module: module, ConfigsMode: true}
 
 	// 协议按 proto 绝对路径去重：同一份 .proto 只生成一份消息与胶水。
 	protoByName := map[string]*Proto{}
@@ -686,6 +686,9 @@ func writeRouteTOML(path string, p *Proto, owners []appSpec) error {
 			break
 		}
 	}
+
+	// configs 模式下协议产物统一落 protocol/<name>/，要求 go_package 匹配。
+	b.WriteString("\n[transport]\nstrict_layout = true\n")
 
 	// 传输外壳：任一端声明即生效。
 	if ts := pickTransport(owners); ts.Kind != "" || len(ts.Magic) > 0 || len(ts.Tail) > 0 || ts.CmdInProtobuf {

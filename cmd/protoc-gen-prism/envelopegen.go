@@ -36,8 +36,13 @@ func renderEnvelopeGen(p *Protocol, appPkg, msgImport, msgPkg string) string {
 	b.WriteString("import (\n")
 	fmt.Fprintf(&b, "\t%q\n\n", msgImport)
 	b.WriteString("\t\"google.golang.org/protobuf/proto\"\n\n")
-	b.WriteString("\t\"strconv\"\n\n")
-	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/interaction\"\n")
+	if ec.Fields.SrcTermID != "" {
+		b.WriteString("\t\"strconv\"\n\n")
+	}
+	// interaction 仅在生成 EnvelopeMetaOf（配置了终端/状态码字段）时需要。
+	if ec.Fields.SrcTermID != "" || ec.Fields.DstTermID != "" || ec.Fields.Code != "" {
+		b.WriteString("\t\"github.com/lucas-sw/prism/pkg/interaction\"\n")
+	}
 	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/session\"\n")
 	b.WriteString(")\n\n")
 
@@ -205,6 +210,11 @@ func reqIDDecodeExpr(ec envelopeConfig, receiver string) string {
 	if reqIDIsString(ec) {
 		return fmt.Sprintf("ReqIDStr:  %s,", access)
 	}
+	// 非 uint32 的整型需要显式转换到 session.Header.ReqID 的类型。
+	switch ec.ReqIDKind {
+	case "int", "int64", "uint64":
+		access = fmt.Sprintf("uint32(%s)", access)
+	}
 	return fmt.Sprintf("ReqID:     %s,", access)
 }
 
@@ -216,6 +226,12 @@ func reqIDEncodeExpr(ec envelopeConfig) string {
 	if reqIDIsString(ec) {
 		return "h.ReqIDStr"
 	}
+	switch ec.ReqIDKind {
+	case "int", "int64":
+		return "int64(h.ReqID)"
+	case "uint64":
+		return "uint64(h.ReqID)"
+	}
 	return "h.ReqID"
 }
 
@@ -225,6 +241,10 @@ func reqIDEncodeExpr(ec envelopeConfig) string {
 // 会话层与装配层都不解释这些字段。
 func renderMetaProvider(b *strings.Builder, ec envelopeConfig, msgPkg string) {
 	f := ec.Fields
+	// 没有终端地址/状态码字段时无从提取，不生成该方法。
+	if f.SrcTermID == "" && f.DstTermID == "" && f.Code == "" {
+		return
+	}
 	b.WriteString("// EnvelopeMetaOf 从原始信封中提取业务元信息（终端地址、状态码）。\n")
 	b.WriteString("//\n// 由装配层在进入业务处理前调用，业务经 interaction.EnvelopeMetaFrom 读取。\n")
 	fmt.Fprintf(b, "func (%sHeaderCodec) EnvelopeMetaOf(cmd, reqID uint32, raw any) (interaction.EnvelopeMeta, bool) {\n", ec.Message)
