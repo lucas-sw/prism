@@ -264,82 +264,60 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 		g.L("\timpl.SetTo(func(clientID string) %s.Conn { return rt.PeerConn(clientID) })", interpkg)
 	}
 	g.L("")
-	// 周期任务：只在发起端注册，控制流全部由运行时承担。
-	for _, r := range svc.IntervalRoutes() {
+	// 周期任务：生成物只声明数据，装配交给 interaction.NewTasks。
+	if routes := svc.IntervalRoutes(); len(routes) > 0 {
 		inter := g.Use("github.com/lucas-sw/prism/pkg/interaction")
 		g.Use("google.golang.org/protobuf/proto")
-		g.L("\t// 周期任务：每 %s 发一次 %s。", formatDur(r.Interval), r.Req)
-		g.L("\tif err := rt.RegisterTasks(&%s.FuncTask{", inter)
-		g.L("\t\tLabel: %s,", quote(r.Name))
-		g.L("\t\tEvery: time.Duration(%d),", int64(r.Interval))
-		// 请求内容：身份字段写本端稳定身份，描述字段带时间戳便于看日志。
-		//
-		// 这里不能无脑给所有 string 字段填时间戳：bind 字段一旦被写成
-		// "ping@HH:MM:SS"，服务端注册的身份就是脏的，定向推送会全部失联。
-		g.L("\t\tBuild: func() proto.Message {")
-		g.L("\t\t\treq := &%s.%s{", pb, r.Req)
-		for _, f := range stringFields(e.descFor(svc), r.Req) {
-			if r.Bind != "" && strings.EqualFold(f, r.Bind) {
-				val := r.BindValue
-				if val == "" {
-					val = clientID(svc)
-				}
-				g.L("\t\t\t\t%s: %s,", ir.GoIdent(f), quote(val))
-				continue
-			}
-			if !descriptiveField(f) {
-				continue
-			}
-			g.L("\t\t\t\t%s: %s + time.Now().Format(\"15:04:05\"),", ir.GoIdent(f), quote("ping@"))
-		}
-		g.L("\t\t\t}")
-		g.L("\t\t\treturn req")
-		g.L("\t\t},")
-		if r.Model(svc.Role) == ir.ModelSendOnly || r.Model(svc.Role) == ir.ModelRecvOnly {
-			// 单向周期任务：没有应答，直接用 Send。
-			g.L("\t\tSend: func(c *%s.Context, req, _ proto.Message) error {", inter)
-			if r.From == ir.RoleServer {
-				g.L("\t\t\tfor _, peer := range rt.Peers() {")
-				g.L("\t\t\t\t_ = rt.Egress().Send(c.Ctx(), peer, Cmd%s, req)", ir.GoIdent(r.Name))
-				g.L("\t\t\t}")
-				g.L("\t\t\treturn nil")
-			} else {
-				g.L("\t\t\treturn rt.Egress().Send(c.Ctx(), rt.ClientConn(), Cmd%s, req)", ir.GoIdent(r.Name))
-			}
-			g.L("\t\t},")
-			g.L("\t\tOnReply: func(_ proto.Message, err error) {")
-			g.L("\t\t\tif err != nil {")
-			g.L("\t\t\t\tlogger.Warn(\"task failed\", \"task\", %s, \"err\", err)", quote(r.Name))
-			g.L("\t\t\t\treturn")
+		g.L("\t// 周期任务：命令号、间隔、构造与应答容器，装配由运行时完成。")
+		// send：客户端走自身连接，服务端逐连接广播。
+		if svc.Role == ir.RoleServer {
+			g.L("\tsend := func(c *%s.Context, cmd uint32, req, resp proto.Message) error {", inter)
+			g.L("\t\tfor _, peer := range rt.Peers() {")
+			g.L("\t\t\tif resp == nil {")
+			g.L("\t\t\t\t_ = rt.Egress().Send(c.Ctx(), peer, cmd, req)")
+			g.L("\t\t\t} else {")
+			g.L("\t\t\t\t_ = rt.Egress().Call(c.Ctx(), peer, cmd, req, resp)")
 			g.L("\t\t\t}")
-			g.L("\t\t\tlogger.Info(\"sent\", \"task\", %s, \"cmd\", \"0x%02X\")", quote(r.Name), r.Cmd)
-			g.L("\t\t},")
+			g.L("\t\t}")
+			g.L("\t\treturn nil")
+			g.L("\t}")
 		} else {
-			if r.From == ir.RoleServer {
-				// 服务端周期推送：逐连接广播。
-				g.L("\t\tNewResp: func() proto.Message { return &%s.%s{} },", pb, r.Resp)
-				g.L("\t\tSend: func(c *%s.Context, req, resp proto.Message) error {", inter)
-				g.L("\t\t\tfor _, peer := range rt.Peers() {")
-				g.L("\t\t\t\t_ = rt.Egress().Call(c.Ctx(), peer, Cmd%s, req, resp)", ir.GoIdent(r.Name))
-				g.L("\t\t\t}")
-				g.L("\t\t\treturn nil")
-				g.L("\t\t},")
-			} else {
-				g.L("\t\tNewResp: func() proto.Message { return &%s.%s{} },", pb, r.Resp)
-				g.L("\t\tSend: func(c *%s.Context, req, resp proto.Message) error {", inter)
-				g.L("\t\t\treturn rt.Egress().Call(c.Ctx(), rt.ClientConn(), Cmd%s, req, resp)", ir.GoIdent(r.Name))
-				g.L("\t\t},")
+			g.L("\tsend := func(c *%s.Context, cmd uint32, req, resp proto.Message) error {", inter)
+			g.L("\t\tif resp == nil {")
+			g.L("\t\t\treturn rt.Egress().Send(c.Ctx(), rt.ClientConn(), cmd, req)")
+			g.L("\t\t}")
+			g.L("\t\treturn rt.Egress().Call(c.Ctx(), rt.ClientConn(), cmd, req, resp)")
+			g.L("\t}")
+		}
+		g.L("\tif err := rt.RegisterTasks(%s.NewTasks([]%s.TaskSpec{", inter, inter)
+		for _, r := range routes {
+			g.L("\t\t{")
+			g.L("\t\t\tLabel: %s, Cmd: %s.Cmd%s, Every: %d,", quote(r.Name), pb, ir.GoIdent(r.Name), int64(r.Interval))
+			g.L("\t\t\tBuild: func() proto.Message {")
+			g.L("\t\t\t\treq := &%s.%s{", pb, r.Req)
+			for _, f := range stringFields(e.descFor(svc), r.Req) {
+				if r.Bind != "" && strings.EqualFold(f, r.Bind) {
+					val := r.BindValue
+					if val == "" {
+						val = clientID(svc)
+					}
+					g.L("\t\t\t\t\t%s: %s,", ir.GoIdent(f), quote(val))
+					continue
+				}
+				if !descriptiveField(f) {
+					continue
+				}
+				g.L("\t\t\t\t\t%s: %s + time.Now().Format(\"15:04:05\"),", ir.GoIdent(f), quote("ping@"))
 			}
-			g.L("\t\tOnReply: func(resp proto.Message, err error) {")
-			g.L("\t\t\timpl.OnReply(Cmd%s, resp, err)", ir.GoIdent(r.Name))
-			g.L("\t\t\tif err != nil {")
-			g.L("\t\t\t\tlogger.Warn(\"task failed\", \"task\", %s, \"err\", err)", quote(r.Name))
-			g.L("\t\t\t\treturn")
-			g.L("\t\t\t}")
-			g.L("\t\t\tlogger.Info(\"reply\", \"msg\", resp)")
+			g.L("\t\t\t\t}")
+			g.L("\t\t\t\treturn req")
+			g.L("\t\t\t},")
+			if !r.Unary() {
+				g.L("\t\t\tNewResp: func() proto.Message { return &%s.%s{} },", pb, r.Resp)
+			}
 			g.L("\t\t},")
 		}
-		g.L("\t}); err != nil {")
+		g.L("\t}, send, impl.OnReply)...); err != nil {")
 		g.L("\t\treturn err")
 		g.L("\t}")
 		g.L("")
