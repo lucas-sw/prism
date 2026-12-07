@@ -120,10 +120,20 @@ prism doctor  (darwin/arm64, go go1.21.5)
   ✓ protoc                 libprotoc 3.21.12
   ✓ protoc-gen-go          /Users/you/go/bin/protoc-gen-go
   ✓ protoc-gen-prism       /Users/you/go/bin/protoc-gen-prism
+  ✓ prism 模块来源             默认 GitHub (github.com/lucas-sw/prism)
   ✓ GOPATH/bin 在 PATH 中
 
 环境就绪，可以开始生成代码。
 ```
+
+**`prism 模块来源`** 这一行反映 prism 自身模块从哪里获取：
+
+| 显示 | 含义 |
+| --- | --- |
+| `默认 GitHub (github.com/lucas-sw/prism)` | 未配置 `prism proxy`，从 GitHub 拉取 |
+| `本地目录 /path/to/prism` | 已配置本地源码，`init` 会写 `replace` |
+| `http://… （可达）` | 已配置模块代理，探测可达 |
+| `! … 不可达` | 配置的代理连不上（只提示，不阻断） |
 
 缺什么会给出对应的修复命令，也可以一次补齐：
 

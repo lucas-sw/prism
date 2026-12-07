@@ -2,11 +2,13 @@ package main
 
 import (
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 type check struct {
@@ -62,6 +64,14 @@ func checks() []check {
 				return p, nil
 			},
 			fix: []string{"go", "install", "github.com/lucas-sw/prism/cmd/protoc-gen-prism@latest"},
+		},
+		{
+			// 只展示 prism 自身模块从哪里取，不阻断 doctor：
+			// 未配置时默认 GitHub；配置为本地目录或模块代理时给出可用性判断。
+			name:     "prism 模块来源",
+			required: false,
+			hint:     "用 prism proxy <本地目录|模块代理地址> 指定；默认 GitHub",
+			probe:    probeModuleSource,
 		},
 		{
 			name:     "GOPATH/bin 在 PATH 中",
@@ -125,4 +135,40 @@ func runDoctor(install bool) int {
 	}
 	fmt.Println("环境就绪，可以开始生成代码。")
 	return 0
+}
+
+// probeModuleSource 展示 prism 自身模块来源，并给出可用性判断。
+// 该项不阻断 doctor：未配置时只说明默认走 GitHub。
+func probeModuleSource() (string, error) {
+	src, err := loadProxy()
+	if err != nil {
+		return "", err
+	}
+	if src == "" {
+		return "默认 GitHub (github.com/lucas-sw/prism)", nil
+	}
+	if isLocalDir(src) {
+		if !fileExists(filepath.Join(src, "go.mod")) {
+			return src, fmt.Errorf("本地目录缺少 go.mod")
+		}
+		return "本地目录 " + src, nil
+	}
+	if isModuleProxyURL(src) {
+		if err := probeHTTP(src); err != nil {
+			return src, fmt.Errorf("不可达: %v", err)
+		}
+		return src + "（可达）", nil
+	}
+	return src, fmt.Errorf("取值无法识别（既不是本地目录，也不是 http(s) 地址）")
+}
+
+// probeHTTP 对模块代理做一次轻量探测；任意 HTTP 状态码都视为可达。
+func probeHTTP(u string) error {
+	c := &http.Client{Timeout: 3 * time.Second}
+	resp, err := c.Get(u)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return nil
 }
