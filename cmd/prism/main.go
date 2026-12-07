@@ -73,7 +73,7 @@ func usage() {
   prism proxy --unset                     清除设置，恢复默认
   prism doc web [-addr host:port]         启动内置文档服务（默认 127.0.0.1:8099）
   prism doc export <目录>                  导出文档为静态站点
-  prism config check [-dir config]        校验 config/ 下的契约
+  prism config check [-dir contracts]     校验 contracts/ 下的契约
   prism version                           打印版本
 
 示例:
@@ -207,7 +207,7 @@ func printInitUsage(w io.Writer) {
   dir                 工程落盘目录，默认 .（不存在则创建）
   -m, --module        写进 go.mod 的 module；省略时取目录基名，
                       已有 go.mod 时沿用其 module
-  -proto, -toml       只选定 configs/ 下的部分契约（默认全部扫描）
+  -proto, -toml       只选定 contracts/ 下的部分契约（默认全部扫描）
 
 示例:
   prism init                              在当前目录初始化

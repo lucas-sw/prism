@@ -53,11 +53,3 @@ func goPkgNameOfProto(protoFile string) string {
 	}
 	return strings.TrimSpace(name)
 }
-
-// protoPkgOfProto 返回协议使用的 Go 包名：优先 go_package 声明，其次按名字推导。
-func protoPkgOfProto(protoFile, name string) string {
-	if pkg := goPkgNameOfProto(protoFile); pkg != "" {
-		return pkg
-	}
-	return protoPkg(name)
-}

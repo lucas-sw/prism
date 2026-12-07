@@ -26,7 +26,7 @@ type importRef struct {
 //
 // 五条规则：
 //  1. internal/common 不得 import apps/* 或 internal/gen/*；
-//  2. apps/<svc>/proto 只允许标准库、protobuf、prism pkg/* 与其他 apps/*/proto；
+//  2. 协议契约层只允许标准库、protobuf、prism pkg/* 与 internal/pb/*；
 //  3. apps/<svc>/api 不得 import internal/gen/* 或 apps/* 业务包（允许 proto/common）；
 //  4. apps/<svc> 业务层不得 import internal/gen/app 或其他服务业务包
 //     （跨服白名单：apps/<other>/{proto,api}；同服务子包互引放行）；
@@ -124,7 +124,7 @@ func isGenPLayer(owner string) bool {
 	return owner == "internal/gen/p" || strings.Contains(owner, "/internal/gen/p")
 }
 
-// isProtoLayer 判断目录是否属于 apps/<svc>/proto。
+// isProtoLayer 判断目录是否属于协议契约层（apps/<app>/proto）。
 func isProtoLayer(owner string) bool {
 	parts := strings.Split(owner, "/")
 	return len(parts) >= 3 && parts[0] == "apps" && parts[2] == "proto"

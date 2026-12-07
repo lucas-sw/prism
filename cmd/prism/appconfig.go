@@ -12,7 +12,7 @@ import (
 	"github.com/lucas-sw/prism/internal/gen"
 )
 
-// 本文件实现「config/ 目录多 TOML」的解析与校验。
+// 本文件实现「contracts/ 目录多 TOML」的解析与校验。
 //
 // 约定：
 //   - 每份 TOML 描述一个 app（服务）；
@@ -280,7 +280,7 @@ func resolveProtoPath(tomlPath, proto string) string {
 // 校验顺序刻意从「单文件自身合法性」到「跨文件冲突」，便于用户逐层修正。
 func validateAppSpecs(specs []appSpec) error {
 	if len(specs) == 0 {
-		return fmt.Errorf("[config:validate] 没有找到任何契约 -> Hint: 在 config/ 下放置 <proto>.<type>.prism.toml")
+		return fmt.Errorf("[config:validate] 没有找到任何契约 -> Hint: 在 contracts/<group>/ 下放置 <group>.server.toml")
 	}
 
 	// ① 单份契约自检
@@ -532,10 +532,9 @@ func cmdConfigCheck(args []string) int {
 	return 0
 }
 
-// projectFromConfig 由 config/ 下的契约构建生成器所需的 Project。
+// projectFromConfig 由 contracts/ 下的契约构建生成器所需的 Project。
 //
-// 与 Discover 的区别：Discover 扫描 apps/ 目录，本函数以 config/ 为唯一输入。
-// 协议产物统一落到 protocol/<proto>/，服务按 app 名建目录。
+// 消息代码统一落 internal/pb/<group>/，服务按契约推导出的 app 名落 apps/<app>/。
 func projectFromConfig(root, configDir string) (*Project, error) {
 	module, err := readModule(root)
 	if err != nil {
@@ -549,7 +548,7 @@ func projectFromConfig(root, configDir string) (*Project, error) {
 		return nil, err
 	}
 
-	proj := &Project{Root: root, Module: module, ConfigsMode: true}
+	proj := &Project{Root: root, Module: module}
 
 	// 协议按 proto 绝对路径去重：同一份 .proto 只生成一份消息与胶水。
 	protoByName := map[string]*Proto{}
@@ -593,7 +592,7 @@ func projectFromConfig(root, configDir string) (*Project, error) {
 		}
 		proj.Protos = append(proj.Protos, *p)
 	}
-	// 为每个协议生成一份 route TOML（生成器输入）：protocol/<proto>/<proto>.toml
+	// 协议级声明合并为内存中的 Route 交给生成器，不落任何中间 TOML。
 	// roles 取所有引用该协议的 app 类型；命令取各端声明的并集。
 	// 两端命令是否一致由用户自行保证，框架不做校验或补全。
 	if err := os.MkdirAll(filepath.Join(root, "apps"), 0o755); err != nil {
@@ -632,7 +631,7 @@ func specsForProto(specs []appSpec, protoName string) ([]appSpec, error) {
 //
 // 生成器只需要 roles/framing/cache/db/transport/envelope 与命令表；
 // app 编排信息（app/port/depends/target）不参与代码生成，故不合并。
-// 结果只在内存中传递，磁盘上不再产生 protocol/<name>/<name>.toml。
+// 结果只在内存中传递，磁盘上不产生任何中间 TOML。
 func buildRoute(p *Proto, owners []appSpec) *gen.Route {
 	framing := ""
 	for _, o := range owners {
@@ -736,14 +735,6 @@ func buildRoute(p *Proto, owners []appSpec) *gen.Route {
 	return r
 }
 
-// protoPkg 返回协议生成包名（去分隔符 + pb 后缀）。
-func protoPkgFor(stem string) string {
-	s := strings.ToLower(stem)
-	s = strings.ReplaceAll(s, "-", "")
-	s = strings.ReplaceAll(s, "_", "")
-	return s + "pb"
-}
-
 // pickEnvelope 从各端契约中选出信封声明。
 //
 // 取第一个声明了 message 的端；两端不一致时以先声明的为准，
@@ -767,13 +758,4 @@ func pickTransport(owners []appSpec) transportSpec {
 		}
 	}
 	return transportSpec{}
-}
-
-// byteList 把字节切片渲染为 TOML 数组元素。
-func byteList(b []byte) string {
-	parts := make([]string, len(b))
-	for i, v := range b {
-		parts[i] = fmt.Sprintf("%#02x", v)
-	}
-	return strings.Join(parts, ", ")
 }

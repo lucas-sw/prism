@@ -33,7 +33,7 @@ func generate(root string, verbose bool) error {
 		fmt.Printf("[prism] module=%s protos=%d services=%d\n", proj.Module, len(proj.Protos), len(proj.Services))
 	}
 
-	// ① 协议胶水：apps/<proto>/proto/（含派生角色的角色专属胶水）
+	// ① 协议胶水：internal/pb/<group>/（含派生角色的角色专属胶水）
 	for _, p := range proj.Protos {
 		if err := genProtoAPIs(proj, p, verbose); err != nil {
 			return err
@@ -125,7 +125,7 @@ func ensureScaffold(proj *Project) error {
 // genProtoAPIs 生成一个协议的胶水。
 //
 // 一份协议可能同时存在 server 与 client 两端：生成器一次接收全部 role，
-// 把两端的胶水分别落到 protocol/<proto>/{server,client}/ 子包。
+// 把两端的胶水分别落到 internal/pb/<group>/{server,client}/ 子包。
 func genProtoAPIs(proj *Project, p Proto, verbose bool) error {
 	fds, err := runProtoc(proj, p)
 	if err != nil {
@@ -337,15 +337,6 @@ func appPkgName(appDir, fallback string) string {
 	s := strings.ToLower(fallback)
 	s = strings.ReplaceAll(s, "_", "")
 	return strings.ReplaceAll(s, "-", "")
-}
-
-// msgImportFor 在派生实例角色与基础协议相反时返回基础协议的消息包路径，
-// 让生成器允许生成对侧角色；同角色或自有协议时返回空串。
-func msgImportFor(proj *Project, pr Proto, s Service) string {
-	if s.Name == pr.Name || s.Role == pr.Role {
-		return ""
-	}
-	return proj.Module + "/apps/" + pr.Name + "/proto"
 }
 
 // projectForGen 读取 contracts/ 契约并构建生成输入。

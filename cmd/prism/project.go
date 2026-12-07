@@ -14,14 +14,11 @@ import (
 
 // Project 是整个工程的中间表示（ProjectIR）。
 type Project struct {
-	// ConfigsMode 为 true 表示输入来自 configs/ 契约。
-	// 此模式下运行期配置直接取自契约，不再生成根目录 prism.toml。
-	ConfigsMode bool
-	Root        string
-	Module      string
-	Config      PrismConfig
-	Protos      []Proto
-	Services    []Service
+	Root     string
+	Module   string
+	Config   PrismConfig
+	Protos   []Proto
+	Services []Service
 }
 
 // PrismConfig 对应工程根目录的 prism.toml（运行期配置）。
@@ -68,7 +65,7 @@ type Proto struct {
 	ProtoFile string
 	TOMLFile  string
 	Role      string
-	// Addr 是契约 [service].addr，用于首次写入根 prism.toml 的运行期监听地址。
+	// Addr 是契约 port 推导出的监听/拨号地址。
 	Addr    string
 	Cache   bool
 	PkgName string // 生成包名，如 ceispb
@@ -91,7 +88,7 @@ type Service struct {
 	// SeparateGlue 表示派生实例与基础协议角色相反，需要在自己的
 	// apps/<name>/proto 下生成角色专属胶水包（引用基础协议消息）。
 	SeparateGlue bool
-	// RouteTOML 是本 app 专属的命令表（configs 模式下由 configs/*.toml 生成）。
+	// RouteTOML 保留字段：命令表已由 Route 在内存中承载。
 	// 为空时回退到协议目录下的 <proto>.toml。
 	RouteTOML string
 }
@@ -114,8 +111,7 @@ func (p *Project) ProtoRefOf(s Service) ProtoRef {
 	}
 	spec, ok := p.ProtoByName(s.Proto)
 	if ok && spec.ProtoDir != "" {
-		// 协议产物目录由 Proto 决定：config 模式为 protocol/<proto>，
-		// 旧布局为 apps/<proto>/proto。
+		// 消息代码目录：internal/pb/<group>。
 		dir := filepath.ToSlash(spec.ProtoDir)
 		if rel, err := filepath.Rel(p.Root, spec.ProtoDir); err == nil {
 			dir = filepath.ToSlash(rel)

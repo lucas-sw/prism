@@ -6,20 +6,8 @@ import (
 	"strings"
 )
 
-// mainVM 渲染 main.go。
-type mainVM struct{ Module string }
-
 // commonVM 渲染 internal/common/*。
 type commonVM struct{ Name string }
-
-// protoVM 渲染默认 .proto。
-type protoVM struct{ Module, Name, Pkg string }
-
-// tomlVM 渲染默认服务契约。
-type tomlVM struct {
-	Module, Name, Pkg, Role, Addr string
-	Cache, Client                 bool
-}
 
 // appVM 渲染 apps/<svc>/app.go。
 // appMainVM 是 apps/<app>/main.go 模板的视图。
@@ -105,8 +93,6 @@ type runVM struct {
 	AppPkg           string
 	HasCache         bool
 	NeedsInteraction bool
-	// ConfigsMode 为 true 时运行期配置取自契约，不再依赖 prism.toml。
-	ConfigsMode bool
 	// Defaults 是契约推导出的各服务默认运行期配置。
 	Defaults []serviceDefaultVM
 	Protos   []importVM
@@ -123,28 +109,9 @@ type serviceDefaultVM struct {
 // pkgOf 返回服务的 Go 包名（去下划线）。
 func pkgOf(name string) string { return pkgNameOf(name) }
 
-// newMainVM 构造 main.go 视图。
-func newMainVM(proj *Project) mainVM { return mainVM{Module: proj.Module} }
-
 // newCommonVM 构造 internal/common 视图。
 func newCommonVM(proj *Project) commonVM {
 	return commonVM{Name: filepath.Base(proj.Module)}
-}
-
-// newProtoVM 构造默认协议视图。
-func newProtoVM(proj *Project, name string) protoVM {
-	return protoVM{Module: proj.Module, Name: name, Pkg: pkgNameOf(name)}
-}
-
-// newTomlVM 构造默认契约视图。
-func newTomlVM(proj *Project, name, role string, cache bool, addr string) tomlVM {
-	if addr == "" {
-		addr = "127.0.0.1:19000"
-	}
-	return tomlVM{
-		Module: proj.Module, Name: name, Pkg: pkgNameOf(name), Role: role,
-		Addr: addr, Cache: cache, Client: role == "client",
-	}
 }
 
 // newAppVM 构造 app.go 视图。
@@ -190,11 +157,6 @@ func findLoginCommand(proj *Project, s Service) *loginVM {
 // newAppMainVM 构造 apps/<app>/main.go 的视图：极薄入口，只调 bootstrap.Run。
 func newAppMainVM(proj *Project, s Service) appMainVM {
 	return appMainVM{Module: proj.Module, Svc: s.Name}
-}
-
-// newPrismVM 构造 internal/gen/p/prism.go 视图。
-func newPrismVM(proj *Project, apiSet map[string]bool) prismVM {
-	return newPrismVMFor(proj, apiSet, proj.AppName())
 }
 
 // newPrismVMFor 为指定 app 构造门面视图：只持有本 app 的 Out 句柄，
@@ -273,9 +235,7 @@ func newRunVMFor(proj *Project, apiSet map[string]bool, app string) runVM {
 		if s.Name != app {
 			continue
 		}
-		if proj.ConfigsMode {
-			vm.Defaults = append(vm.Defaults, serviceDefaultVM{Name: s.Name, Addr: s.Addr, ClientID: s.Name + "-001"})
-		}
+		vm.Defaults = append(vm.Defaults, serviceDefaultVM{Name: s.Name, Addr: s.Addr, ClientID: s.Name + "-001"})
 		ref := proj.ProtoRefOf(s)
 		addImport(ref.PkgName, ref.ImportPath, &vm.Protos)
 		if s.Cache {
@@ -303,19 +263,16 @@ func newRunVM(proj *Project, apiSet map[string]bool) runVM {
 		Module: proj.Module, App: proj.AppName(),
 		AppPkg:   appPkgName(filepath.Join(proj.Root, "apps", proj.AppName(), "internal"), proj.AppName()),
 		HasCache: hasCache(proj), NeedsInteraction: true,
-		ConfigsMode: proj.ConfigsMode,
 	}
 	// 一个二进制只装配一个 app：bootstrap 只构建本 app。
 	own := proj.AppName()
-	if proj.ConfigsMode {
-		for _, s := range sortedServices(proj) {
-			if s.Name != own {
-				continue
-			}
-			vm.Defaults = append(vm.Defaults, serviceDefaultVM{
-				Name: s.Name, Addr: s.Addr, ClientID: s.Name + "-001",
-			})
+	for _, s := range sortedServices(proj) {
+		if s.Name != own {
+			continue
 		}
+		vm.Defaults = append(vm.Defaults, serviceDefaultVM{
+			Name: s.Name, Addr: s.Addr, ClientID: s.Name + "-001",
+		})
 	}
 	seen := map[string]bool{}
 	addImport := func(pkgName, importPath string) {
@@ -384,7 +341,7 @@ func outTypeOf(role string) string {
 
 // protoImportOf 返回协议产物包的完整 import 路径。
 //
-// 支持两种布局：configs 模式落 protocol/<proto>，
+// 消息代码落 internal/pb/<group>，
 // 旧布局落 apps/<proto>/proto。
 func protoImportOf(proj *Project, p Proto) string {
 	if p.ProtoDir == "" {

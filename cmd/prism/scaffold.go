@@ -261,14 +261,3 @@ func writeGeneratedTemplate(path, tmplName string, data any) error {
 	}
 	return writeIfMissing(path, content)
 }
-
-// hasTOMLSection 判断文件中是否存在未被注释的 [section]。
-func hasTOMLSection(content, section string) bool {
-	want := "[" + section + "]"
-	for _, line := range strings.Split(content, "\n") {
-		if strings.TrimSpace(line) == want {
-			return true
-		}
-	}
-	return false
-}

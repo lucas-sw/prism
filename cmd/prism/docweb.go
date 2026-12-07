@@ -2,13 +2,11 @@ package main
 
 import (
 	"fmt"
-	"io/fs"
 	"net"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/lucas-sw/prism/docs"
@@ -230,20 +228,4 @@ func titleOf(name string) string {
 		}
 	}
 	return strings.TrimSuffix(name, ".md")
-}
-
-// docIndexFiles 返回 docs 目录下的全部 markdown 文件名（排序）。
-func docIndexFiles() []string {
-	entries, err := fs.ReadDir(docsFS, ".")
-	if err != nil {
-		return nil
-	}
-	var out []string
-	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".md") {
-			out = append(out, e.Name())
-		}
-	}
-	sort.Strings(out)
-	return out
 }

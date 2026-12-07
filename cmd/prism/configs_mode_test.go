@@ -45,24 +45,26 @@ func legalProto(group string) string {
 		"message LoginAns { bool ok = 1; }\n"
 }
 
-// TestConfigsModeNoPrismTOML 验证 configs 模式不在根目录生成 prism.toml。
-func TestConfigsModeNoPrismTOML(t *testing.T) {
+// TestGenNoPrismTOML 验证生成不落根目录 prism.toml，也不落任何 protocol/*.toml。
+//
+// 契约是唯一输入，运行期配置由 bootstrap 的 contractDefaults 承载。
+func TestGenNoPrismTOML(t *testing.T) {
 	root := writeConfigsProject(t, "dev", legalProto("dev"))
 
-	proj, err := projectFromConfig(root, filepath.Join(root, "contracts"))
-	if err != nil {
+	if _, err := projectFromConfig(root, filepath.Join(root, "contracts")); err != nil {
 		t.Fatal(err)
 	}
-	if !proj.ConfigsMode {
-		t.Fatal("projectFromConfig 应标记 ConfigsMode")
-	}
-
-	// 契约模式恒为真：gen 不再有「生成根 prism.toml」的分支。
-	if !proj.ConfigsMode {
-		t.Fatal("projectFromConfig 必须标记 ConfigsMode")
-	}
-
 	if _, err := os.Stat(filepath.Join(root, "prism.toml")); err == nil {
-		t.Fatal("configs 模式不应生成根目录 prism.toml")
+		t.Fatal("gen 不应生成根目录 prism.toml")
+	}
+	var stray []string
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && d.Name() == "dev.toml" {
+			stray = append(stray, p)
+		}
+		return nil
+	})
+	if len(stray) > 0 {
+		t.Fatalf("不应生成 route .toml: %v", stray)
 	}
 }

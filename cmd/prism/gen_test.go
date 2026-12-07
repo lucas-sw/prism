@@ -113,9 +113,8 @@ func TestWriteIdempotent(t *testing.T) {
 // demoProject 构造一个等价的 Project（configs 模式下由契约推导出的形态）。
 func demoProject(root string) *Project {
 	return &Project{
-		Root:        root,
-		Module:      "example.com/demo",
-		ConfigsMode: true,
+		Root:   root,
+		Module: "example.com/demo",
 		Protos: []Proto{
 			{Name: "ceis", ProtoDir: filepath.Join(root, "protocol", "ceis"), PkgName: "ceispb", Role: "server"},
 		},
