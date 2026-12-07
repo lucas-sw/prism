@@ -318,22 +318,22 @@ else
   # 生成后仓库是否有 diff（说明 example 落后）。
   #
   # .pb.go 由 protoc-gen-go 生成，其内容随插件版本变化
-  # （v1.28 与 v1.36 的结构不同），这属于本机工具链差异，
-  # 不代表 example 落后。因此只比较 prism 自身产物的变化。
+  # （v1.28 与 v1.36 的结构不同），属本机工具链差异，不代表 example 落后。
+  # 因此只比较 prism 自身产物（非 .pb.go 文件）的变化。
   cd "$ROOT"
-  if git diff --quiet -- example/ \
-      ':(exclude)example/**/proto/*.pb.go' 2>/dev/null; then
+  changed="$(git diff --name-only -- example/ | grep -v '\.pb\.go$' || true)"
+  if [[ -z "$changed" ]]; then
     ok "example 的 prism 产物无 diff（已同步）"
-    git checkout -- example/ 2>/dev/null
   else
     bad "example 的 prism 产物有 diff（已落后，需提交）"
-    git diff --stat -- example/ ':(exclude)example/**/proto/*.pb.go' | tail -5 | sed 's/^/      /'
+    printf '%s\n' "$changed" | head -5 | sed 's/^/      /'
   fi
-  # 单独报告 .pb.go 状态（不判失败，仅提示工具链版本）
-  if ! git diff --quiet -- 'example/**/proto/*.pb.go' 2>/dev/null; then
-    dim "注意：.pb.go 与本机 protoc-gen-go 版本不同而重写（当前 $(protoc-gen-go --version 2>/dev/null | awk '{print $2}')），不影响判断"
-    git checkout -- example/ 2>/dev/null
+  # .pb.go 仅提示工具链版本差异，不判失败
+  if [[ -n "$(git diff --name-only -- example/ | grep '\.pb\.go$' || true)" ]]; then
+    dim "注意：.pb.go 因本机 protoc-gen-go 版本（$(protoc-gen-go --version 2>/dev/null | awk '{print $2}')）而重写，不影响判断"
   fi
+  # 只还原工具链引起的 .pb.go 差异；prism 产物有 diff 时保留，便于用户提交。
+  git checkout -- 'example/**/proto/*.pb.go' 2>/dev/null || true
 fi
 
 # ---------------------------------------------------------------------------

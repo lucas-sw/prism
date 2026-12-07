@@ -1,27 +1,19 @@
 package session
 
-import (
-	"encoding/binary"
-	"fmt"
-)
+import "fmt"
 
-// 本文件定义信封（Envelope）抽象。
+// 本文件定义**信封**层：把「传输头」与「业务消息」组合成一次收发单元。
 //
-// 信封用于承载业务协议自带的报文头（例如私有二进制头或 protobuf 的 Packet
-// 消息），使 L2/L3 不必硬编码具体协议的字段布局。
+// 正交分层（自下而上）：
 //
-// 设计约束：
-//   - 本包不 import 任何业务 proto 或 apps/ 代码；
-//   - 不使用泛型、反射、Functional Options；
-//   - 信封是可选增强，未配置时既有 Frame/Cmd/Seq 链路完全不受影响。
+//	Framer       字节流 ↔ 完整帧        （L1/L2，与头格式无关）
+//	HeaderCodec  帧体 ↔ Header + 载荷字节（本包 header.go，与业务类型无关）
+//	MessageCodec Header.Cmd + 字节 ↔ 消息 （上层提供，与头格式无关）
+//	EnvelopeCodec 组合前两者，供 L3/L4 使用
+//
+// 拆开的好处：CRC 帧只需换 HeaderCodec，oneof 内联载荷只需换 MessageCodec。
 
 // Envelope 是一条信封化的报文。
-//
-// 字段语义由具体 EnvelopeCodec 决定，核心逻辑只依赖下列语义：
-//   - Cmd 决定路由；
-//   - ReqID 用于 pending Call 匹配（不等同业务层 taskID）；
-//   - IsResp 决定该帧走「唤醒等待方」还是「上抛业务处理」；
-//   - Body 承载业务消息，形态由 codec 决定（见 EnvelopeBody）。
 type Envelope struct {
 	Cmd       uint32
 	ReqID     uint32
@@ -34,154 +26,147 @@ type Envelope struct {
 	Raw any
 }
 
-// EnvelopeBody 承载业务消息，支持三种常见的协议形态：
+// EnvelopeBody 承载业务消息，支持两种交付方式：
 //
-//	形态 A  载荷是独立 bytes 字段：codec 填 Raw，调用方按 Cmd 查表反序列化；
-//	形态 B  载荷是具体消息字段或 oneof：codec 自己就是类型判别，直接填 Msg；
-//	形态 C  扁平报文（命令号只是消息的普通字段）：codec 填 Msg，整条即业务消息。
-//
-// Raw 与 Msg 互斥且至多一个非零。「用哪个字段决定序列化类型」由 codec 回答，
-// 而不是由框架假定。
+//	Raw  载荷是字节流，需由 MessageCodec 按 Cmd 解码（形态 A/C）
+//	Msg  载荷已被 HeaderCodec 解出（oneof 内联载荷，形态 B）
 //
 // Msg 使用 any 而非 proto.Message：L2 必须与序列化格式无关
 // （archtest 红线：pkg/session 不得 import protobuf）。
-// 上层拿到 Msg 后按自己的协议断言成具体类型使用。
 type EnvelopeBody struct {
-	Raw []byte // 原始载荷字节（形态 A）
-	Msg any    // 已解出的业务消息（形态 B / C）；由上层断言成具体类型
+	Raw []byte // 原始载荷字节
+	Msg any    // 已解出的业务消息；由上层断言成具体类型
 }
 
 // IsZero 判断载荷是否为空。
 func (b EnvelopeBody) IsZero() bool { return len(b.Raw) == 0 && b.Msg == nil }
 
-// EnvelopeCodec 在字节帧与 Envelope 之间转换。
+// MessageCodec 在「命令号 + 字节」与业务消息之间转换，不认识任何头格式。
 //
-// Decode 接收 L1 递上来的单帧 []byte（不含分帧头），返回 Envelope。
-// Encode 把 Envelope 序列化为可交给 L1 发送的体。
-// BuildReply 以请求信封为模板构造应答信封，从而不把「应答命令号如何计算」
-// 之类的具体协议规则硬编码进 pkg/interaction。
+// 典型实现由 protoc-gen-prism 生成：命令号 → 具体类型的 switch，零反射。
+// 若协议载荷已由 HeaderCodec 解析（oneof 形态），可以不实现本接口。
+type MessageCodec interface {
+	// DecodeMessage 按命令号把字节解成业务消息。
+	DecodeMessage(cmd uint32, payload []byte) (any, error)
+	// EncodeMessage 把业务消息编码成字节。
+	EncodeMessage(cmd uint32, msg any) ([]byte, error)
+}
+
+// EnvelopeCodec 是 HeaderCodec 与 MessageCodec 的组合。
+//
+// 它对外只暴露「一帧字节 ↔ 一条 Envelope」，
+// 内部则把头的解析与消息的编解码分派给两个互不知情的实现。
 type EnvelopeCodec interface {
 	Decode(frame []byte) (Envelope, error)
 	Encode(env Envelope) ([]byte, error)
 	BuildReply(req Envelope, payload []byte, code int32) Envelope
 }
 
-// EnvelopeWire 是 DefaultHeaderCodec 使用的定长头布局：
+// EnvelopePipeline 把 HeaderCodec 与可选的 MessageCodec 组合成 EnvelopeCodec。
 //
-//	offset  width  field
-//	0       1      flags（bit0 = IsResp）
-//	1       4      cmd
-//	5       4      req_id
-//	9       4      src_term_id
-//	13      4      dst_term_id
-//	17      4      code
-//	21      ...    payload
-//
-// 全部使用大端序，与 wire format 的 2 字节长度前缀保持一致。
-const (
-	envHeaderLen = 21
-
-	envFlagResp = 0x01
-)
-
-// DefaultHeaderCodec 是内置的极简信封编解码器：
-// 定长二进制头 + 原始载荷，供未配置自定义信封的简单服务开箱使用。
-//
-// 应答命令号规则为 req | RespCmdMask；RespCmdMask 为 0 时沿用请求命令号。
-type DefaultHeaderCodec struct {
-	// RespCmdMask 是应答命令号的掩码，例如 0x80。
-	RespCmdMask uint32
+// MessageCodec 可以为 nil：此时载荷以 Raw 形式原样交出，
+// 由上层（如 controller）自行解码，适用于已自行掌握命令表的场景。
+type EnvelopePipeline struct {
+	Header  HeaderCodec
+	Message MessageCodec
 }
 
-// NewDefaultHeaderCodec 构造内置信封编解码器。
-func NewDefaultHeaderCodec(respCmdMask uint32) DefaultHeaderCodec {
-	return DefaultHeaderCodec{RespCmdMask: respCmdMask}
+// NewEnvelopePipeline 构造信封管线。
+func NewEnvelopePipeline(header HeaderCodec, message MessageCodec) *EnvelopePipeline {
+	return &EnvelopePipeline{Header: header, Message: message}
 }
 
 // Decode 解析一帧为 Envelope。
-func (c DefaultHeaderCodec) Decode(frame []byte) (Envelope, error) {
-	if len(frame) < envHeaderLen {
-		return Envelope{}, fmt.Errorf(
-			"[prism/session:decode] frame too short: got %d bytes, need %d -> Hint: check that the peer uses DefaultHeaderCodec or configure [envelope] matching your protocol",
-			len(frame), envHeaderLen)
+//
+// 若 HeaderCodec 未给出已解出的消息，且配置了 MessageCodec，
+// 则按 Cmd 解码载荷；解码失败时保留 Raw 以便调用方回退处理。
+func (p *EnvelopePipeline) Decode(frame []byte) (Envelope, error) {
+	if err := ValidateHeaderCodec(p.Header); err != nil {
+		return Envelope{}, err
+	}
+	h, payload, err := p.Header.DecodeHeader(frame)
+	if err != nil {
+		return Envelope{}, err
 	}
 
-	flags := frame[0]
 	env := Envelope{
-		Cmd:       binary.BigEndian.Uint32(frame[1:5]),
-		ReqID:     binary.BigEndian.Uint32(frame[5:9]),
-		IsResp:    flags&envFlagResp != 0,
-		SrcTermID: binary.BigEndian.Uint32(frame[9:13]),
-		DstTermID: binary.BigEndian.Uint32(frame[13:17]),
-		Code:      int32(binary.BigEndian.Uint32(frame[17:21])),
+		Cmd:       h.Cmd,
+		ReqID:     h.ReqID,
+		IsResp:    h.IsResp,
+		SrcTermID: h.SrcTermID,
+		DstTermID: h.DstTermID,
+		Code:      h.Code,
+		Body:      EnvelopeBody{Raw: payload},
 	}
-	if len(frame) > envHeaderLen {
-		env.Body = EnvelopeBody{Raw: frame[envHeaderLen:]}
+	if len(payload) == 0 {
+		return env, nil
 	}
+	if p.Message == nil {
+		return env, nil
+	}
+
+	msg, err := p.Message.DecodeMessage(h.Cmd, payload)
+	if err != nil {
+		return env, fmt.Errorf(
+			"[prism/session:decode] cmd 0x%02X payload decode failed: %w -> Hint: check that MessageCodec knows this command, or read Envelope.Body.Raw directly", h.Cmd, err)
+	}
+	env.Body = EnvelopeBody{Msg: msg}
 	return env, nil
 }
 
-// Encode 把 Envelope 序列化为帧体。
-func (c DefaultHeaderCodec) Encode(env Envelope) ([]byte, error) {
-	payload, err := env.Body.toBytes()
-	if err != nil {
+// Encode 把 Envelope 编码成帧体。
+//
+// 体若已是消息则先经 MessageCodec 编码，再交 HeaderCodec 拼头。
+func (p *EnvelopePipeline) Encode(env Envelope) ([]byte, error) {
+	if err := ValidateHeaderCodec(p.Header); err != nil {
 		return nil, err
 	}
 
-	out := make([]byte, envHeaderLen+len(payload))
-	if env.IsResp {
-		out[0] = envFlagResp
+	payload := env.Body.Raw
+	if env.Body.Msg != nil {
+		if p.Message == nil {
+			return nil, fmt.Errorf(
+				"[prism/session:encode] Envelope.Body.Msg is set but no MessageCodec configured -> Hint: marshal the message into Body.Raw, or pass a MessageCodec to NewEnvelopePipeline")
+		}
+		raw, err := p.Message.EncodeMessage(env.Cmd, env.Body.Msg)
+		if err != nil {
+			return nil, fmt.Errorf(
+				"[prism/session:encode] cmd 0x%02X payload encode failed: %w -> Hint: check the message type matches the command table", env.Cmd, err)
+		}
+		payload = raw
 	}
-	binary.BigEndian.PutUint32(out[1:5], env.Cmd)
-	binary.BigEndian.PutUint32(out[5:9], env.ReqID)
-	binary.BigEndian.PutUint32(out[9:13], env.SrcTermID)
-	binary.BigEndian.PutUint32(out[13:17], env.DstTermID)
-	binary.BigEndian.PutUint32(out[17:21], uint32(env.Code))
-	copy(out[envHeaderLen:], payload)
-	return out, nil
+	return p.Header.EncodeHeader(Header{
+		Cmd:       env.Cmd,
+		ReqID:     env.ReqID,
+		IsResp:    env.IsResp,
+		SrcTermID: env.SrcTermID,
+		DstTermID: env.DstTermID,
+		Code:      env.Code,
+	}, payload)
 }
 
-// BuildReply 以请求信封为模板构造应答。
-//
-// 交换 Src/Dst 终端 ID，ReqID 沿用请求值，Code 取调用方传入的状态码。
-func (c DefaultHeaderCodec) BuildReply(req Envelope, payload []byte, code int32) Envelope {
-	replyCmd := req.Cmd
-	if c.RespCmdMask != 0 {
-		replyCmd = req.Cmd | c.RespCmdMask
-	}
-	return Envelope{
-		Cmd:       replyCmd,
+// BuildReply 以请求为模板构造应答，命令号规则由 HeaderCodec 决定。
+func (p *EnvelopePipeline) BuildReply(req Envelope, payload []byte, code int32) Envelope {
+	h := p.Header.ReplyHeader(Header{
+		Cmd:       req.Cmd,
 		ReqID:     req.ReqID,
-		IsResp:    true,
-		SrcTermID: req.DstTermID,
-		DstTermID: req.SrcTermID,
-		Code:      code,
+		IsResp:    req.IsResp,
+		SrcTermID: req.SrcTermID,
+		DstTermID: req.DstTermID,
+		Code:      req.Code,
+	}, code)
+	return Envelope{
+		Cmd:       h.Cmd,
+		ReqID:     h.ReqID,
+		IsResp:    h.IsResp,
+		SrcTermID: h.SrcTermID,
+		DstTermID: h.DstTermID,
+		Code:      h.Code,
 		Body:      EnvelopeBody{Raw: payload},
 	}
 }
 
-// toBytes 把载荷统一成字节流用于编码。
-//
-// 形态 B/C 的 Msg 不能在此序列化——L2 不认识任何序列化格式。
-// 调用方应在交给 L2 之前把消息序列化进 Raw，或使用覆盖了 Encode 的 codec。
-func (b EnvelopeBody) toBytes() ([]byte, error) {
-	hasRaw := len(b.Raw) > 0
-	hasMsg := b.Msg != nil
-	switch {
-	case hasRaw && hasMsg:
-		return nil, fmt.Errorf(
-			"[prism/session:body] EnvelopeBody carries both Raw and Msg -> Hint: set exactly one of Raw (pre-serialized) or Msg (decoded message)")
-	case hasMsg:
-		return nil, fmt.Errorf(
-			"[prism/session:body] EnvelopeBody.Msg is set but DefaultHeaderCodec can only encode Raw -> Hint: marshal the message into Raw first, or use an EnvelopeCodec whose Encode handles Msg")
-	}
-	return b.Raw, nil
-}
-
-// ValidateEnvelopeCodec 在装配期校验信封编解码器，避免在运行期才暴露配置缺失。
-//
-// 之所以单列一个函数而不是改既有构造函数：信封是可选增强，
-// 未启用的服务不应被迫感知它的存在。
+// ValidateEnvelopeCodec 在装配期校验信封编解码器。
 func ValidateEnvelopeCodec(c EnvelopeCodec) error {
 	if c == nil {
 		return fmt.Errorf(

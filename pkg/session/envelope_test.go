@@ -1,169 +1,251 @@
 package session_test
 
+// 本文件验证正交分层：HeaderCodec 与 MessageCodec 可独立替换、自由组合。
+
 import (
+	"encoding/binary"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/lucas-sw/prism/pkg/session"
 )
 
-// TestDefaultHeaderCodecRoundTrip 验证默认信封编解码往返一致。
-func TestDefaultHeaderCodecRoundTrip(t *testing.T) {
-	c := session.NewDefaultHeaderCodec(0x80)
+// ---- 测试替身 ----
 
-	in := session.Envelope{
-		Cmd:       0x11,
-		ReqID:     7,
-		SrcTermID: 100,
-		DstTermID: 200,
-		Body:      session.EnvelopeBody{Raw: []byte("hello")},
+// fakeMsg 是不依赖 protobuf 的业务消息。
+type fakeMsg struct{ Text string }
+
+// fakeMessageCodec 按 cmd 在 fakeMsg 与字节间转换，模拟生成器产出的 switch。
+type fakeMessageCodec struct{}
+
+func (fakeMessageCodec) DecodeMessage(cmd uint32, payload []byte) (any, error) {
+	if cmd != 0x10 && cmd != 0x90 {
+		return nil, errors.New("unknown cmd")
 	}
-	raw, err := c.Encode(in)
+	return fakeMsg{Text: string(payload)}, nil
+}
+
+func (fakeMessageCodec) EncodeMessage(_ uint32, msg any) ([]byte, error) {
+	m, ok := msg.(fakeMsg)
+	if !ok {
+		return nil, errors.New("unexpected message type")
+	}
+	return []byte(m.Text), nil
+}
+
+// crcHeaderCodec 演示另一种头格式：带 2 字节魔数 + 2 字节 CRC 占位。
+type crcHeaderCodec struct{ session.FlatHeaderCodec }
+
+func (c crcHeaderCodec) DecodeHeader(frame []byte) (session.Header, []byte, error) {
+	if len(frame) < 4 {
+		return session.Header{}, nil, errors.New("crc frame too short")
+	}
+	// 跳过 2 字节魔数 + 2 字节 CRC，其余交给定长头实现。
+	return c.FlatHeaderCodec.DecodeHeader(frame[4:])
+}
+
+func (c crcHeaderCodec) EncodeHeader(h session.Header, payload []byte) ([]byte, error) {
+	body, err := c.FlatHeaderCodec.EncodeHeader(h, payload)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, 4+len(body))
+	binary.BigEndian.PutUint16(out[0:2], 0xBEEF) // 魔数
+	copy(out[4:], body)
+	return out, nil
+}
+
+// ---- HeaderCodec 测试 ----
+
+// TestFlatHeaderCodecRoundTrip 验证定长头的编解码往返。
+func TestFlatHeaderCodecRoundTrip(t *testing.T) {
+	c := session.NewFlatHeaderCodec(0x80)
+	h := session.Header{Cmd: 0x11, ReqID: 7, SrcTermID: 100, DstTermID: 200}
+
+	raw, err := c.EncodeHeader(h, []byte("hi"))
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	out, err := c.Decode(raw)
+	got, payload, err := c.DecodeHeader(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Cmd != in.Cmd || out.ReqID != in.ReqID {
-		t.Fatalf("cmd/reqID 不一致: %+v", out)
+	if got != h {
+		t.Fatalf("头不一致: %+v != %+v", got, h)
 	}
-	if out.SrcTermID != in.SrcTermID || out.DstTermID != in.DstTermID {
-		t.Fatalf("termID 不一致: %+v", out)
-	}
-	if string(out.Body.Raw) != "hello" {
-		t.Fatalf("payload 不一致: %q", out.Body.Raw)
-	}
-	if out.IsResp {
-		t.Fatal("请求不应被标记为响应")
+	if string(payload) != "hi" {
+		t.Fatalf("载荷不一致: %q", payload)
 	}
 }
 
-// TestDefaultHeaderCodecBuildReply 验证应答信封的命令号、方向与终端交换。
-func TestDefaultHeaderCodecBuildReply(t *testing.T) {
-	c := session.NewDefaultHeaderCodec(0x80)
-
-	req := session.Envelope{
-		Cmd: 0x11, ReqID: 9, SrcTermID: 100, DstTermID: 200,
+// TestFlatHeaderCodecShort 验证短帧报错格式。
+func TestFlatHeaderCodecShort(t *testing.T) {
+	c := session.NewFlatHeaderCodec(0x80)
+	_, _, err := c.DecodeHeader([]byte{1, 2})
+	if err == nil {
+		t.Fatal("短帧应报错")
 	}
-	reply := c.BuildReply(req, []byte("ans"), 0)
+	assertErrFormat(t, err, "[prism/session:header]")
+}
 
+// TestReplyHeader 验证应答头的命令号与终端交换。
+func TestReplyHeader(t *testing.T) {
+	c := session.NewFlatHeaderCodec(0x80)
+	req := session.Header{Cmd: 0x11, ReqID: 9, SrcTermID: 100, DstTermID: 200}
+
+	reply := c.ReplyHeader(req, 0)
 	if reply.Cmd != 0x91 {
-		t.Fatalf("应答命令号应为 req|0x80 = 0x91，得到 0x%02X", reply.Cmd)
+		t.Fatalf("应答命令号应为 0x91，得到 0x%02X", reply.Cmd)
 	}
 	if !reply.IsResp {
 		t.Fatal("应答必须标记 IsResp")
 	}
-	if reply.ReqID != 9 {
-		t.Fatalf("ReqID 应沿用请求值，得到 %d", reply.ReqID)
-	}
 	if reply.SrcTermID != 200 || reply.DstTermID != 100 {
-		t.Fatalf("Src/Dst 应互换，得到 %d -> %d", reply.SrcTermID, reply.DstTermID)
-	}
-	if reply.Code != 0 {
-		t.Fatalf("code 应为 0，得到 %d", reply.Code)
+		t.Fatalf("终端 ID 应互换: %+v", reply)
 	}
 }
 
-// TestDefaultHeaderCodecShortFrame 验证短帧的报错格式。
-func TestDefaultHeaderCodecShortFrame(t *testing.T) {
-	c := session.NewDefaultHeaderCodec(0x80)
-
-	_, err := c.Decode([]byte{0x01, 0x02})
+// TestValidateHeaderCodecNil 验证 nil 头编解码器报错。
+func TestValidateHeaderCodecNil(t *testing.T) {
+	err := session.ValidateHeaderCodec(nil)
 	if err == nil {
-		t.Fatal("短帧应报错")
+		t.Fatal("nil 应报错")
 	}
+	assertErrFormat(t, err, "[prism/session:init]")
+}
+
+// ---- 正交组合测试 ----
+
+// TestPipelineDecodesMessage 验证配置 MessageCodec 时载荷被解成消息。
+func TestPipelineDecodesMessage(t *testing.T) {
+	p := session.NewEnvelopePipeline(session.NewFlatHeaderCodec(0x80), fakeMessageCodec{})
+
+	raw, err := p.Encode(session.Envelope{
+		Cmd: 0x10, ReqID: 3,
+		Body: session.EnvelopeBody{Msg: fakeMsg{Text: "hello"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := p.Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.Body.Msg == nil {
+		t.Fatal("应解出消息")
+	}
+	if m, ok := env.Body.Msg.(fakeMsg); !ok || m.Text != "hello" {
+		t.Fatalf("消息内容不符: %+v", env.Body.Msg)
+	}
+}
+
+// TestPipelineWithoutMessageCodec 验证不配 MessageCodec 时载荷保持原始字节。
+func TestPipelineWithoutMessageCodec(t *testing.T) {
+	p := session.NewEnvelopePipeline(session.NewFlatHeaderCodec(0x80), nil)
+
+	raw, err := p.Encode(session.Envelope{
+		Cmd: 0x10, Body: session.EnvelopeBody{Raw: []byte("raw")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := p.Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(env.Body.Raw) != "raw" {
+		t.Fatalf("应保留原始字节，得到 %q", env.Body.Raw)
+	}
+	if env.Body.Msg != nil {
+		t.Fatal("未配置 MessageCodec 时不应解出消息")
+	}
+}
+
+// TestPipelineMsgWithoutCodec 验证有消息但无 MessageCodec 时报错而非静默。
+func TestPipelineMsgWithoutCodec(t *testing.T) {
+	p := session.NewEnvelopePipeline(session.NewFlatHeaderCodec(0x80), nil)
+	_, err := p.Encode(session.Envelope{Cmd: 0x10, Body: session.EnvelopeBody{Msg: fakeMsg{Text: "x"}}})
+	if err == nil {
+		t.Fatal("应报错")
+	}
+	assertErrFormat(t, err, "[prism/session:encode]")
+}
+
+// TestPipelineSwappableHeader 验证换掉 HeaderCodec（加 CRC）而 MessageCodec 不变。
+func TestPipelineSwappableHeader(t *testing.T) {
+	message := fakeMessageCodec{}
+
+	flat := session.NewEnvelopePipeline(session.NewFlatHeaderCodec(0x80), message)
+	crc := session.NewEnvelopePipeline(crcHeaderCodec{FlatHeaderCodec: session.NewFlatHeaderCodec(0x80)}, message)
+
+	env := session.Envelope{Cmd: 0x10, ReqID: 5, Body: session.EnvelopeBody{Msg: fakeMsg{Text: "x"}}}
+
+	flatRaw, err := flat.Encode(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crcRaw, err := crc.Encode(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(crcRaw) != len(flatRaw)+4 {
+		t.Fatalf("CRC 头应比定长头多 4 字节：%d vs %d", len(crcRaw), len(flatRaw))
+	}
+
+	// 两种头各自解回同样的消息
+	for name, p := range map[string]*session.EnvelopePipeline{"flat": flat, "crc": crc} {
+		raw := flatRaw
+		if name == "crc" {
+			raw = crcRaw
+		}
+		got, err := p.Decode(raw)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		m, ok := got.Body.Msg.(fakeMsg)
+		if !ok || m.Text != "x" {
+			t.Fatalf("%s: 消息不符 %+v", name, got.Body.Msg)
+		}
+	}
+}
+
+// TestPipelineBuildReply 验证应答构造走 HeaderCodec 的规则。
+func TestPipelineBuildReply(t *testing.T) {
+	p := session.NewEnvelopePipeline(session.NewFlatHeaderCodec(0x80), nil)
+	req := session.Envelope{Cmd: 0x11, ReqID: 3, SrcTermID: 1, DstTermID: 2}
+
+	reply := p.BuildReply(req, []byte("ok"), 0)
+	if reply.Cmd != 0x91 || !reply.IsResp {
+		t.Fatalf("应答不符: %+v", reply)
+	}
+	if reply.SrcTermID != 2 || reply.DstTermID != 1 {
+		t.Fatalf("终端 ID 应互换: %+v", reply)
+	}
+}
+
+// TestPipelineDecodeUnknownCmd 验证未知命令的报错格式。
+func TestPipelineDecodeUnknownCmd(t *testing.T) {
+	p := session.NewEnvelopePipeline(session.NewFlatHeaderCodec(0x80), fakeMessageCodec{})
+	raw, err := p.Encode(session.Envelope{Cmd: 0x77, Body: session.EnvelopeBody{Raw: []byte("x")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.Decode(raw)
+	if err == nil {
+		t.Fatal("未知命令应报错")
+	}
+	assertErrFormat(t, err, "[prism/session:decode]")
+}
+
+// assertErrFormat 校验错误统一格式：[prism/<layer>:<reason>] ... -> Hint: ...
+func assertErrFormat(t *testing.T, err error, prefix string) {
+	t.Helper()
 	msg := err.Error()
-	if !strings.HasPrefix(msg, "[prism/session:decode]") {
-		t.Fatalf("错误应以 [prism/session:decode] 开头，得到 %q", msg)
+	if !strings.HasPrefix(msg, prefix) {
+		t.Errorf("错误应以 %q 开头，得到 %q", prefix, msg)
 	}
 	if !strings.Contains(msg, "-> Hint:") {
-		t.Fatalf("错误应包含 Hint，得到 %q", msg)
-	}
-}
-
-// TestValidateEnvelopeCodecNil 验证 nil codec 的报错格式。
-func TestValidateEnvelopeCodecNil(t *testing.T) {
-	err := session.ValidateEnvelopeCodec(nil)
-	if err == nil {
-		t.Fatal("nil codec 应报错")
-	}
-	msg := err.Error()
-	if !strings.HasPrefix(msg, "[prism/session:init]") {
-		t.Fatalf("错误应以 [prism/session:init] 开头，得到 %q", msg)
-	}
-	if !strings.Contains(msg, "EnvelopeCodec is nil") || !strings.Contains(msg, "-> Hint:") {
-		t.Fatalf("错误缺少关键内容: %q", msg)
-	}
-}
-
-// TestValidateEnvelopeCodecOK 验证非 nil codec 通过。
-func TestValidateEnvelopeCodecOK(t *testing.T) {
-	c := session.NewDefaultHeaderCodec(0x80)
-	if err := session.ValidateEnvelopeCodec(c); err != nil {
-		t.Fatalf("有效 codec 不应报错: %v", err)
-	}
-}
-
-// TestEnvelopeCodecInterface 验证自定义 codec 可满足接口（可插拔性）。
-func TestEnvelopeCodecInterface(t *testing.T) {
-	var _ session.EnvelopeCodec = session.NewDefaultHeaderCodec(0x80)
-	var _ session.EnvelopeCodec = fakePacketCodec{}
-}
-
-// fakePacketCodec 模拟一个自定义协议信封，用于验证可插拔性。
-type fakePacketCodec struct{}
-
-func (fakePacketCodec) Decode(frame []byte) (session.Envelope, error) {
-	if len(frame) == 0 {
-		return session.Envelope{}, errShortFrame
-	}
-	return session.Envelope{
-		Cmd:    uint32(frame[0]),
-		IsResp: len(frame) > 1 && frame[1] == 1,
-		Body:   session.EnvelopeBody{Raw: frame[2:]},
-	}, nil
-}
-
-func (fakePacketCodec) Encode(env session.Envelope) ([]byte, error) {
-	out := make([]byte, 2, 2+len(env.Body.Raw))
-	out[0] = byte(env.Cmd)
-	if env.IsResp {
-		out[1] = 1
-	}
-	return append(out, env.Body.Raw...), nil
-}
-
-func (fakePacketCodec) BuildReply(req session.Envelope, payload []byte, code int32) session.Envelope {
-	return session.Envelope{Cmd: req.Cmd + 1, IsResp: true, Code: code, Body: session.EnvelopeBody{Raw: payload}}
-}
-
-var errShortFrame = errStr("short frame")
-
-type errStr string
-
-func (e errStr) Error() string { return string(e) }
-
-// TestFakeCodecUsable 验证自定义 codec 经接口调用可正常往返。
-func TestFakeCodecUsable(t *testing.T) {
-	var c session.EnvelopeCodec = fakePacketCodec{}
-
-	raw, err := c.Encode(session.Envelope{Cmd: 0x11, Body: session.EnvelopeBody{Raw: []byte("x")}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	env, err := c.Decode(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if env.Cmd != 0x11 || string(env.Body.Raw) != "x" {
-		t.Fatalf("往返失败: %+v", env)
-	}
-
-	reply := c.BuildReply(env, nil, 0)
-	if reply.Cmd != 0x12 || !reply.IsResp {
-		t.Fatalf("BuildReply 结果不符: %+v", reply)
+		t.Errorf("错误应包含 Hint，得到 %q", msg)
 	}
 }
