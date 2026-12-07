@@ -27,6 +27,8 @@ func run(args []string) int {
 		return cmdInitV1(args[1:])
 	case "gen":
 		return cmdGenV1(args[1:])
+	case "tree":
+		return cmdTree(args[1:])
 	case "check":
 		return cmdCheckV1(args[1:])
 	case "doctor":
@@ -59,6 +61,7 @@ func usage() {
   prism init [dir] [-m|--module <go-module>]
                           初始化一个开箱可运行的双端工程
   prism gen               扫描 proto/ → 生成 gen/ 并按需创建 services/ 骨架
+  prism tree              查看工程目录：分组 / 服务 / 文件归属
   prism check             校验契约与领域隔离红线
   prism doctor [-install] 检查工具链（go / protoc / protoc-gen-go）
   prism doc [web|export]  内置离线文档（默认 http://127.0.0.1:8099）
