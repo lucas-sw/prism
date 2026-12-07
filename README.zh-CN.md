@@ -9,7 +9,7 @@
 [![Go](https://img.shields.io/badge/go-1.21%2B-00ADD8)](https://go.dev)
 [![License](https://img.shields.io/github/license/lucas-sw/prism)](LICENSE)
 
-[使用手册](docs/USAGE.md) · [English](README.md)
+[使用手册](docs/USAGE.md) · [能力梳理](docs/CAPABILITIES.md) · [English](README.md)
 
 </div>
 

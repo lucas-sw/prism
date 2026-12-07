@@ -154,6 +154,7 @@ func docPages() []docPage {
 	// 避免多篇文档互相漂移。
 	return []docPage{
 		{"USAGE.md", "使用手册"},
+		{"CAPABILITIES.md", "能力梳理"},
 	}
 }
 
