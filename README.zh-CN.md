@@ -40,6 +40,57 @@ prism doc web                     # ★ 打开 http://127.0.0.1:8099 阅读全�
 # 文档已嵌入二进制，离线可用；详见 docs/USAGE.md 与 docs/INSTALL.md
 ```
 
+### 备注：用 `go install` 安装（GitLab 源）
+
+本仓库的**模块路径是 `github.com/lucas-sw/prism`**，但实际托管在 GitLab。
+`go install` 要求两者一致，因此直接安装会失败：
+
+```
+go: github.com/lucas-sw/prism/cmd/prism@main: unrecognized import path
+```
+
+用 git 的 `insteadOf` 把模块路径重写到 GitLab 即可。**一次性配置**：
+
+```bash
+# ① 声明为私有模块（跳过 proxy 与 sumdb 校验）
+go env -w GOPRIVATE=github.com/lucas-sw/prism
+go env -w GONOSUMDB=github.com/lucas-sw/prism
+
+# ② 告诉 git：这个模块路径实际在 GitLab
+git config --global url."ssh://git@10.15.17.52:2222/dcpc/prism".insteadOf \
+    "https://github.com/lucas-sw/prism"
+```
+
+然后安装：
+
+```bash
+go install github.com/lucas-sw/prism/cmd/prism@main
+go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@main
+
+prism version
+prism doc web          # 打开 http://127.0.0.1:8099
+```
+
+> **为什么用 `@main` 而不是 `@latest`**：仓库没有打 tag，`@latest` 在私有源上解析不稳定。
+> 需要固定版本时用 `@<commit>`，如 `@d7ca694`。
+
+**安装版生成新工程时**，`go.mod` 里没有 prism 的版本（仓库无 tag，不能写死），
+`prism init` 会提示执行一次：
+
+```bash
+go get github.com/lucas-sw/prism@main
+```
+
+**撤销**（如果以后要从真 GitHub 拉这个仓库）：
+
+```bash
+git config --global --unset url."ssh://git@10.15.17.52:2222/dcpc/prism".insteadOf
+go env -u GOPRIVATE GONOSUMDB
+```
+
+> **注意**：`insteadOf` 是全局生效的——配置后这台机器上**任何**访问
+> `github.com/lucas-sw/prism` 的 git 操作都会转到 GitLab。
+
 ```bash
 # 2. 生成工程 → 加一个服务 → 生成 → 检查 → 运行
 prism init example.com/demo

@@ -43,6 +43,57 @@ prism doc web                    # ★ read all docs at http://127.0.0.1:8099
 # Docs are embedded in the binary and work offline. Details: docs/USAGE.md, docs/INSTALL.md
 ```
 
+### Note: installing with `go install` (GitLab source)
+
+The module path is **`github.com/lucas-sw/prism`**, but the repository is hosted on GitLab.
+`go install` requires both to match, so a direct install fails:
+
+```
+go: github.com/lucas-sw/prism/cmd/prism@main: unrecognized import path
+```
+
+Use git's `insteadOf` to rewrite the module path to GitLab. **One-time setup**:
+
+```bash
+# ① mark as private (skip proxy and sumdb verification)
+go env -w GOPRIVATE=github.com/lucas-sw/prism
+go env -w GONOSUMDB=github.com/lucas-sw/prism
+
+# ② tell git where this module path actually lives
+git config --global url."ssh://git@10.15.17.52:2222/dcpc/prism".insteadOf \
+    "https://github.com/lucas-sw/prism"
+```
+
+Then install:
+
+```bash
+go install github.com/lucas-sw/prism/cmd/prism@main
+go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@main
+
+prism version
+prism doc web          # open http://127.0.0.1:8099
+```
+
+> **Why `@main` instead of `@latest`**: the repo has no tags, and `@latest` resolves
+> unreliably against a private host. Pin with `@<commit>` (e.g. `@d7ca694`) when needed.
+
+When generating a new project from an installed binary, `go.mod` has no prism version
+(the repo has no tag, so it cannot be hardcoded). `prism init` will tell you to run:
+
+```bash
+go get github.com/lucas-sw/prism@main
+```
+
+**To undo** (e.g. when pulling this repo from the real GitHub again):
+
+```bash
+git config --global --unset url."ssh://git@10.15.17.52:2222/dcpc/prism".insteadOf
+go env -u GOPRIVATE GONOSUMDB
+```
+
+> **Note**: `insteadOf` is global — after configuring it, *every* git operation on this
+> machine touching `github.com/lucas-sw/prism` goes to GitLab.
+
 ```bash
 # 2. Generate a project, one service, then build and run
 prism init example.com/demo

@@ -29,6 +29,33 @@ prism doctor
 
 **应该看到**全部 `✓`（`protoc` 后的官方推荐提示可忽略）。
 
+### 用 go install 安装（GitLab 源）
+
+模块路径是 `github.com/lucas-sw/prism`，实际托管在 GitLab，两者不一致会让 `go install` 失败。
+用 git 的 `insteadOf` 重写即可（一次性配置）：
+
+```bash
+go env -w GOPRIVATE=github.com/lucas-sw/prism
+go env -w GONOSUMDB=github.com/lucas-sw/prism
+git config --global url."ssh://git@10.15.17.52:2222/dcpc/prism".insteadOf \
+    "https://github.com/lucas-sw/prism"
+```
+
+```bash
+go install github.com/lucas-sw/prism/cmd/prism@main
+go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@main
+prism doc web          # 打开 http://127.0.0.1:8099
+```
+
+> 用 `@main` 而非 `@latest`：仓库没有 tag，私有源上 `@latest` 解析不稳定。
+> 固定版本用 `@<commit>`。
+>
+> 安装版生成新工程时，`go.mod` 不含 prism 版本，`prism init` 会提示执行
+> `go get github.com/lucas-sw/prism@main`。
+>
+> `insteadOf` 全局生效：配置后本机所有访问 `github.com/lucas-sw/prism` 的 git 操作都会转到 GitLab。
+> 撤销：`git config --global --unset url."ssh://git@10.15.17.52:2222/dcpc/prism".insteadOf`
+
 ### 打开内置文档
 
 ```bash
