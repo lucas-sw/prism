@@ -58,19 +58,62 @@ if [[ $fail -ne 0 ]] && ! command -v protoc-gen-go >/dev/null 2>&1; then
   go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.31.0
 fi
 
+# has 判断日志文件 $1 里是否命中正则 $2（按文件内容匹配，不是按文件名）。
+has() { grep -Eqi -- "$2" "$1"; }
+
+# explain_go_install_failure 根据 stderr 归类失败原因并给出可操作的退路。
+# 注意：没有 tag 的模块也能用 @latest（Go 会解析成 v0.0.0-<时间>-<commit> 伪版本），
+# 所以「@latest 需要已发布到 Go proxy」不是真实原因，曾经这句话是误报。
+explain_go_install_failure() {
+  local log="$1"
+  red "  go install 失败，真实原因："
+  sed 's/^/    /' "$log" >&2
+
+  # 判定顺序很重要：HTTP 状态码与认证类信号比「网络」信号更具体，
+  # 必须排在前面——例如 404 日志里也含 proxy.golang.org，否则会被误判为网络问题。
+  if has "$log" 'disabled by GOPROXY=off'; then
+    dim "    → 当前 GOPROXY=off，无法解析模块。恢复代理后重试："
+    dim "        go env -w GOPROXY=https://goproxy.cn,direct"
+  elif has "$log" 'unknown revision|no matching versions'; then
+    dim "    → 目标版本在仓库中不存在（检查 PRISM_VERSION 或该 tag 是否已推送）。"
+  elif has "$log" '\b(404|410)\b|not found: module|reading .*@v/.*: '; then
+    dim "    → Go proxy 上暂无该模块（仓库可能仍为私有，或 proxy 尚未缓存）。可选："
+    dim "        · 用 git 直连安装：GOPROXY=direct ./scripts/install.sh"
+    dim "        · 或在克隆目录内本地构建：cd prism && make plugin && export PATH=\$PWD/.bin:\$PATH"
+  elif has "$log" 'Permission denied|permission denied|terminal prompts disabled|Host key verification|Authentication failed|could not read Username|could not read Password'; then
+    dim "    → git 认证失败（仓库可能为私有）。确认凭据可用，或改用 HTTPS + token："
+    dim "        git config --global url.\"https://<token>@github.com/\".insteadOf git@github.com:"
+  elif has "$log" 'i/o timeout|connection refused|no such host|TLS handshake|proxyconnect|dial tcp|sum.golang.org'; then
+    dim "    → 网络无法访问 Go proxy / sumdb，这是国内环境最常见的原因。换镜像后重试："
+    dim "        go env -w GOPROXY=https://goproxy.cn,direct GOSUMDB=sum.golang.org"
+    dim "        curl -fsSL https://raw.githubusercontent.com/lucas-sw/prism/main/scripts/install.sh | bash"
+  else
+    dim "    → 未识别的原因，请保留上面的原始输出排查。"
+  fi
+}
+
+# go_install_collect 执行 go install，把 stderr 收集到 $GO_INSTALL_LOG 供诊断；
+# 不再用 2>/dev/null 吞掉真实原因。
+GO_INSTALL_LOG="$(mktemp)"
+trap 'rm -f "$GO_INSTALL_LOG"' EXIT
+go_install_collect() {
+  : >"$GO_INSTALL_LOG"
+  go install "$@" 2>"$GO_INSTALL_LOG"
+}
+
 dim "  安装 protoc-gen-prism ..."
-if [[ "$VERSION" == "latest" ]]; then
-  go install "$REPO/cmd/protoc-gen-prism@latest" 2>/dev/null || {
-    red "  go install 失败（@latest 需要模块已发布到 Go proxy）"
-    dim "  本地开发请改用：make plugin"
-    exit 1
-  }
-else
-  go install "$REPO/cmd/protoc-gen-prism@$VERSION"
+if ! go_install_collect "$REPO/cmd/protoc-gen-prism@$VERSION"; then
+  explain_go_install_failure "$GO_INSTALL_LOG"
+  exit 1
 fi
 
 dim "  安装 prism CLI ..."
-go install "$REPO/cmd/prism@latest" 2>/dev/null || true
+# CLI 只影响脚手架命令（init/add/gen/check），不阻断 protoc-gen-prism 可用性，
+# 所以不 exit；但必须把原因说清楚，而不是静默 || true。
+if ! go_install_collect "$REPO/cmd/prism@$VERSION"; then
+  red "  prism CLI 安装失败（protoc-gen-prism 已就绪，但脚手架命令不可用）"
+  explain_go_install_failure "$GO_INSTALL_LOG"
+fi
 
 echo
 blue "③ 验证"

@@ -9,10 +9,33 @@ import (
 )
 
 // scaffoldInit 生成最小工程骨架。
+//
+// 行为约定：
+//   - 所有文件均为「仅首次」写入，已存在的文件绝不覆盖；
+//   - 输出真实目标目录的绝对路径，明确告诉用户工程创建在哪里；
+//   - 已存在 go.mod 时以文件中的 module 为准，并如实报告「已存在 / 跳过」，
+//     不再无条件谎报「已初始化」。
 func scaffoldInit(root, module string) error {
 	if module == "" {
 		return fmt.Errorf("module 不能为空")
 	}
+
+	// 先确定目标目录，便于把「创建到哪儿」说清楚。
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		abs = root
+	}
+	existed := fileExists(filepath.Join(abs, "go.mod"))
+	if existed {
+		// 已初始化过：以现有 go.mod 的 module 为准，避免输出与实际不一致。
+		if cur, err := readModule(abs); err == nil && cur != "" {
+			if module != cur {
+				fmt.Printf("! 目录已有 go.mod（module %s），忽略本次参数 %q\n", cur, module)
+			}
+			module = cur
+		}
+	}
+
 	if err := writeIfMissing(filepath.Join(root, "go.mod"), []byte(goModTemplate(module))); err != nil {
 		return err
 	}
@@ -29,9 +52,32 @@ func scaffoldInit(root, module string) error {
 	if err := os.MkdirAll(filepath.Join(root, "apps"), 0o755); err != nil {
 		return err
 	}
-	fmt.Printf("✓ 已初始化工程 %s\n", module)
-	fmt.Println("  下一步: prism add <service> --role=server")
+
+	if existed {
+		fmt.Printf("✓ 工程已存在，未覆盖任何已有文件：%s\n", abs)
+		fmt.Printf("  module  %s\n", module)
+	} else {
+		fmt.Printf("✓ 已初始化工程 %s\n", module)
+		fmt.Printf("  位置    %s\n", abs)
+	}
+	fmt.Println()
+	fmt.Println("  已创建：")
+	fmt.Println("    go.mod / main.go / prism.toml")
+	fmt.Println("    internal/common/{consts,vars,errors,utils}.go")
+	fmt.Println("    apps/                                    ← 服务将放在这里")
+	fmt.Println()
+	fmt.Println("  下一步：")
+	fmt.Println("    1) prism add <service> --role=server    创建服务目录")
+	fmt.Println("    2) 编辑 apps/<service>/proto/<service>.{proto,toml}   消息 + 命令表")
+	fmt.Println("    3) prism gen                            生成协议胶水")
+	fmt.Println("    4) go run .                             启动")
 	return nil
+}
+
+// fileExists 判断路径是否已存在。
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // writeCommon 生成 internal/common 四个基础文件（仅首次）。
@@ -121,12 +167,42 @@ func scaffoldAdd(root, name, role string, cache bool, addr, baseProto string) er
 	if err := writeGeneratedTemplate(filepath.Join(appDir, "controller", "controller.go"), "controller.go.tmpl", newControllerVM(proj, svc)); err != nil {
 		return err
 	}
-	fmt.Printf("✓ 已创建服务 apps/%s/\n", name)
+	appAbs := appDir
+	if abs, err := filepath.Abs(appDir); err == nil {
+		appAbs = abs
+	}
+	fmt.Printf("✓ 已创建服务 %s\n", name)
+	fmt.Printf("  位置    %s\n", appAbs)
 	if baseProto != "" {
 		fmt.Printf("  复用协议 apps/%s/proto\n", baseProto)
 	}
-	fmt.Println("  下一步: 编辑协议与契约，然后执行 prism gen")
+	fmt.Println()
+	fmt.Println("  下一步：")
+	fmt.Printf("    1) 编辑 apps/%s/proto/%s.{proto,toml}   定义消息与命令号\n", name, name)
+	if baseProto == "" {
+		fmt.Printf("    2) go mod edit -replace github.com/lucas-sw/prism=%s\n", prismModuleDir())
+		fmt.Println("       go mod tidy                         首次需补依赖")
+	}
+	fmt.Printf("    3) prism gen                            生成协议胶水\n")
+	fmt.Printf("    4) 编辑 apps/%s/controller/controller.go   实现业务\n", name)
 	return nil
+}
+
+// prismModuleDir 返回本 CLI 所在的 prism 源码目录，用于提示 replace 指令。
+// 通过 go install 安装时无法得知源码位置，此时给出占位说明。
+func prismModuleDir() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return "<path-to-prism>"
+	}
+	// 本仓库约定的本地二进制位置是 <repo>/.bin/prism。
+	dir := filepath.Dir(exe)
+	if filepath.Base(dir) == ".bin" {
+		if repo, err := filepath.Abs(filepath.Dir(dir)); err == nil {
+			return repo
+		}
+	}
+	return "<path-to-prism>"
 }
 
 // findService 按名称查找服务。
