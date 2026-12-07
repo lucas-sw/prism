@@ -22,20 +22,20 @@ prism init iot-demo -m example.com/iot-demo
 一份协议 + 两份契约（server 端与 client 端）：
 
 ```text
-configs/iot/
+contracts/iot/
 ├── iot.proto
 ├── iot.server.toml     # 平台端：port = 19100
 └── iot.client.toml     # 设备端：port = 19100, target = "iot-server"
 ```
 
 ```bash
-prism gen           # 产出 protocol/iot/{server,client}/ + apps/{iot-server,iot-client}/
+prism gen           # 产出 internal/pb/iot/{server,client}/ + apps/{iot-server,iot-client}/
 ```
 
 ```text
 iot-demo/
-├── configs/iot/{iot.proto, iot.server.toml, iot.client.toml}
-├── protocol/iot/{iot.pb.go, server/, client/}     # 两份胶水，无任何 .toml
+├── contracts/iot/{iot.proto, iot.server.toml, iot.client.toml}
+├── internal/pb/iot/{iot.pb.go, server/, client/}     # 两份胶水，无任何 .toml
 ├── apps/iot-server/{app.go, controller/, service/}
 ├── apps/iot-client/{app.go, controller/, service/}
 ├── internal/{common, gen/{p,app}}
@@ -44,12 +44,11 @@ iot-demo/
 
 ### 3. 只写一次协议
 
-把 `configs/iot/iot.proto` 替换为下面内容：
+把 `contracts/iot/iot.proto` 替换为下面内容：
 
 ```proto
 syntax = "proto3";
 package iotcore;
-option go_package = "example.com/iot-demo/protocol/iot;iotpb";
 
 message LoginReq { string client_id = 1; }
 message LoginAns { bool ok = 1; }
@@ -61,7 +60,7 @@ message CommandReq { uint32 request_id = 1; string device_id = 2; string cmd = 3
 message CommandAns { uint32 request_id = 1; bool ok = 2; }
 ```
 
-`configs/iot/iot.server.toml` 与 `iot.client.toml`（命令方向写一次，两端自动按角色取用）：
+`contracts/iot/iot.server.toml` 与 `iot.client.toml`（命令方向写一次，两端自动按角色取用）：
 
 ```toml
 [prism]
@@ -108,15 +107,15 @@ prism gen
 
 | 位置 | 内容 |
 | --- | --- |
-| `protocol/iot/server/` | `ServerService`（平台端出站 + 入站注册） |
-| `protocol/iot/client/` | `ClientService`（设备端出站 + 入站注册），并重导出消息类型 |
+| `internal/pb/iot/server/` | `ServerService`（平台端出站 + 入站注册） |
+| `internal/pb/iot/client/` | `ClientService`（设备端出站 + 入站注册），并重导出消息类型 |
 | `apps/{iot-server,iot-client}/` | 四层目录（controller 生成 / service 业务） |
-| `internal/gen/{p,app}` | 全局门面与装配层（100% 机生） |
+| `apps/<app>/apps/<app>/internal/gen/p + bootstrap` | 全局门面与装配层（100% 机生） |
 
 设备端业务 import 自己的角色子包即可：
 
 ```go
-// protocol/iot/client/ 内自动生成
+// internal/pb/iot/client/ 内自动生成
 type LoginReq = iotpb.LoginReq   // 消息类型重导出
 ```
 
@@ -219,7 +218,7 @@ go test ./... -race
 ### 1. 把 X / Y 作为独立服务接入（若已存在可跳过）
 
 ```bash
-mkdir -p configs/warehouse configs/ticket
+mkdir -p contracts/warehouse contracts/ticket
 # 各自写 <group>.proto 与 <group>.server.toml（port 分别 19800 / 19801）
 prism gen
 ```
@@ -259,7 +258,7 @@ package integration
 import (
 	"context"
 
-	"example.com/iot-demo/internal/gen/p"
+	"example.com/iot-demo/apps/<app>/internal/gen/p"
 )
 
 type XClient interface {
@@ -326,7 +325,7 @@ func (c *Controller) LoginReq(ctx *interaction.Context, req *iotpb.LoginReq) (*i
 | 允许 | 禁止 |
 | --- | --- |
 | `apps/iot-server` → `apps/warehouse/api`、`apps/ticket/api` | `apps/iot-server` → `apps/warehouse`（业务包） |
-| 业务 → `internal/gen/p`、`internal/common` | 业务 → `internal/gen/app` |
+| 业务 → `apps/<app>/internal/gen/p`、`internal/common` | 业务 → `apps/<app>/internal/bootstrap` |
 
 ### 4. 下线清单（三个月后）
 
@@ -356,7 +355,7 @@ prism gen && prism check && go build ./... && go test ./... -race
 | 1 | `internal/common` | 标准库 | `apps/*`、`internal/gen/*` |
 | 2 | `apps/<svc>/proto` | 标准库、protobuf、`pkg/*`、其他 `apps/*/proto` | `internal/*`、`apps/*` 业务包 |
 | 3 | `apps/<svc>/api` | 标准库、`internal/common`、`apps/*/proto` | `internal/gen/*`、`apps/*` 业务包 |
-| 4 | `apps/<svc>/**` | `internal/common`、`internal/gen/p`、他服 `proto`/`api` | `internal/gen/app`、他服业务包 |
-| 5 | `internal/gen/p` | `apps/*/proto`、`apps/*/api` | `internal/gen/app`、`apps/*` 业务包 |
+| 4 | `apps/<svc>/**` | `internal/common`、`apps/<app>/internal/gen/p`、他服 `proto`/`api` | `apps/<app>/internal/bootstrap`、他服业务包 |
+| 5 | `apps/<app>/internal/gen/p` | `apps/*/proto`、`apps/*/api` | `apps/<app>/internal/bootstrap`、`apps/*` 业务包 |
 
 > 规则 2 允许引用其他 `apps/*/proto`，用于「同一 proto 派生对侧角色」的角色专属胶水。

@@ -103,19 +103,19 @@ prism init tutorial -m example.com/tutorial
 `prism init` 的完整语义见 [CLI.md](CLI.md)。要点：位置参数是**目录**，
 `-m` 才是 **module**；省略 `-m` 时取目录基名，已有 `go.mod` 时沿用其中的 module。
 
-> 此时 `go build` 会失败——`main.go` 引用了尚未生成的 `internal/gen/app`，属正常。
+> 此时 `go build` 会失败——`main.go` 引用了尚未生成的 `apps/<app>/internal/bootstrap`，属正常。
 
 ## 0.3 加服务
 
-服务 = `configs/` 下的一组契约，没有额外的「新增服务」命令：
+服务 = `contracts/` 下的一组契约，没有额外的「新增服务」命令：
 
 ```
-configs/echo/
+contracts/echo/
 ├── echo.proto            ★ 消息定义
 └── echo.server.toml      ★ 命令表 + port（需要双端时再加 echo.client.toml）
 ```
 
-写好契约后执行 `prism gen`，产出 `protocol/echo/`（消息 + 胶水）与
+写好契约后执行 `prism gen`，产出 `internal/pb/echo/`（消息 + 胶水）与
 `apps/echo-server/`（controller / service / 装配壳）。
 
 ## 0.4 生成并运行（先用脚手架自带协议）
@@ -330,11 +330,11 @@ tutorial/
 | 文件 | 所有者 | `prism gen` 的行为 |
 | --- | --- | --- |
 | `apps/<app>/proto/*.proto`、`*.toml` | **你** | 不碰 |
-| `apps/<app>/service/<group>/` | **你** | **永不覆盖** |
-| `apps/<app>/app.go` | **你** | 仅首次 |
+| `apps/<app>/internal/service/<group>/` | **你** | **永不覆盖** |
+| `apps/<app>/internal/app.go` | **你** | 仅首次 |
 | `prism.toml` | **你** | 只追加缺失的 `[services.*]` |
-| `apps/<app>/controller/<group>/` | 生成器 | 每次覆盖 |
-| `apps/<app>/api.go`、`app_gen.go` | 生成器 | 每次覆盖 |
+| `apps/<app>/internal/controller/<group>/` | 生成器 | 每次覆盖 |
+| `apps/<app>/internal/api.go`、`app_gen.go` | 生成器 | 每次覆盖 |
 | `apps/<app>/proto/*_prism.go`、`*.pb.go` | 生成器 | 每次覆盖 |
 | `internal/gen/**` | 生成器 | 每次覆盖 |
 
@@ -362,7 +362,7 @@ Prism 有两类 TOML，用途完全不同，**不要混**：
 
 | 文件 | 位置 | 谁读 | 何时生效 |
 | --- | --- | --- | --- |
-| 服务契约 `<group>.{server,client}.toml` | `configs/<group>/` | `prism gen` | 改完必须 `prism gen` |
+| 服务契约 `<group>.{server,client}.toml` | `contracts/<group>/` | `prism gen` | 改完必须 `prism gen` |
 | 运行期配置 `prism.toml` | 工程根 | 生成出的 `run.go`（运行期） | 改完重启即可，**不需要重新生成** |
 
 ## 2.1 服务契约 `<svc>.toml`
@@ -1049,8 +1049,8 @@ undefined: req.GetLocation
 ### 新增
 
 ```bash
-mkdir -p configs/stat
-# 写 configs/stat/{stat.proto,stat.server.toml}（参考第 2 章）
+mkdir -p contracts/stat
+# 写 contracts/stat/{stat.proto,stat.server.toml}（参考第 2 章）
 prism gen
 ```
 
@@ -1059,7 +1059,7 @@ prism gen
 ### 删除
 
 ```bash
-rm -rf configs/stat      # 契约是唯一事实来源
+rm -rf contracts/stat      # 契约是唯一事实来源
 prism gen
 ```
 
@@ -1076,14 +1076,14 @@ prism gen
 ### 同协议双端（一个进程跑 server + client）
 
 ```bash
-# 在 configs/echo/ 下再加一份 client 契约（target 指向 server 的 app 名）
-$EDITOR configs/echo/echo.client.toml
+# 在 contracts/echo/ 下再加一份 client 契约（target 指向 server 的 app 名）
+$EDITOR contracts/echo/echo.client.toml
 prism gen
 ```
 
-**应该看到**：`protocol/echo/{server,client}/` 两套胶水 + `apps/echo-client/`。
+**应该看到**：`internal/pb/echo/{server,client}/` 两套胶水 + `apps/echo-client/`。
 
-`configs/echo/echo.client.toml`：
+`contracts/echo/echo.client.toml`：
 
 ```toml
 app    = "echo-client"
@@ -1105,7 +1105,7 @@ target = "echo-server"
 ### 删除
 
 ```bash
-rm configs/echo/echo.client.toml   # 删掉 client 契约即可
+rm contracts/echo/echo.client.toml   # 删掉 client 契约即可
 prism gen
 ```
 
@@ -1130,7 +1130,7 @@ type API interface {
 prism gen
 ```
 
-生成器扫描到 `type API interface` 后，在 `internal/gen/p/prism.go` 里新增句柄 `p.Svc<B>.API`。
+生成器扫描到 `type API interface` 后，在 `apps/<app>/internal/gen/p/prism.go` 里新增句柄 `p.Svc<B>.API`。
 
 **③ 在 B 的 controller 里实现**：
 
@@ -1287,7 +1287,7 @@ TCP 断开 → Runtime.onDisconnect → Registry.Remove 自动解除身份绑定
 
 ## 3.10 生命周期钩子
 
-在 `apps/<app>/app.go` 里：
+在 `apps/<app>/internal/app.go` 里：
 
 ```go
 // OnStart 在运行时启动前回调。

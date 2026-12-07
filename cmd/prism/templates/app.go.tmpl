@@ -17,7 +17,7 @@ type Service struct {
 
 // New 组装全部分组；out 是协议出入站句柄。
 func New(out {{.ProtoPkg}}.{{.OutType}}) *Service {
-	_, handlers, _ := build()
+	_, handlers, _ := Build()
 	return &Service{handlers: handlers}
 }
 

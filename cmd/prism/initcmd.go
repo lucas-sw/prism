@@ -19,8 +19,8 @@ import (
 //
 // 目标目录的三种状态决定做什么：
 //  1. 不存在 / 空目录     → 生成骨架（go.mod / main.go / internal/common）
-//  2. 有 configs/ 契约    → 先校验契约，再生成骨架（任何失败都不落盘）
-//  3. 有内容但没有 configs → 报错，不猜用户意图
+//  2. 有 contracts/ 契约    → 先校验契约，再生成骨架（任何失败都不落盘）
+//  3. 有内容但没有 contracts → 报错，不猜用户意图
 
 // initOptions 是 prism init 的输入。
 type initOptions struct {
@@ -30,8 +30,8 @@ type initOptions struct {
 	Module string
 	// ModuleSet 表示是否显式传了 -m（用于区分「省略」与「传空」）。
 	ModuleSet bool
-	// Proto 与 TOML 是指定的契约文件（相对 configs/ 或绝对路径）；
-	// 为空时自动扫描 configs/。
+	// Proto 与 TOML 是指定的契约文件（相对 contracts/ 或绝对路径）；
+	// 为空时自动扫描 contracts/。
 	Proto string
 	TOML  string
 	// Out 是报告输出目标；nil 表示 os.Stdout。测试用它捕获终端文案。
@@ -116,8 +116,8 @@ func initProject(opt initOptions) (*initReport, error) {
 	if err := applyScaffold(proj, rep); err != nil {
 		return nil, err
 	}
-	// apps/ 与 configs/ 是约定目录：创建但不覆盖，也不当成「文件」报告。
-	for _, dir := range []string{"apps", "configs"} {
+	// apps/ 与 contracts/ 是约定目录：创建但不覆盖，也不当成「文件」报告。
+	for _, dir := range []string{"apps", "contracts"} {
 		if err := os.MkdirAll(filepath.Join(abs, dir), 0o755); err != nil {
 			return nil, fmt.Errorf("[init:dir] 无法创建 %s/: %w -> Hint: 检查目录权限", dir, err)
 		}
@@ -128,9 +128,9 @@ func initProject(opt initOptions) (*initReport, error) {
 // collectContracts 判断本次是否为契约模式，并完成契约校验。
 //
 // 契约是「有就校验、没有就只生成骨架」，而不是 init 的硬前置条件：
-// init 之后用户才去写 configs/，重复执行 init 不能因此报错。
+// init 之后用户才去写 contracts/，重复执行 init 不能因此报错。
 func collectContracts(abs string, state dirState, opt initOptions) ([]appSpec, bool, error) {
-	cfgDir := filepath.Join(abs, "configs")
+	cfgDir := filepath.Join(abs, "contracts")
 
 	switch {
 	case state != dirHasFiles:
@@ -138,9 +138,9 @@ func collectContracts(abs string, state dirState, opt initOptions) ([]appSpec, b
 		return nil, false, nil
 	case !dirExists(cfgDir):
 		return nil, false, fmt.Errorf(
-			"[init:contracts] 目录 %s 已有内容但没有 configs/ -> Hint: 先把契约放进 configs/<group>/，或在空目录执行 prism init", abs)
+			"[init:contracts] 目录 %s 已有内容但没有 contracts/ -> Hint: 先把契约放进 contracts/<group>/，或在空目录执行 prism init", abs)
 	case !hasContractFiles(cfgDir) && opt.Proto == "" && opt.TOML == "":
-		// configs/ 存在但还没写契约（首次 init 之后的常态）：同样只补骨架。
+		// contracts/ 存在但还没写契约（首次 init 之后的常态）：同样只补骨架。
 		return nil, false, nil
 	}
 
@@ -157,7 +157,7 @@ func collectContracts(abs string, state dirState, opt initOptions) ([]appSpec, b
 	return specs, true, nil
 }
 
-// hasContractFiles 判断 configs/ 下是否存在任何 .toml 文件。
+// hasContractFiles 判断 contracts/ 下是否存在任何 .toml 文件。
 //
 // 只看存在性、不做解析：解析失败时仍应交给 selectContracts 报出带路径的真实错误，
 // 而不是被误判成「还没有契约」。
@@ -258,7 +258,7 @@ func writeGoMod(proj *Project, src *moduleSource, rep *initReport) error {
 	return nil
 }
 
-// selectContracts 按 -proto/-toml 选定契约；未指定时扫描 configs。
+// selectContracts 按 -proto/-toml 选定契约；未指定时扫描 contracts。
 func selectContracts(cfgDir string, opt initOptions) ([]appSpec, error) {
 	// 显式指定 -toml 时只解析该文件：其他文件即使有语法错误也不应阻塞本次 init。
 	if opt.TOML != "" && opt.Proto == "" {
@@ -321,14 +321,14 @@ func dirExists(path string) bool {
 
 // resolveUnder 把相对路径按 base 解析；绝对路径原样返回。
 //
-// 用户可能传入 "a.server.toml"（相对 configs/），也可能是
-// "configs/a/a.server.toml"（相对工程根）。两种都支持：
+// 用户可能传入 "a.server.toml"（相对 contracts/），也可能是
+// "contracts/a/a.server.toml"（相对工程根）。两种都支持：
 // 若路径已经包含 base 或其父目录，则不再重复拼接。
 func resolveUnder(base, p string) string {
 	if p == "" || filepath.IsAbs(p) {
 		return p
 	}
-	// 已含 configs/ 前缀（如 configs/a/a.server.toml）：按工程根解析。
+	// 已含 contracts/ 前缀（如 contracts/a/a.server.toml）：按工程根解析。
 	if strings.Contains(filepath.ToSlash(p), "/"+filepath.Base(base)+"/") ||
 		strings.HasPrefix(filepath.ToSlash(p), filepath.Base(base)+"/") {
 		if filepath.IsAbs(p) {

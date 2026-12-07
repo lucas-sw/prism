@@ -4,7 +4,7 @@
 >
 > | 文件 | 位置 | 谁读 | 作用 |
 > | --- | --- | --- | --- |
-> | **契约** `<group>.server.toml` / `<group>.client.toml` | `configs/<group>/` | `prism gen` | 生成代码 |
+> | **契约** `<group>.server.toml` / `<group>.client.toml` | `contracts/<group>/` | `prism gen` | 生成代码 |
 > | **运行期配置** `prism.toml` | 工程根 | 程序运行 | 运行参数 |
 
 本文按「契约 → 运行期」顺序，逐个关键字说明。
@@ -13,7 +13,7 @@
 
 # 第一部分：契约 TOML
 
-位置：`configs/<group>/<group>.{server,client}.toml`
+位置：`contracts/<group>/<group>.{server,client}.toml`
 
 **这是你唯一需要手写的配置**。改完执行 `prism gen`。
 
@@ -363,7 +363,7 @@ go build ./...     # 不需要 prism gen
 ## 最小 TCP 服务
 
 ```text
-configs/device/
+contracts/device/
 ├── device.proto
 └── device.server.toml
 ```
@@ -373,7 +373,6 @@ configs/device/
 ```proto
 syntax = "proto3";
 package device;
-option go_package = "example.com/demo/protocol/device;devicepb";
 
 message LoginReq { string client_id = 1; }
 message LoginAns { bool ok = 1; }
@@ -427,7 +426,7 @@ bind_field = "client_id"
 ## 校验你的配置
 
 ```bash
-prism config check          # 校验 configs/ 下全部契约
+prism config check          # 校验 contracts/ 下全部契约
 prism config check -dir x   # 指定目录
 ```
 

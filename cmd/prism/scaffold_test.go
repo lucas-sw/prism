@@ -3,7 +3,6 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -39,7 +38,7 @@ func TestScaffoldInit(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, f := range []string{
-		"go.mod", "main.go",
+		"go.mod",
 		"internal/common/consts.go", "internal/common/vars.go",
 		"internal/common/errors.go", "internal/common/utils.go",
 	} {
@@ -50,8 +49,5 @@ func TestScaffoldInit(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "internal/gen")); err == nil {
 		t.Fatal("init 不应预生成 internal/gen")
 	}
-	mainSrc := readFileT(t, filepath.Join(root, "main.go"))
-	if !strings.Contains(mainSrc, `"example.com/demo/internal/gen/app"`) {
-		t.Fatalf("main.go 应引用 internal/gen/app: %s", mainSrc)
-	}
+
 }

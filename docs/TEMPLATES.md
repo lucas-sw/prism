@@ -1,6 +1,6 @@
 # 示范模板
 
-> 可直接复制到 `configs/<group>/` 使用。每个模板都经过实际 `prism init` → `prism gen` → `go build` 验证。
+> 可直接复制到 `contracts/<group>/` 使用。每个模板都经过实际 `prism init` → `prism gen` → `go build` 验证。
 
 ## 目录
 
@@ -17,18 +17,17 @@
 
 **适用**：快速验证、内部工具、不需要额外外壳。
 
-### `configs/demo/demo.proto`
+### `contracts/demo/demo.proto`
 
 ```proto
 syntax = "proto3";
 package demo;
-option go_package = "example.com/demo/protocol/demo;demopb";
 
 message LoginReq { string client_id = 1; }
 message LoginAns { bool ok = 1; }
 ```
 
-### `configs/demo/demo.server.toml`
+### `contracts/demo/demo.server.toml`
 
 ```toml
 port = 19400
@@ -57,12 +56,11 @@ go mod tidy && go build ./...
 
 **适用**：报文外层有一层业务头（如 `Packet`），server 与 client 同进程跑。
 
-### `configs/board/board.proto`
+### `contracts/board/board.proto`
 
 ```proto
 syntax = "proto3";
 package board;
-option go_package = "example.com/demo/protocol/board;boardpb";
 
 // 信封：外层报文头
 message Packet {
@@ -80,7 +78,7 @@ message ReportReq  { string device_id = 1; double temp_c = 2; }
 message ReportAns  { bool accepted = 1; }
 ```
 
-### `configs/board/board.server.toml`
+### `contracts/board/board.server.toml`
 
 ```toml
 port = 19400
@@ -115,7 +113,7 @@ resp_cmd  = 0x90
 resp_msg  = "ReportAns"
 ```
 
-### `configs/board/board.client.toml`
+### `contracts/board/board.client.toml`
 
 与 server 完全相同，**只多一行 `target`**：
 
@@ -134,12 +132,11 @@ target = "board-server"      # ← 指向 server 的 app 名
 
 **适用**：报文带固定首尾标记，命令号在 protobuf 字段里。
 
-### `configs/dcps/dcps.proto`
+### `contracts/dcps/dcps.proto`
 
 ```proto
 syntax = "proto3";
 package dcps;
-option go_package = "example.com/demo/protocol/dcps;dcpspb";
 
 enum Command {
   CMD_UNSPECIFIED   = 0;
@@ -164,7 +161,7 @@ message HeartbeatReq { uint64 sequence = 1; }
 message HeartbeatRes { uint64 sequence = 1; }
 ```
 
-### `configs/dcps/dcps.client.toml`
+### `contracts/dcps/dcps.client.toml`
 
 ```toml
 port   = 19700
@@ -214,18 +211,17 @@ resp_msg  = "HeartbeatRes"
 
 **适用**：报文头不是 protobuf，而是魔数 + 定长字段 + 校验和。
 
-### `configs/frame/frame.proto`
+### `contracts/frame/frame.proto`
 
 ```proto
 syntax = "proto3";
 package frame;
-option go_package = "example.com/demo/protocol/frame;framepb";
 
 message LoginReq { string client_id = 1; }
 message LoginAns { bool ok = 1; }
 ```
 
-### `configs/frame/frame.server.toml`
+### `contracts/frame/frame.server.toml`
 
 ```toml
 port = 19800
@@ -338,7 +334,7 @@ rt.Scheduler().SetInterval("HeartbeatReq", 10*time.Second)
 **适用**：一个进程内跑多个独立协议。
 
 ```text
-configs/
+contracts/
 ├── device/
 │   ├── device.proto
 │   ├── device.server.toml
@@ -348,7 +344,7 @@ configs/
     └── stat.server.toml
 ```
 
-`configs/stat/stat.server.toml`：
+`contracts/stat/stat.server.toml`：
 
 ```toml
 port = 19401
@@ -366,7 +362,7 @@ bind_field = "client_id"
 启动顺序由 `depends` 决定：
 
 ```toml
-# configs/device/device.server.toml
+# contracts/device/device.server.toml
 depends = ["stat-server"]      # 先启动 stat-server
 ```
 

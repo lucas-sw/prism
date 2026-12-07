@@ -73,17 +73,17 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-blue "④ 小白流程：从零跑通（configs 布局）"
+blue "④ 小白流程：从零跑通（contracts 布局）"
 # ---------------------------------------------------------------------------
 D="$WORK/demo"
-mkdir -p "$D/configs/group"
+mkdir -p "$D/contracts/group"
 cd "$D"
 
 # 先写契约，再 init —— 这是新的标准流程。
-cat > configs/group/group.proto <<'EOF'
+cat > contracts/group/group.proto <<'EOF'
 syntax = "proto3";
 package group;
-option go_package = "example.com/verify/protocol/group;grouppb";
+
 
 message LoginReq { string client_id = 1; }
 message LoginAns { bool ok = 1; }
@@ -91,7 +91,7 @@ message ReportReq { string device_id = 1; }
 message ReportAns { bool accepted = 1; }
 EOF
 
-cat > configs/group/group.server.toml <<'EOF'
+cat > contracts/group/group.server.toml <<'EOF'
 port = 19500
 
 [[command]]
@@ -112,7 +112,7 @@ resp_cmd  = 0x90
 resp_msg  = "ReportAns"
 EOF
 
-cat > configs/group/group.client.toml <<'EOF'
+cat > contracts/group/group.client.toml <<'EOF'
 port   = 19500
 target = "group-server"
 
@@ -139,10 +139,10 @@ step "init 不生成空 prism.toml"     test ! -f prism.toml
 
 step "prism config check"      "$ROOT/.bin/prism" config check
 step "prism gen"               "$ROOT/.bin/prism" gen
-step "fs: protocol/<group>/server 存在" test -f protocol/group/server/group_prism.go
-step "fs: protocol/<group>/client 存在" test -f protocol/group/client/group_prism.go
-step "fs: apps/<group>-server 四层"     test -f apps/group-server/controller/group/controller.go
-step "fs: apps/<group>-client 四层"     test -f apps/group-client/service/group/service.go
+step "fs: internal/pb/<group>/server 存在" test -f internal/pb/group/server/group_prism.go
+step "fs: internal/pb/<group>/client 存在" test -f internal/pb/group/client/group_prism.go
+step "fs: apps/<app>/internal 四层"     test -f apps/group-server/internal/controller/group/controller.go
+step "fs: apps/<app>/internal 四层"     test -f apps/group-client/internal/service/group/service.go
 
 # 依赖与编译
 go mod tidy >/dev/null 2>&1
@@ -155,10 +155,10 @@ step "go build ./..." env GOFLAGS=-mod=mod GOCACHE="${GOCACHE:-/tmp/gocache-pris
 blue "⑤ 功能修改：增字段 / 增命令"
 # ---------------------------------------------------------------------------
 # ① 新增字段
-cat > configs/group/group.proto <<'EOF'
+cat > contracts/group/group.proto <<'EOF'
 syntax = "proto3";
 package group;
-option go_package = "example.com/verify/protocol/group;grouppb";
+
 
 message LoginReq { string client_id = 1; }
 message LoginAns { bool ok = 1; }
@@ -169,7 +169,7 @@ message StatusAns { string state = 1; }
 EOF
 
 # ② 新增命令（两端同步加）
-for f in configs/group/group.server.toml configs/group/group.client.toml; do
+for f in contracts/group/group.server.toml contracts/group/group.client.toml; do
   cat >> "$f" <<'EOF'
 
 [[command]]
@@ -185,14 +185,14 @@ done
 step "增字段+增命令后 prism gen"  "$ROOT/.bin/prism" gen
 
 # service 里补齐新方法（模拟用户改业务）
-cat > apps/group-server/service/group/service.go <<'EOF'
+cat > apps/group-server/internal/service/group/service.go <<'EOF'
 package group
 
 import (
 	"context"
 	"errors"
 
-	pb "example.com/verify/protocol/group"
+	pb "example.com/verify/internal/pb/group"
 )
 
 var ErrNotImplemented = errors.New("service: not implemented")
@@ -214,9 +214,9 @@ func (s *Service) StatusReq(ctx context.Context, req *pb.StatusReq) (*pb.StatusA
 	return &pb.StatusAns{State: "online"}, nil
 }
 EOF
-cat > apps/group-server/controller/group/controller.go.keep <<'EOF'
+cat > apps/group-server/internal/controller/group/controller.go.keep <<'EOF'
 EOF
-rm -f apps/group-server/controller/group/controller.go.keep
+rm -f apps/group-server/internal/controller/group/controller.go.keep
 
 # 重新生成以刷新 controller（方法签名随 proto 变化）
 step "改业务后重新 gen"          "$ROOT/.bin/prism" gen
@@ -226,28 +226,28 @@ echo "$BEFORE" > /dev/null
 # ---------------------------------------------------------------------------
 blue "⑥ 架构演进：新增协议（第二个 group）"
 # ---------------------------------------------------------------------------
-mkdir -p configs/stat
-cat > configs/stat/stat.proto <<'EOF'
+mkdir -p contracts/stat
+cat > contracts/stat/stat.proto <<'EOF'
 syntax = "proto3";
 package stat;
-option go_package = "example.com/verify/protocol/stat;statpb";
+
 
 message LoginReq { string client_id = 1; }
 message LoginAns { bool ok = 1; }
 message OnlineReq { string device_id = 1; }
 message OnlineAns { bool online = 1; }
 EOF
-cat > configs/stat/stat.server.toml <<'EOF'
+cat > contracts/stat/stat.server.toml <<'EOF'
 port = 19501
 EOF
-cat > configs/stat/stat.client.toml <<'EOF'
+cat > contracts/stat/stat.client.toml <<'EOF'
 port   = 19501
 target = "stat-server"
 EOF
 # 命令由用户写
 for pair in "server:19501" "client:19501"; do
   role="${pair%%:*}"
-  file="configs/stat/stat.${role}.toml"
+  file="contracts/stat/stat.${role}.toml"
   if [[ "$role" == "client" ]]; then
     printf 'port   = 19501\ntarget = "stat-server"\n' > "$file"
   else
@@ -276,7 +276,7 @@ done
 
 step "新增协议后 prism config check"  "$ROOT/.bin/prism" config check
 step "新增协议后 prism gen"           "$ROOT/.bin/prism" gen
-step "新协议产物存在"                 test -f protocol/stat/server/stat_prism.go
+step "新协议产物存在"                 test -f internal/pb/stat/server/stat_prism.go
 step "新服务目录存在"                 test -d apps/stat-server
 step "新增协议后可编译"               env GOFLAGS=-mod=mod GOCACHE="${GOCACHE:-/tmp/gocache-prism}" go build ./...
 

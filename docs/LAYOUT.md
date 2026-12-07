@@ -19,9 +19,9 @@ demo/
 │   ├── collector.server.prism.toml                       [用户]  app=collector    type=server port=19401
 │   └── collector-cli.client.prism.toml                   [用户]  app=collector-cli type=client port=19501
 │
-├── protocol/                                     ← 数量 = 协议数 M = 2
+├── internal/pb/                                  ← 数量 = 协议数 M = 2
 │   ├── device/
-│   │   ├── device.pb.go                            [产物]
+│   │   ├── device.pb.go                            [产物] package devicepb
 │   │   └── device_prism.go                         [产物]
 │   └── telemetry/
 │       ├── telemetry.pb.go                         [产物]
@@ -33,9 +33,7 @@ demo/
 │   ├── collector/
 │   └── collector-cli/
 │
-└── bootstrap/
-    ├── run.go                                      [生成]
-    └── deps.go                                     [生成]
+└── （装配入口在 apps/<app>/internal/bootstrap/run.go，不再有根级 bootstrap/）
 ```
 
 ## 2. 单个 app 展开（以 `apps/collector/` 为例，含 2 个 group）
@@ -115,19 +113,19 @@ prism init demo -m example.com/demo
 demo/
 ├── go.mod
 ├── main.go                      # 只调 app.MustRun(ctx)
-├── configs/                     # 空目录（等你写契约）
+├── contracts/                     # 空目录（等你写契约）
 ├── apps/                        # 空目录（gen 产出）
 └── internal/
     └── common/                  # consts / vars / errors / utils
 ```
 
-此时工程**还不能编译**（`main.go` 引用尚未生成的 `internal/gen/app`），这是预期行为。
+此时工程**还不能编译**（`main.go` 引用尚未生成的 `apps/<app>/internal/bootstrap`），这是预期行为。
 
 ## 4. 阶段二：写完契约（尚未 gen）
 
 ```text
 demo/
-├── configs/
+├── contracts/
 │   └── device/
 │       ├── device.proto
 │       ├── device.server.toml
@@ -150,7 +148,7 @@ demo/
 │   ├── device.server.prism.toml
 │   └── device.client.prism.toml
 │
-├── protocol/
+├── internal/pb/
 │   └── device/
 │       ├── device.pb.go
 │       └── device_prism.go
@@ -192,13 +190,13 @@ demo/
 | `config/*.toml` | 用户 | 不碰 | ✅ |
 | `prism.toml` | 用户 | 只追加缺失的 `[apps.*]` | ✅ |
 | `main.go` | 生成器 | 仅首次 | ⚠️ 一般不需要 |
-| `protocol/**` | 生成器 | 每次覆盖 | ❌ |
-| `apps/<app>/controller/**` | 生成器 | 每次覆盖 | ❌ |
-| `apps/<app>/api.go` | 生成器 | 每次覆盖 | ❌ |
-| `apps/<app>/app_gen.go` | 生成器 | 每次覆盖 | ❌ |
+| `internal/pb/**` | 生成器 | 每次覆盖 | ❌ |
+| `apps/<app>/internal/controller/**` | 生成器 | 每次覆盖 | ❌ |
+| `apps/<app>/internal/api.go` | 生成器 | 每次覆盖 | ❌ |
+| `apps/<app>/internal/app_gen.go` | 生成器 | 每次覆盖 | ❌ |
 | `apps/<app>/deps_gen.go` | 生成器 | 每次覆盖 | ❌ |
-| `apps/<app>/app.go` | **用户** | 仅首次 | ✅ |
-| `apps/<app>/service/**` | **用户** | 仅首次（只补缺失方法） | ✅ |
+| `apps/<app>/internal/app.go` | **用户** | 仅首次 | ✅ |
+| `apps/<app>/internal/service/**` | **用户** | 仅首次（只补缺失方法） | ✅ |
 | `bootstrap/**` | 生成器 | 每次覆盖 | ❌ |
 
 ## 7. 命名约定
@@ -207,9 +205,9 @@ demo/
 | --- | --- | --- |
 | 协议文件 | `<proto>.proto`，放 `config/` | `device.proto` |
 | 契约文件 | `<app>.<type>.toml`，`type ∈ {server, client}` | `gateway.server.prism.toml` |
-| 协议产物目录 | 取 `.proto` 文件名（不含扩展名） | `protocol/device/` |
+| 协议产物目录 | 取 `.proto` 文件名（不含扩展名） | `internal/pb/device/` |
 | app 目录 | 由 TOML 的 `app` 字段决定，**非文件名** | `app = "collector"` → `apps/collector/` |
 | group 目录 | 取 `[[group]] name`，小写下划线 | `name = "session"` → `controller/session/` |
-| 跨服契约类型 | `apps/<app>/api.go` 中的 `API` | `gatewaycli.API` |
+| 跨服契约类型 | `apps/<app>/internal/api.go` 中的 `API` | `gatewaycli.API` |
 
 > 注意：`.prism.toml` 的文件名只是约定，**类型一律以 TOML 内的 `type` 字段为准**，不靠文件名推断。

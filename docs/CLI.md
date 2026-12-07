@@ -4,21 +4,25 @@
 
 ```text
 prism gen
-  ├─ 1. 读 configs/（唯一配置源，旧的 apps/ 扫描已移除）
+  ├─ 1. 读 contracts/（唯一配置源，旧的 apps/ 扫描已移除）
   ├─ 2. exec protoc → .pb.go + 临时 descriptor（os.TempDir，读完即删）
   └─ 3. 进程内把 (Route, FileDescriptorSet) 交给 internal/gen → 协议胶水 + 四层目录
 ```
 
 生成过程**不使用任何外部插件二进制**：既没有 `protoc-gen-prism`，
-`protocol/` 下也不会再落中间 `.toml`——契约只存在于 `configs/`。
+也不会落任何中间 `.toml`——契约只存在于 `contracts/`。
+
+**`go_package` 由 prism 注入**：`internal/pb/<group>/` 的路径与 `<group>pb` 包名
+通过 `--go_opt=M<group>.proto=<module>/internal/pb/<group>;<group>pb` 传给 protoc，
+契约里的 `.proto` **不必写 `option go_package`**（写了也会被覆盖）。
 
 ## 快速开始
 
 ```bash
 prism proxy /path/to/prism                       # 可选：指定 prism 模块来源（默认 GitHub）
 prism init demo -m example.com/demo             # 在 ./demo 初始化：go.mod / main.go / internal/common
-# 写 configs/<group>/ 三件套（proto + server.toml + client.toml）
-prism gen                                       # 协议胶水 + 四层目录 + internal/gen 装配层 + 隔离检查
+# 写 contracts/<group>/ 三件套（proto + server.toml + client.toml）
+prism gen                                       # 协议胶水 + apps/<app>/internal 四层 + 隔离检查
 prism check                                     # 只跑 5 条隔离红线
 go run .
 ```
@@ -33,7 +37,7 @@ prism init [dir] [-m|--module <go-module>]
 | --- | --- | --- |
 | `[dir]` | 否 | **工程落盘目录**，默认 `.`；不存在时逐级创建 |
 | `-m` / `--module` | 否 | 写进 `go.mod` 的 **module**；省略时取目录基名 |
-| `-proto` / `-toml` | 否 | 只选定 `configs/` 下的部分契约（默认全扫） |
+| `-proto` / `-toml` | 否 | 只选定 `contracts/` 下的部分契约（默认全扫） |
 
 目录与模块是两个独立概念，`init` 不再从位置参数猜 module：
 
@@ -57,10 +61,10 @@ prism init opss -m example.com/opss  # 目录与 module 分别指定
 | 目标目录 | 行为 |
 | --- | --- |
 | 不存在 / 空 | 生成骨架（`go.mod` / `main.go` / `internal/common`） |
-| 已有 `configs/` 契约 | 先校验全部契约，再生成骨架（校验失败不落盘） |
-| 有内容但没有 `configs/` | 报错并给出 Hint，不猜用户意图 |
+| 已有 `contracts/` 契约 | 先校验全部契约，再生成骨架（校验失败不落盘） |
+| 有内容但没有 `contracts/` | 报错并给出 Hint，不猜用户意图 |
 
-`configs/` 存在但还没写契约是正常中途状态（首次 `init` 之后就是这样），照样只补骨架。
+`contracts/` 存在但还没写契约是正常中途状态（首次 `init` 之后就是这样），照样只补骨架。
 
 ### module 的来源
 
@@ -88,8 +92,8 @@ prism init opss -m example.com/opss  # 目录与 module 分别指定
     go.mod 已写入 replace → /path/to/prism
 
   契约（2）：
-    configs/dcps/dcps.client.toml  client proto=configs/dcps/GCU_DCPS_OPSS.proto
-    configs/dcps/dcps.server.toml  server proto=configs/dcps/GCU_DCPS_OPSS.proto
+    contracts/dcps/dcps.client.toml  client proto=contracts/dcps/GCU_DCPS_OPSS.proto
+    contracts/dcps/dcps.server.toml  server proto=contracts/dcps/GCU_DCPS_OPSS.proto
 
   下一步：
     1) cd opss
@@ -210,10 +214,10 @@ p.SvcCeis.Cache.Get("report:" + dev)
 | 1 | `internal/common` 不得 import `apps/*` 或 `internal/gen/*` |
 | 2 | `apps/<svc>/proto` 只允许标准库、protobuf、`pkg/*` 与其他 `apps/*/proto`（派生角色胶水） |
 | 3 | `apps/<svc>/api` 不得 import `internal/gen/*` 或 `apps/*` 业务包（允许 `apps/*/proto`、`internal/common`） |
-| 4 | `apps/<svc>` 业务层不得 import `internal/gen/app` 或其他服务业务包（跨服白名单 `apps/<other>/{proto,api}`） |
-| 5 | `internal/gen/p` 不得 import `internal/gen/app` 或 `apps/*` 业务包（放行 `proto`/`api`） |
+| 4 | `apps/<svc>` 业务层不得 import `apps/<app>/internal/bootstrap` 或其他服务业务包（跨服白名单 `apps/<other>/{proto,api}`） |
+| 5 | `apps/<app>/internal/gen/p` 不得 import `apps/<app>/internal/bootstrap` 或 `apps/*` 业务包（放行 `proto`/`api`） |
 
-## 装配时序（`internal/gen/app/run.go`）
+## 装配时序（`apps/<app>/internal/bootstrap/run.go`）
 
 1. 加载 `prism.toml`；显式注入的 logger 优先
 2. 构建各服务：cache（可选）→ Runtime + Out → 服务实例（不监听、不拨号）

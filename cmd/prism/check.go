@@ -65,28 +65,29 @@ func ruleViolation(owner, imp string) string {
 		}
 
 	case isProtoLayer(owner):
-		if strings.HasPrefix(imp, "internal/") {
+		// 消息包 internal/pb/<group> 是共享层，协议契约层亦可引用。
+		if strings.HasPrefix(imp, "internal/") && !isSharedProtocol(imp) {
 			return fmt.Sprintf("协议契约层 %s 不得 import internal/*", owner)
 		}
-		// 允许引用其他协议包（同 proto 派生角色胶水需要引用基础协议消息）
-		if svc, rest, ok := splitAppPath(imp); ok && rest != "proto" {
-			return fmt.Sprintf("协议契约层 %s 不得 import 服务 %s 的业务包", owner, svc)
+		// 允许引用其他消息包（同 proto 派生角色胶水需要引用基础协议消息）
+		if svc, _, ok := splitAppPath(imp); ok {
+			return fmt.Sprintf("协议契约层 %s 不得 import 服务 %s 的实现", owner, svc)
 		}
 
 	case isAPILayer(owner):
 		if strings.HasPrefix(imp, "internal/gen/") {
 			return "apps/<svc>/api 不得 import internal/gen/*"
 		}
-		if svc, rest, ok := splitAppPath(imp); ok && rest != "proto" {
-			return fmt.Sprintf("apps/<svc>/api 不得 import 服务 %s 的业务包（允许 apps/*/proto）", svc)
+		if svc, _, ok := splitAppPath(imp); ok {
+			return fmt.Sprintf("apps/<app>/api 不得 import 服务 %s 的实现（跨服只经 internal/pb）", svc)
 		}
 
-	case owner == "internal/gen/p" || strings.HasPrefix(owner, "internal/gen/p/"):
+	case isGenPLayer(owner):
 		if strings.HasPrefix(imp, "internal/gen/app") {
 			return "internal/gen/p 不得 import internal/gen/app"
 		}
-		if svc, rest, ok := splitAppPath(imp); ok && rest != "proto" && rest != "api" {
-			return fmt.Sprintf("internal/gen/p 不得 import 服务 %s 的业务包（仅允许 proto/api）", svc)
+		if svc, rest, ok := splitAppPath(imp); ok && !strings.HasPrefix(rest, "api") && rest != "" {
+			return fmt.Sprintf("internal/gen/p 不得 import 服务 %s 的实现（跨服只经 internal/pb）", svc)
 		}
 
 	case strings.HasPrefix(owner, "apps/"):
@@ -94,7 +95,7 @@ func ruleViolation(owner, imp string) string {
 			return "业务层不得反向 import internal/gen/app"
 		}
 		ownerSvc := secondSegment(owner)
-		// protocol/<proto> 是共享协议包（configs 布局），业务层可自由引用。
+		// internal/pb/<group> 是共享消息包，业务层可自由引用。
 		if isSharedProtocol(imp) {
 			return ""
 		}
@@ -102,23 +103,25 @@ func ruleViolation(owner, imp string) string {
 		if !ok || impSvc == ownerSvc {
 			return ""
 		}
-		if rest == "proto" || rest == "api" {
+		// 跨 app 只允许引用对方的 api（强类型契约），实现细节一律禁止。
+		if rest == "api" || strings.HasPrefix(rest, "api/") {
 			return ""
 		}
-		return fmt.Sprintf("服务 %s 不得 import 服务 %s 的业务包（仅允许 proto/api）", ownerSvc, impSvc)
+		return fmt.Sprintf("服务 %s 不得 import 服务 %s 的实现（跨服只允许 apps/%s/api）", ownerSvc, impSvc, impSvc)
 	}
 	return ""
 }
 
-// isSharedProtocol 判断 import 是否指向顶层 protocol/<proto> 共享协议包。
+// isSharedProtocol 判断 import 是否指向共享消息包 internal/pb/<group>。
 //
-// import 可能是完整模块路径（example.com/x/protocol/device），
-// 也可能是相对工程的路径（protocol/device），两者都认。
+// 消息代码统一落 internal/pb/<group>，任何层都可自由引用。
 func isSharedProtocol(imp string) bool {
-	if strings.HasPrefix(imp, "protocol/") {
-		return true
-	}
-	return strings.Contains(imp, "/protocol/")
+	return strings.HasPrefix(imp, "internal/pb/") || imp == "internal/pb"
+}
+
+// isGenPLayer 判断目录是否属于 <app>/internal/gen/p（全局门面）。
+func isGenPLayer(owner string) bool {
+	return owner == "internal/gen/p" || strings.Contains(owner, "/internal/gen/p")
 }
 
 // isProtoLayer 判断目录是否属于 apps/<svc>/proto。

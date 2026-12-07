@@ -232,8 +232,9 @@ func renderAppGen(p *Protocol, role, appPkg, appImport string, groups, withCtl [
 	}
 	b.WriteString(")\n\n")
 
-	b.WriteString("// build 构造全部分组的业务实现与控制器，并组装 API。\n")
-	b.WriteString("func build() (API, map[uint32]interaction.Handler, error) {\n")
+	b.WriteString("// Build 构造全部分组的业务实现与控制器，并组装 API。\n")
+	b.WriteString("//\n// 供同包的 bootstrap 调用；导出是因为 bootstrap 是其子包。\n")
+	b.WriteString("func Build() (API, map[uint32]interaction.Handler, error) {\n")
 	for _, g := range groups {
 		low := strings.ToLower(g)
 		fmt.Fprintf(&b, "\t%sService := %sSvc.New()\n", low, low)
@@ -319,7 +320,8 @@ func genLayers(p *Protocol, roles []string, outDir string, opts GenOptions, verb
 		return fmt.Errorf("[gen:layers] 缺少协议包 import 路径 -> Hint: 用 -proto-import 指定")
 	}
 
-	appImport := opts.Module + "/apps/" + appPkg
+	// 四层目录落 apps/<app>/internal/：controller、service、生成物与装配壳同属一个包树。
+	appImport := opts.Module + "/apps/" + appPkg + "/internal"
 	msgImport := opts.APIMsgImport
 	if msgImport == "" {
 		msgImport = protoImport
@@ -349,6 +351,17 @@ func genLayers(p *Protocol, roles []string, outDir string, opts GenOptions, verb
 		a.Generated["transport_gen.go"] = renderTransportGen(p, goPkg)
 	}
 
+	// 出站代理：业务侧发协议的强类型入口，按 group 生成 Out 句柄。
+	// 落 outbound/<group>/outbound.go，与 controller 对称。
+	for _, g := range p.groups(role) {
+		outCmds := p.commandsFor(role, "out-initiate", g)
+		if len(outCmds) == 0 && len(p.periodicFor(role, g)) == 0 {
+			continue
+		}
+		a.Generated[filepath.Join("outbound", strings.ToLower(g), "outbound.go")] =
+			renderOutbound(p, role, g, protoImport)
+	}
+
 	for _, name := range sortedNames(a.Generated) {
 		if _, err := WriteGenerated(filepath.Join(outDir, name), []byte(a.Generated[name])); err != nil {
 			return err
@@ -363,6 +376,41 @@ func genLayers(p *Protocol, roles []string, outDir string, opts GenOptions, verb
 		fmt.Printf("[prism] %s(%s): %d 个生成文件、%d 个骨架\n", appPkg, role, len(a.Generated), len(a.Skeletons))
 	}
 	return nil
+}
+
+// renderOutbound 生成 outbound/<group>/outbound.go：
+// 业务侧发起命令的强类型入口，避免业务层直接拼 pb 消息与句柄名。
+func renderOutbound(p *Protocol, role, group, protoImport string) string {
+	pkg := strings.ToLower(group)
+	var b strings.Builder
+	b.WriteString(generatedHeader())
+	fmt.Fprintf(&b, "// Package %s 是 %s 端的 %s 分组出站入口：业务在此发起命令。\n", pkg, role, group)
+	b.WriteString("// 由 prism gen 生成，请勿手改。\n")
+	fmt.Fprintf(&b, "package %s\n\n", pkg)
+	b.WriteString("import (\n\t\"context\"\n\n")
+	fmt.Fprintf(&b, "\tpb %q\n", protoImport)
+	b.WriteString(")\n\n")
+
+	outType := "ServerService"
+	if role == "client" {
+		outType = "ClientService"
+	}
+	b.WriteString("// Out 是本分组的出站句柄。\n")
+	fmt.Fprintf(&b, "type Out struct {\n\tout pb.%s\n}\n\n", outType)
+	fmt.Fprintf(&b, "// New 包装协议出站句柄。\nfunc New(out pb.%s) *Out { return &Out{out: out} }\n\n", outType)
+
+	for _, c := range p.commandsFor(role, "out-initiate", group) {
+		if c.NoReply {
+			fmt.Fprintf(&b, "// %s 发送单向通知 %s（0x%02X）。\n", c.Name, c.Name, c.Code)
+			fmt.Fprintf(&b, "func (o *Out) %s(ctx context.Context, req *pb.%s) error {\n\treturn o.out.%s().%s(ctx, req)\n}\n\n",
+				c.Name, c.Name, goExported(group), c.Name)
+			continue
+		}
+		fmt.Fprintf(&b, "// %s 发送 %s（0x%02X）并等待应答。\n", c.Name, c.Name, c.Code)
+		fmt.Fprintf(&b, "func (o *Out) %s(ctx context.Context, req *pb.%s) (*pb.%s, error) {\n\treturn o.out.%s().%s(ctx, req)\n}\n\n",
+			c.Name, c.Name, c.ResType, goExported(group), c.Name)
+	}
+	return b.String()
 }
 
 // sortedNames 返回 map 的键并按字典序排序，保证产物顺序稳定。

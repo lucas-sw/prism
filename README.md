@@ -96,9 +96,9 @@ go env -u GOPRIVATE GONOSUMDB
 > machine touching `github.com/lucas-sw/prism` goes to GitLab.
 
 ```bash
-# 2. Generate a project, write configs/echo/ contracts, then build and run
+# 2. Generate a project, write contracts/echo/ contracts, then build and run
 prism init demo -m example.com/demo
-# write configs/echo/{echo.proto, echo.server.toml}
+# write contracts/echo/{echo.proto, echo.server.toml}
 prism gen
 prism check
 go run .
@@ -107,7 +107,7 @@ go run .
 The only files you edit are the contract and the controller:
 
 ```toml
-# configs/echo/echo.server.toml — compile-time contract
+# contracts/echo/echo.server.toml — compile-time contract
 [prism]
 roles   = ["server"]
 framing = "cmd16"
@@ -182,7 +182,7 @@ enforced by `archtest` through `go list -deps`.
 | L2 framing | `pkg/frame` | Frame to `(cmd, payloadStart)`, zero-copy; must not import protobuf |
 | L3 session | `pkg/session` | Connections, identity binding, request/response pairing |
 | L4 interaction | `pkg/interaction` | Context, Pipeline, Egress, Scheduler, Hook |
-| L5 generation | `internal/gen` (called in-process by `prism gen`) | descriptor + `configs/` contracts to protocol glue |
+| L5 generation | `internal/gen` (called in-process by `prism gen`) | descriptor + `contracts/` contracts to protocol glue |
 | L6 assembly | `pkg/assembly` | Config + generated code to Runtime (Build never dials) |
 | L7 business | `apps/<service>` | Your business code |
 
@@ -232,14 +232,14 @@ demo/
 Key properties:
 
 - **Pure `.proto`, declarative TOML.** No custom proto options; command codes,
-  directions, binding and periodicity live in `configs/<group>/*.toml`.
+  directions, binding and periodicity live in `contracts/<group>/*.toml`.
 - **Thin services by default.** `prism gen` creates `app.go` + `controller/` + `service/`;
   `api/`, `service/`, `utils/` are added only when a real need appears — no empty shells.
 - **Both roles from one protocol.** Put `<group>.server.toml` and
-  `<group>.client.toml` under `configs/<group>/`: one `.proto` yields
-  `protocol/<group>/server/` and `protocol/<group>/client/` glue packages.
+  `<group>.client.toml` under `contracts/<group>/`: one `.proto` yields
+  `internal/pb/<group>/server/` and `internal/pb/<group>/client/` glue packages.
 - **One-way dependency DAG, enforced.** `prism check` statically verifies five
-  rules (`main → internal/gen/app → apps/<svc> → internal/gen/p → apps/<svc>/{proto,api}`).
+  rules (`main → apps/<app>/internal/bootstrap → apps/<svc> → apps/<app>/internal/gen/p → apps/<svc>/{proto,api}`).
 - **Idempotent generation.** `prism gen` formats Go output with `go/format`,
   rewrites only changed files (mtime preserved otherwise), and never overwrites
   `main.go`, `prism.toml`, `apps/*/app.go`, `controller/*` or `internal/common/*`.

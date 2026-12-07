@@ -198,48 +198,6 @@ func assertFormat(t *testing.T, err error, prefix, contains string) {
 	}
 }
 
-// TestParseGoPackageStrict 验证 configs 模式下 go_package 的严格校验。
-func TestParseGoPackageStrict(t *testing.T) {
-	ok := []string{
-		"example.com/x/protocol/dev;devpb",
-		"github.com/a/b/protocol/sensor;sensorpb",
-	}
-	for _, gp := range ok {
-		if _, _, err := parseGoPackage(gp, "d.proto", true); err != nil {
-			t.Errorf("%q 应通过，得到 %v", gp, err)
-		}
-	}
-
-	bad := map[string]string{
-		"":                            "缺少 option go_package",
-		"example.com/x/protocol/dev":  "未显式指定包名",
-		"example.com/x/gen/dev;devpb": "必须以 /protocol/<名字> 结尾",
-		"dev;devpb":                   "必须以 /protocol/<名字> 结尾",
-	}
-	for gp, want := range bad {
-		_, _, err := parseGoPackage(gp, "d.proto", true)
-		if err == nil {
-			t.Errorf("%q 应报错", gp)
-			continue
-		}
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("%q 错误应含 %q，得到 %v", gp, want, err)
-		}
-	}
-}
-
-// TestParseGoPackageLoose 验证旧 apps/ 布局不受严格校验影响。
-func TestParseGoPackageLoose(t *testing.T) {
-	for _, gp := range []string{
-		"example.com/x/apps/ceis/proto;ceispb",
-		"example.com/x/apps/ceis/proto",
-	} {
-		if _, _, err := parseGoPackage(gp, "d.proto", false); err != nil {
-			t.Errorf("%q 在非严格模式下不应报错，得到 %v", gp, err)
-		}
-	}
-}
-
 // TestIsRespExprWithStringReqID 字符串关联号无法与 0 比较，
 // 没有 resp_cmd_mask 时不应生成 `pkt.GetX() != 0`（会编译失败）。
 func TestIsRespExprWithStringReqID(t *testing.T) {

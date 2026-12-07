@@ -50,13 +50,13 @@ type initReport struct {
 	Created []string
 	Skipped []string
 
-	// Contracts 是从 configs/ 选中的契约。
+	// Contracts 是从 contracts/ 选中的契约。
 	Contracts []contractRow
 
 	// Proxy 是 prism 自身模块来源（已解析语义），见 moduleSource。
 	Proxy moduleSource
 
-	// ContractsMode 表示输入来自 configs/ 契约；否则是纯骨架（go.mod / main.go）。
+	// ContractsMode 表示输入来自 contracts/ 契约；否则是纯骨架（go.mod / main.go）。
 	ContractsMode bool
 }
 
@@ -97,7 +97,7 @@ func (r *initReport) rel(path string) string {
 
 // contractRow 是契约摘要的一行。
 type contractRow struct {
-	// File 是契约文件相对工程根的路径，如 configs/dcps/dcps.client.toml。
+	// File 是契约文件相对工程根的路径，如 contracts/dcps/dcps.client.toml。
 	File string
 	// Type 是 server / client。
 	Type string
@@ -121,7 +121,7 @@ func (r *initReport) addContracts(specs []appSpec) {
 // contractHints 返回「写契约」的三行提示（未发现契约时使用）。
 func (r *initReport) contractHints() []string {
 	return []string{
-		"在 configs/<group>/ 下写三个文件（推荐）：",
+		"在 contracts/<group>/ 下写三个文件（推荐）：",
 		"    <group>.proto          消息定义",
 		"    <group>.server.toml    server 命令表 + port",
 		"    <group>.client.toml    client 命令表 + port + target",

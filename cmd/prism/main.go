@@ -82,9 +82,10 @@ func usage() {
   prism init opss -m example.com/opss   目录与模块可分别指定
 
 目录约定:
-  configs/<group>/<group>.proto    消息定义
-  configs/<group>/<group>.server.toml / .client.toml   编译期契约
-  prism.toml                       运行期配置（日志、各服务地址、缓存）
+  contracts/<group>/<group>.proto              消息定义（手写）
+  contracts/<group>/<group>.{server,client}.toml  编译期契约（手写）
+  internal/pb/<group>/                        消息代码（生成，package <group>pb）
+  apps/<app>/internal/{bootstrap,controller,outbound,service}/   服务代码
 `)
 }
 

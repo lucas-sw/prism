@@ -2,7 +2,6 @@ package gen
 
 import (
 	"fmt"
-	"path"
 	"sort"
 	"strings"
 	"time"
@@ -366,10 +365,12 @@ func buildModel(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*Protocol
 	}
 	// 严格校验只在 configs 模式（协议产物落 protocol/<name>/）下生效；
 	// 旧 apps/ 布局保持原行为，避免破坏既有工程。
-	pkgPath, pkgName, err := parseGoPackage(fd.GetOptions().GetGoPackage(), fd.GetName(), cfg.Transport.StrictLayout)
-	if err != nil {
-		return nil, err
-	}
+	// go_package 由 CLI 通过 --go_opt=M 注入（<module>/internal/pb/<group>;<group>pb），
+	// 契约里的 .proto 写不写 option go_package 都不影响结果：
+	// 消息包固定为 internal/pb/<group>，包名固定为 <group>pb。
+	group := protoGroupOf(fd.GetName())
+	pkgName := group + "pb"
+	pkgPath := ""
 
 	enums := collectEnums(fd)
 	p := &Protocol{
@@ -536,6 +537,15 @@ func opposite(initiator string) string {
 }
 
 // pickFile 按第一条 req_msg 定位协议文件；具体缺失的消息在构建时逐条报错。
+// protoGroupOf 取协议文件名（去目录、去 .proto），即 group 名。
+func protoGroupOf(protoName string) string {
+	base := protoName
+	if i := strings.LastIndex(base, "/"); i >= 0 {
+		base = base[i+1:]
+	}
+	return strings.TrimSuffix(base, ".proto")
+}
+
 func pickFile(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*descriptorpb.FileDescriptorProto, map[string]*descriptorpb.DescriptorProto, error) {
 	first := cfg.Command[0].ReqMsg
 	for _, fd := range fds.File {
@@ -587,16 +597,6 @@ func exportMsgName(name string) string {
 		parts[i] = strings.ToUpper(p[:1]) + p[1:]
 	}
 	return strings.Join(parts, "")
-}
-
-func splitGoPackage(gp string) (pathPart, name string) {
-	if gp == "" {
-		return "", ""
-	}
-	if i := strings.LastIndex(gp, ";"); i >= 0 {
-		return gp[:i], gp[i+1:]
-	}
-	return gp, path.Base(gp)
 }
 
 // collectEnums 收集文件级与消息内嵌枚举的取值名。
@@ -766,39 +766,3 @@ func goFieldName(s string) string {
 	return strings.Join(parts, "")
 }
 
-// parseGoPackage 解析并校验 option go_package。
-//
-// 必须满足两点，否则生成的代码会落到错误目录或产生同目录双 package：
-//
-//  1. 显式写出包名（"path;name"），否则 protoc-gen-go 用目录名，
-//     与 prism 生成的胶水包名不一致，编译报「found packages x and xpb」；
-//  2. 路径末段必须是 protocol/<名字>，否则 .pb.go 与胶水落在不同目录，
-//     编译报「undefined: LoginReq」。
-//
-// 两者都在生成前拦住，避免产出一堆无法编译的文件。
-func parseGoPackage(gp, protoFile string, strict bool) (pathPart, name string, err error) {
-	if gp == "" {
-		return "", "", fmt.Errorf(
-			"[gen:proto] %s 缺少 option go_package -> Hint: 加上 option go_package = \"<module>/protocol/<name>;<name>pb\"",
-			protoFile)
-	}
-
-	pathPart, name = splitGoPackage(gp)
-	if !strict {
-		return pathPart, name, nil
-	}
-	if !strings.Contains(gp, ";") || name == "" {
-		return "", "", fmt.Errorf(
-			"[gen:proto] %s 的 go_package 未显式指定包名: %q -> Hint: 写成 \"<路径>;<包名>\"，例如 \"example.com/x/protocol/dev;devpb\"（缺少包名时 protoc-gen-go 会用目录名，与生成的胶水包冲突）",
-			protoFile, gp)
-	}
-
-	// 路径必须是 .../protocol/<name>
-	elems := strings.Split(strings.Trim(pathPart, "/"), "/")
-	if len(elems) < 2 || elems[len(elems)-2] != "protocol" {
-		return "", "", fmt.Errorf(
-			"[gen:proto] %s 的 go_package 路径为 %q，必须以 /protocol/<名字> 结尾 -> Hint: 协议产物统一落在 protocol/<name>/，例如 \"example.com/x/protocol/dev;devpb\"",
-			protoFile, pathPart)
-	}
-	return pathPart, name, nil
-}

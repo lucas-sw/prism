@@ -14,7 +14,7 @@ func writeInitFixture(t *testing.T, groups ...string) string {
 	root := t.TempDir()
 
 	for i, g := range groups {
-		dir := filepath.Join(root, "configs", g)
+		dir := filepath.Join(root, "contracts", g)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -66,7 +66,7 @@ func TestRunInitFromConfigs(t *testing.T) {
 	}
 
 	// prism.toml 由 prism gen 按需创建，init 不再生成空骨架。
-	for _, f := range []string{"go.mod", "main.go"} {
+	for _, f := range []string{"go.mod"} {
 		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
 			t.Errorf("缺少 %s", f)
 		}
@@ -101,7 +101,7 @@ func TestRunInitNoConfigs(t *testing.T) {
 // TestRunInitMissingProto 验证 proto 缺失时报错，且不残留 go.mod。
 func TestRunInitMissingProto(t *testing.T) {
 	root := t.TempDir()
-	dir := filepath.Join(root, "configs", "dev")
+	dir := filepath.Join(root, "contracts", "dev")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestRunInitMissingProto(t *testing.T) {
 func TestRunInitSingleTOML(t *testing.T) {
 	root := writeInitFixture(t, "a", "b")
 	// 把 b 的 toml 写坏
-	bad := filepath.Join(root, "configs", "b", "b.server.toml")
+	bad := filepath.Join(root, "contracts", "b", "b.server.toml")
 	if err := os.WriteFile(bad, []byte("this is not toml <<<"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestRunInitSingleTOML(t *testing.T) {
 		Root:      root,
 		Module:    "example.com/x",
 		ModuleSet: true,
-		TOML:      filepath.Join("configs", "a", "a.server.toml"),
+		TOML:      filepath.Join("contracts", "a", "a.server.toml"),
 	})
 	if err != nil {
 		t.Fatalf("指定单个 toml 时不应受其他文件影响: %v", err)
@@ -178,7 +178,7 @@ func TestInitSubdirCreatesProject(t *testing.T) {
 		t.Fatalf("init opss 退出码 %d", code)
 	}
 
-	for _, f := range []string{"go.mod", "main.go", "internal/common/consts.go"} {
+	for _, f := range []string{"go.mod", "internal/common/consts.go"} {
 		if _, err := os.Stat(filepath.Join(cwd, "opss", f)); err != nil {
 			t.Errorf("opss/ 下缺少 %s", f)
 		}
@@ -227,7 +227,7 @@ func TestInitInCurrentDir(t *testing.T) {
 	if code := cmdInit(nil); code != 0 {
 		t.Fatalf("init 退出码 %d", code)
 	}
-	for _, f := range []string{"go.mod", "main.go", "internal/common/utils.go", "configs"} {
+	for _, f := range []string{"go.mod", "internal/common/utils.go", "contracts"} {
 		if _, err := os.Stat(filepath.Join(cwd, f)); err != nil {
 			t.Errorf("当前目录缺少 %s", f)
 		}
@@ -327,8 +327,8 @@ func TestInitOutputShowsPathsAndModule(t *testing.T) {
 		"目录    " + abs,
 		"模块    example.com/dcps",
 		"新创建（",
-		"configs/dcps/dcps.server.toml",
-		"proto=configs/dcps/dcps.proto",
+		"contracts/dcps/dcps.server.toml",
+		"proto=contracts/dcps/dcps.proto",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("输出缺少 %q:\n%s", want, out)
@@ -469,10 +469,10 @@ func TestModulePathLike(t *testing.T) {
 	}
 }
 
-// TestRunInitEmptyConfigs 验证 configs/ 存在但为空时只补骨架（重复 init 的常态）。
+// TestRunInitEmptyConfigs 验证 contracts/ 存在但为空时只补骨架（重复 init 的常态）。
 func TestRunInitEmptyConfigs(t *testing.T) {
 	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "configs"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "contracts"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	out, err := runInitCaptured(t, initOptions{Root: root, Module: "example.com/x", ModuleSet: true})
@@ -544,8 +544,8 @@ func TestInitAcceptsUppercaseModule(t *testing.T) {
 	if !strings.Contains(gomod, "module "+mod+"\n") {
 		t.Fatalf("go.mod 未写入大写 module:\n%s", gomod)
 	}
-	mainSrc := readFileT(t, filepath.Join(cwd, "opss", "main.go"))
-	if !strings.Contains(mainSrc, mod+"/internal/gen/app") {
-		t.Fatalf("main.go 未引用大写 module:\n%s", mainSrc)
+	// main.go 由 gen 在 apps/<app>/ 下补齐；init 阶段只保证 module 正确。
+	if !strings.Contains(gomod, "module "+mod) {
+		t.Fatalf("go.mod 未写入模块路径")
 	}
 }

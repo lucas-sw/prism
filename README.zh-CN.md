@@ -87,9 +87,9 @@ go env -u GOPRIVATE GONOSUMDB
 > `github.com/lucas-sw/prism` 的 git 操作都会转到 GitLab。
 
 ```bash
-# 2. 生成工程 → 写 configs/echo/ 契约 → 生成 → 检查 → 运行
+# 2. 生成工程 → 写 contracts/echo/ 契约 → 生成 → 检查 → 运行
 prism init demo -m example.com/demo
-# 写 configs/echo/{echo.proto, echo.server.toml}
+# 写 contracts/echo/{echo.proto, echo.server.toml}
 prism gen
 prism check
 go run .
@@ -98,7 +98,7 @@ go run .
 你只需要写「契约」和「控制器」这两处：
 
 ```toml
-# configs/echo/echo.server.toml —— 编译期契约
+# contracts/echo/echo.server.toml —— 编译期契约
 [prism]
 roles   = ["server"]
 framing = "cmd16"
@@ -171,7 +171,7 @@ prism 文档服务已启动
 | L2 分帧 | `pkg/frame` | 帧体 → `(cmd, payloadStart)`，零拷贝；禁止 import protobuf |
 | L3 会话 | `pkg/session` | 连接、身份绑定、请求/应答配对 |
 | L4 交互 | `pkg/interaction` | Context、Pipeline、Egress、Scheduler、Hook |
-| L5 生成 | `internal/gen`（由 `prism gen` 进程内调用） | descriptor + `configs/` 契约 → 协议胶水 |
+| L5 生成 | `internal/gen`（由 `prism gen` 进程内调用） | descriptor + `contracts/` 契约 → 协议胶水 |
 | L6 装配 | `pkg/assembly` | 配置 + 生成物 → Runtime（Build 不联网） |
 | L7 业务 | `apps/<service>` | 你的业务代码 |
 
@@ -220,13 +220,13 @@ demo/
 关键特性：
 
 - **纯净 `.proto`，声明式 TOML。** 不写自定义 proto option；命令号、方向、
-  身份绑定与周期任务都写在 `configs/<group>/*.toml`。
+  身份绑定与周期任务都写在 `contracts/<group>/*.toml`。
 - **默认轻服务。** `prism gen` 只生成 `app.go` + `controller/` + `service/`；
   `api/`、`utils/` 按需自建，不预生成空抽屉。
-- **同协议双端。** `configs/<group>/` 下同时放 `.server.toml` 与 `.client.toml`，
-  一份协议产出 server 与 client 两套胶水（`protocol/<group>/{server,client}/`）。
+- **同协议双端。** `contracts/<group>/` 下同时放 `.server.toml` 与 `.client.toml`，
+  一份协议产出 server 与 client 两套胶水（`internal/pb/<group>/{server,client}/`）。
 - **单向依赖 DAG。** `prism check` 静态校验 5 条红线
-  （`main → internal/gen/app → apps/<svc> → internal/gen/p → apps/<svc>/{proto,api}`）。
+  （`main → apps/<app>/internal/bootstrap → apps/<svc> → apps/<app>/internal/gen/p → apps/<svc>/{proto,api}`）。
 - **幂等生成。** `prism gen` 统一 `go/format`，内容一致不重写（保留 mtime），
   且绝不覆盖 `main.go`、`prism.toml`、`apps/*/app.go`、`controller/*`、`internal/common/*`。
 - **可选基础设施是横向的。** L1–L5（`pkg/net`、`pkg/frame`、`pkg/session`、

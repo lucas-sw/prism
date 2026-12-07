@@ -131,15 +131,15 @@ type envelopeFields struct {
 	Payload   string `toml:"payload"`
 }
 
-// loadAppSpecs 递归读取 configs 目录下全部 *.toml 并解析为 appSpec。
+// loadAppSpecs 递归读取 contracts 目录下全部 *.toml 并解析为 appSpec。
 //
 // 布局约定（一个协议一个目录）：
 //
-//	configs/<proto>/<proto>.proto
-//	configs/<proto>/<proto>.server.toml
-//	configs/<proto>/<proto>.client.toml
+//	contracts/<proto>/<proto>.proto
+//	contracts/<proto>/<proto>.server.toml
+//	contracts/<proto>/<proto>.client.toml
 //
-// 也接受 configs/ 下直接放 toml（不分协议目录）。
+// 也接受 contracts/ 下直接放 toml（不分协议目录）。
 func loadAppSpecs(configDir string) ([]appSpec, error) {
 	var specs []appSpec
 	err := filepath.WalkDir(configDir, func(path string, d os.DirEntry, err error) error {
@@ -472,7 +472,7 @@ func cmdConfig(args []string) int {
 
 // configUsage 是 prism config 的用法说明。
 const configUsage = `用法:
-  prism config check [-dir configs]   校验 configs/ 下的全部契约
+  prism config check [-dir contracts]  校验 contracts/ 下的全部契约
 
 校验项:
   · 每份契约的 app / type / port / [[group]] 合法性
@@ -486,7 +486,7 @@ const configUsage = `用法:
 
 // cmdConfigCheck 校验 config 目录下的契约。
 func cmdConfigCheck(args []string) int {
-	dir := "configs"
+	dir := "contracts"
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "-dir", "--dir":
@@ -558,12 +558,14 @@ func projectFromConfig(root, configDir string) (*Project, error) {
 		if _, seen := protoByName[stem]; seen {
 			continue
 		}
+		// 消息代码统一落 internal/pb/<group>/，包名固定为 <group>pb。
+		// 包名不再依赖 .proto 里的 go_package：protoc 侧由 --go_opt=M 注入。
 		protoByName[stem] = &Proto{
 			Name:      stem,
-			ProtoDir:  filepath.Join(root, "protocol", stem),
+			ProtoDir:  filepath.Join(root, "internal", "pb", stem),
 			ProtoFile: s.Proto,
 			TOMLFile:  s.Source,
-			PkgName:   protoPkgOfProto(s.Proto, stem),
+			PkgName:   protoPkg(stem),
 		}
 	}
 
@@ -626,7 +628,7 @@ func specsForProto(specs []appSpec, protoName string) ([]appSpec, error) {
 	return out, nil
 }
 
-// buildRoute 把 configs 契约里的协议级声明合并成生成器入参。
+// buildRoute 把 contracts 契约里的协议级声明合并成生成器入参。
 //
 // 生成器只需要 roles/framing/cache/db/transport/envelope 与命令表；
 // app 编排信息（app/port/depends/target）不参与代码生成，故不合并。
@@ -671,7 +673,8 @@ func buildRoute(p *Proto, owners []appSpec) *gen.Route {
 		}
 	}
 
-	// configs 模式下协议产物统一落 protocol/<name>/，要求 go_package 匹配。
+	// 消息代码落 internal/pb/<name>/，go_package 由 CLI 用 --go_opt=M 注入，
+	// 因此契约里的 .proto 不必手写 option go_package。
 	ts := pickTransport(owners)
 	r.Transport = gen.RouteTransport{
 		Kind:          ts.Kind,

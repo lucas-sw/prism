@@ -16,15 +16,18 @@ import (
 
 // generate 是 gen 命令的编排入口。
 //
-// 唯一输入是 configs/ 下的契约：协议产物落 protocol/<proto>/，
-// 服务按契约推导出的 app 名落 apps/<app>/。没有旧的 apps/ 扫描兜底。
+// 唯一输入是 contracts/<group>/ 下的契约：
+//   - 消息代码落 internal/pb/<group>/（package <group>pb）
+//   - 服务按契约推导出的 app 名落 apps/<app>/
+//
+// 没有旧的 apps/ 扫描兜底，也不再向 protocol/ 写任何 .toml。
 func generate(root string, verbose bool) error {
 	proj, err := projectForGen(root, verbose)
 	if err != nil {
 		return err
 	}
 	if len(proj.Protos) == 0 {
-		return errors.New("未找到协议：请在 configs/<group>/ 下放置契约")
+		return errors.New("未找到协议：请在 contracts/<group>/ 下放置契约")
 	}
 	if verbose {
 		fmt.Printf("[prism] module=%s protos=%d services=%d\n", proj.Module, len(proj.Protos), len(proj.Services))
@@ -76,32 +79,43 @@ func generate(root string, verbose bool) error {
 
 // writeNamespace 渲染 internal/gen 下的全局生成物。
 func writeNamespace(proj *Project, apiSet map[string]bool) error {
-	pSrc, err := render("prism.go.tmpl", newPrismVM(proj, apiSet))
-	if err != nil {
-		return err
+	// 全局门面收进各 app 的 internal/gen/p：它持有本 app 的 Out 句柄，
+	// 跨 app 只允许经 api 访问，放在根级会被隔离检查判为违规。
+	for _, s := range sortedServices(proj) {
+		src, err := render("prism.go.tmpl", newPrismVMFor(proj, apiSet, s.Name))
+		if err != nil {
+			return err
+		}
+		dir := filepath.Join(proj.Root, "apps", s.Name, "internal", "gen", "p")
+		if err := writeIfChanged(filepath.Join(dir, "prism.go"), src); err != nil {
+			return err
+		}
 	}
-	if err := writeIfChanged(filepath.Join(proj.Root, "internal", "gen", "p", "prism.go"), pSrc); err != nil {
-		return err
+	// 装配入口：每个 app 一个 apps/<app>/internal/bootstrap/run.go。
+	// 它必须与 controller/service/api 同处 apps/<app>/internal 包树，
+	// 因为 Go 的 internal 可见性限制不允许根级包 import 它们。
+	for _, s := range sortedServices(proj) {
+		runSrc, err := render("run.go.tmpl", newRunVMFor(proj, apiSet, s.Name))
+		if err != nil {
+			return err
+		}
+		if err := writeIfChanged(filepath.Join(proj.Root, "apps", s.Name, "internal", "bootstrap", "run.go"), runSrc); err != nil {
+			return err
+		}
 	}
-	runSrc, err := render("run.go.tmpl", newRunVM(proj, apiSet))
-	if err != nil {
-		return err
-	}
-	return writeIfChanged(filepath.Join(proj.Root, "internal", "gen", "app", "run.go"), runSrc)
+	return nil
 }
 
 // ensureScaffold 补齐仅首次生成的脚手架文件。
 func ensureScaffold(proj *Project) error {
-	if err := writeGeneratedTemplate(filepath.Join(proj.Root, "main.go"), "main.go.tmpl", newMainVM(proj)); err != nil {
-		return err
-	}
-	if err := writeCommon(proj); err != nil {
-		return err
-	}
-	// apps/<app>/app.go 是用户所有的装配壳：仅首次写入，之后不覆盖。
+	// 入口与装配壳落 apps/<app>/：main.go 极薄，只调用 internal/bootstrap。
 	for _, s := range sortedServices(proj) {
 		appDir := filepath.Join(proj.Root, "apps", s.Name)
-		if err := writeGeneratedTemplate(filepath.Join(appDir, "app.go"), "app.go.tmpl", newAppVM(proj, s)); err != nil {
+		if err := writeGeneratedTemplate(filepath.Join(appDir, "main.go"), "app_main.go.tmpl", newAppMainVM(proj, s)); err != nil {
+			return err
+		}
+		// app.go 是用户所有的生命周期壳：仅首次写入，之后不覆盖。
+		if err := writeGeneratedTemplate(filepath.Join(appDir, "internal", "app.go"), "app.go.tmpl", newAppVM(proj, s)); err != nil {
 			return err
 		}
 	}
@@ -136,9 +150,16 @@ func genProtoAPIs(proj *Project, p Proto, verbose bool) error {
 	}
 
 	apiFile := p.Name + "_prism.go"
+	// 双端协议把胶水拆到 server/client 子包，此时必须 import 消息包；
+	// 单端协议的胶水与消息同包，导入自己会形成 import cycle。
+	msgImport, msgAlias := "", ""
+	if len(roles) > 1 {
+		msgImport, msgAlias = protoImportPath(proj, p.Name), p.PkgName
+	}
 	if err := runGen(proj, genArgs{
 		Descriptor: fds, Route: p.Route, Role: strings.Join(roles, ","),
 		Out: p.ProtoDir, APIPkg: p.PkgName, APIFile: apiFile, Verbose: verbose,
+		MsgImport: msgImport, MsgAlias: msgAlias,
 	}); err != nil {
 		return fmt.Errorf("%s(%s): %w", p.Name, strings.Join(roles, ","), err)
 	}
@@ -153,8 +174,6 @@ func genProtoAPIs(proj *Project, p Proto, verbose bool) error {
 // descriptor 文件只是 glibc 层的一次中转：写到 os.TempDir，
 // 读完立刻删除，函数返回后磁盘上不再残留任何生成中间物。
 func runProtoc(proj *Project, p Proto) (*descriptorpb.FileDescriptorSet, error) {
-	// 先做 proto 级预检：protoc-gen-go 对缺 go_package 的报错很难懂，
-	// 且此时已产生部分产物。在这里拦住更直接。
 	if err := precheckProto(p); err != nil {
 		return nil, err
 	}
@@ -162,10 +181,15 @@ func runProtoc(proj *Project, p Proto) (*descriptorpb.FileDescriptorSet, error) 
 	descPath := filepath.Join(os.TempDir(), fmt.Sprintf("prism-%s-%d.desc", p.Name, os.Getpid()))
 	defer func() { _ = os.Remove(descPath) }()
 
+	// go_package 由 prism 统一决定为 <module>/internal/pb/<group>;<group>pb，
+	// 通过 protoc 的 M 映射注入：契约里的 .proto 不必手写 option go_package，
+	// 也不再受拼写/前缀错误影响。
+	mapping := p.Name + ".proto=" + protoImportPath(proj, p.Name) + ";" + p.PkgName
 	args := []string{
 		"-I", filepath.Dir(p.ProtoFile),
 		"--go_out=" + proj.Root,
 		"--go_opt=module=" + proj.Module,
+		"--go_opt=M" + mapping,
 		"--descriptor_set_out=" + descPath,
 		"--include_imports",
 		p.ProtoFile,
@@ -273,10 +297,11 @@ func genAppLayers(proj *Project, verbose bool) error {
 			Descriptor: fds,
 			Route:      pr.Route,
 			Role:       s.Role,
-			Out:        filepath.Join(proj.Root, "apps", s.Name),
+			// 四层目录落 apps/<app>/internal/，与 bootstrap/app.go 同属一个私有包树。
+			Out:        filepath.Join(proj.Root, "apps", s.Name, "internal"),
 			Layers:     true,
 			AppName:    s.Name,
-			AppPackage: appPkgName(filepath.Join(proj.Root, "apps", s.Name), s.Name),
+			AppPackage: appPkgName(filepath.Join(proj.Root, "apps", s.Name, "internal"), s.Name),
 			// 四层生成的 controller 需要胶水包里的 Cmd* 常量与 Handler 接口；
 			// 双端协议时胶水在子包，故用 ProtoRefOf 的结果。
 			ProtoImport: proj.ProtoRefOf(Service{Name: s.Name, Proto: pr.Name, Role: s.Role}).ImportPath,
@@ -289,7 +314,7 @@ func genAppLayers(proj *Project, verbose bool) error {
 			return fmt.Errorf("%s: 四层生成: %w", s.Name, err)
 		}
 		if verbose {
-			fmt.Printf("[prism] layers %s(%s) -> apps/%s\n", s.Name, s.Role, s.Name)
+			fmt.Printf("[prism] layers %s(%s) -> apps/%s/internal\n", s.Name, s.Role, s.Name)
 		}
 	}
 	return nil
@@ -323,21 +348,21 @@ func msgImportFor(proj *Project, pr Proto, s Service) string {
 	return proj.Module + "/apps/" + pr.Name + "/proto"
 }
 
-// projectForGen 读取 configs/ 契约并构建生成输入。
+// projectForGen 读取 contracts/ 契约并构建生成输入。
 //
-// configs/ 是唯一事实来源：旧版「扫描 apps/<svc>/proto」的兜底路径已移除，
+// contracts/ 是唯一事实来源：旧版「扫描 apps/<svc>/proto」的兜底路径已移除，
 // 没有契约就明确报错，而不是去猜目录结构。
 func projectForGen(root string, verbose bool) (*Project, error) {
-	cfgDir := filepath.Join(root, "configs")
+	cfgDir := filepath.Join(root, "contracts")
 	if !dirExists(cfgDir) {
-		return nil, fmt.Errorf("[gen:configs] 未找到契约目录 %s -> Hint: 新建 configs/<group>/ 并放入 <group>.proto 与 <group>.{server,client}.toml", cfgDir)
+		return nil, fmt.Errorf("[gen:contracts] 未找到契约目录 %s -> Hint: 新建 contracts/<group>/ 并放入 <group>.proto 与 <group>.{server,client}.toml", cfgDir)
 	}
 	specs, err := loadAppSpecs(cfgDir)
 	if err != nil {
 		return nil, err
 	}
 	if len(specs) == 0 {
-		return nil, fmt.Errorf("[gen:configs] %s 下没有任何 .toml 契约 -> Hint: 至少写一份 <group>.server.toml", cfgDir)
+		return nil, fmt.Errorf("[gen:contracts] %s 下没有任何 .toml 契约 -> Hint: 至少写一份 <group>.server.toml", cfgDir)
 	}
 	if err := validateAppSpecs(specs); err != nil {
 		return nil, err
@@ -347,22 +372,22 @@ func projectForGen(root string, verbose bool) (*Project, error) {
 		return nil, err
 	}
 	if verbose {
-		fmt.Printf("[prism] 从 configs/ 读取 %d 份契约\n", len(specs))
+		fmt.Printf("[prism] 从 contracts/ 读取 %d 份契约\n", len(specs))
 	}
 	return proj, nil
 }
 
-// precheckProto 在调用 protoc 之前检查 .proto 的必要声明。
+// protoImportPath 返回某协议消息包的 import 路径：<module>/internal/pb/<group>。
+func protoImportPath(proj *Project, group string) string {
+	return proj.Module + "/internal/pb/" + group
+}
+
+// precheckProto 在调用 protoc 之前做最小检查。
+//
+// go_package 不再要求手写（由 --go_opt=M 注入），但 proto 必须可读。
 func precheckProto(p Proto) error {
-	data, err := os.ReadFile(p.ProtoFile)
-	if err != nil {
+	if _, err := os.ReadFile(p.ProtoFile); err != nil {
 		return fmt.Errorf("[gen:proto] 读取 %s 失败: %w -> Hint: 检查文件权限与路径", p.ProtoFile, err)
-	}
-	src := string(data)
-	if !strings.Contains(src, "option go_package") {
-		return fmt.Errorf(
-			"[gen:proto] %s 缺少 option go_package -> Hint: 加上 option go_package = \"<module>/protocol/%s;%spb\"",
-			filepath.Base(p.ProtoFile), p.Name, p.Name)
 	}
 	return nil
 }

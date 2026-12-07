@@ -28,7 +28,9 @@ var (
 {{range .Handles}}
 // {{.TypeName}} 是服务 {{.Svc}} 的跨服句柄。
 type {{.TypeName}} struct {
+{{- if .PkgName}}
 	Out {{.PkgName}}.{{.OutType}}
+{{- end}}
 {{- if .Cache}}
 	Cache *cache.Cache
 {{- end}}

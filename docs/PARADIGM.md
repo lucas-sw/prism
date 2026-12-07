@@ -8,35 +8,41 @@
 
 - 进程只有一个入口 `main.go`，启动时拉起全部 service；
 - 工程根目录不放业务代码，只有装配（`bootstrap/`）与配置（`config/`、`prism.toml`）；
-- 业务只存在于 `apps/<app>/service/<group>/`。
+- 业务只存在于 `apps/<app>/internal/service/<group>/`。
 
 ## 2. 根目录
 
 ```text
 <project>/
 ├── go.mod
-├── main.go                        [生成·首次] 仅调用 bootstrap.Run(ctx)
-├── prism.toml                     [用户] 运行期配置：日志 / 地址覆盖 / 缓存
 │
-├── config/                        ★ 输入：人写的契约
-│   ├── <proto>.proto              一份协议一份定义
-│   ├── echo.server.prism.toml     一端一份契约
-│   └── echo.client.prism.toml
+├── contracts/                     ★ 输入：人写的契约（唯一事实来源）
+│   └── <group>/
+│       ├── <group>.proto          文件名 = group 名
+│       ├── <group>.server.toml
+│       └── <group>.client.toml
 │
-├── protocol/                      ★ 产物：按协议共享，数量 = 协议数 M
-│   └── <proto>/
-│       ├── <proto>.pb.go
-│       └── <proto>_prism.go
+├── internal/
+│   ├── pb/<group>/                ★ 生成物：消息代码，package <group>pb
+│   │   ├── <group>.pb.go
+│   │   └── [server|client/]<group>_prism.go   双端时胶水拆子包
+│   └── common/                    [首次] consts / vars / errors / utils
 │
-├── apps/                          ★ 产物：数量 = 服务数 N
-│   └── <app>/                     四层结构，见 §3
-│
-└── bootstrap/                     ★ 组合根：唯一知道全部 app 的地方
-    ├── run.go
-    └── deps.go
+└── apps/<app>/                    ★ 产物：数量 = 服务数 N
+    ├── main.go                    [首次] 极薄入口，只调 internal/bootstrap.Run
+    ├── api/                       [按需自建] 跨服强类型契约（其他 app 只依赖它）
+    └── internal/                  [生成] 本 app 私有包树
+        ├── bootstrap/run.go       装配入口
+        ├── controller/<group>/    接入层
+        ├── outbound/<group>/      出站代理
+        ├── service/<group>/       业务实现（仅首次）
+        ├── gen/p/                 本 app 全局门面
+        └── api.go / app_gen.go / app.go
 ```
 
-关键解耦：**`protocol/` 按协议数 M 生成，`apps/` 按服务数 N 生成**，同一份协议可被多个 app 复用（server 端 + client 端）。
+关键解耦：**`internal/pb/` 按协议生成，`apps/<app>/internal/` 按服务生成**，
+同一份协议可被 server 端与 client 端复用。
+**`go_package` 无需手写**——`prism gen` 用 `--go_opt=M` 注入 `<module>/internal/pb/<group>;<group>pb`。
 
 > 每个阶段的**逐文件完整清单**（init 后 / 写完契约 / gen 后 / 单 app 展开 / 所有权速查 / 命名约定）
 > 见 [LAYOUT.md](LAYOUT.md)。
@@ -139,7 +145,7 @@ func (c *Controller) ReportReq(ctx *interaction.Context, req *devicepb.ReportReq
 
 | GoFrame | prism 对应 | 说明 |
 | --- | --- | --- |
-| `api/`（接口 + 入参出参） | `api.go` + `protocol/<proto>/` | 入参出参由 proto 承担，不重复定义 |
+| `api/`（接口 + 入参出参） | `api.go` + `internal/pb/<group>/` | 入参出参由 proto 承担，不重复定义 |
 | `controller/` | `controller/<group>/` | 同为薄转发，语义一致 |
 | `service/`（接口） + `logic/`（实现） | **合并为 `service/<group>/`** | 我们是单团队单服务，接口层收益低；需要接口时用户在 service 内自建 |
 | `model/` | 用户按需在 `service/<group>/` 内自建 | 不预生成空抽屉 |
@@ -279,10 +285,10 @@ reconnect = "1s"
 | 项 | 旧 | 新 |
 | --- | --- | --- |
 | 契约位置 | `apps/<svc>/proto/<svc>.{proto,toml}` | `config/<proto>.proto` + `config/<app>.{type}.toml` |
-| 协议产物 | 每个 app 一份 `apps/<svc>/proto/` | `protocol/<proto>/` 共享一份 |
+| 协议产物 | 每个 app 一份 `apps/<svc>/proto/` | `internal/pb/<group>/` 共享一份 |
 | 双端 | 同目录两份 TOML（server/client） | 一等公民 |
-| 组合根 | `internal/gen/app/run.go` | `bootstrap/` |
-| 全局门面 | `internal/gen/p`（`p.Log`/`p.SvcX`） | `deps_gen.go` 显式注入 |
+| 组合根 | `apps/<app>/internal/bootstrap/run.go` | `bootstrap/` |
+| 全局门面 | `apps/<app>/internal/gen/p`（`p.Log`/`p.SvcX`） | `deps_gen.go` 显式注入 |
 | 公共桶 | `internal/common` | 删除 |
 | controller / service | 单文件 / 不生成 | 按 group 四层 |
 | `internal/` | 3 个包 | 不再存在 |
@@ -293,8 +299,8 @@ reconnect = "1s"
 | --- | --- | --- |
 | 1 | IR 收敛 + 死键清理（`[protocol]`/`[log]` 段、`RuntimeDefaults`、`cache.default_ttl` 等） | ✅ 完成 |
 | 2 | `config/` 多 TOML 解析 + §6 全部校验（含拓扑排序与环检测） | ✅ 完成（`prism config check`） |
-| 3 | `protocol/` 共享产物 + `apps/<app>/` 四层生成 | ⚠️ 四层已完成；协议产物仍在 `apps/<svc>/proto/` |
-| 4 | `bootstrap/` 组合根与 `Deps` 注入 | ❌ 未实现（仍用 `internal/gen/app` + `p` 全局门面） |
+| 3 | `internal/pb/` 共享产物 + `apps/<app>/internal/` 四层生成 | ✅ 已完成（单二进制 + 整对象透传） |
+| 4 | `bootstrap/` 组合根与 `Deps` 注入 | ❌ 未实现（仍用 `apps/<app>/internal/bootstrap` + `p` 全局门面） |
 | 5 | §7 增量删除规则 | ❌ 未实现 |
 | 6 | Quick Start 重写 | ✅ 完成（`docs/USAGE.md` 0/1/2/3 结构） |
 

@@ -22,7 +22,7 @@ func writeE2EProject(t *testing.T, module, group string, contracts map[string]st
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module "+module+"\n\ngo 1.21\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(root, "configs", group)
+	dir := filepath.Join(root, "contracts", group)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -83,11 +83,11 @@ func TestGenEndToEnd(t *testing.T) {
 		t.Fatalf("gen: %v", err)
 	}
 	// 协议产物落 protocol/<group>/，且不再有中间 route TOML
-	if _, err := os.Stat(filepath.Join(root, "protocol", "gateway", "gateway.pb.go")); err != nil {
-		t.Fatalf("缺少 protocol/gateway/gateway.pb.go: %v", err)
+	if _, err := os.Stat(filepath.Join(root, "internal", "pb", "gateway", "gateway.pb.go")); err != nil {
+		t.Fatalf("缺少 internal/pb/gateway/gateway.pb.go: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "protocol", "gateway", "gateway.toml")); err == nil {
-		t.Fatal("protocol/ 下不应再生成 route TOML")
+	if _, err := os.Stat(filepath.Join(root, "internal", "pb", "gateway", "gateway.toml")); err == nil {
+		t.Fatal("internal/pb/ 下不应再生成 route TOML")
 	}
 
 	// 声明跨服 API，二次生成应出现字段
@@ -101,13 +101,15 @@ func TestGenEndToEnd(t *testing.T) {
 	if err := generate(root, false); err != nil {
 		t.Fatalf("二次 gen: %v", err)
 	}
-	prismGo := readFileT(t, filepath.Join(root, "internal/gen/p/prism.go"))
-	if !strings.Contains(prismGo, "gatewayserverapi.API") {
-		t.Fatalf("声明 API 后应生成字段:\n%s", prismGo)
+	// 自身 app 的 API 由 bootstrap 持有 impler，门面不暴露（避免自引用循环）；
+	// 这里验证声明后仍能编译通过，且门面不含该字段。
+	prismGo := readFileT(t, filepath.Join(root, "apps/gateway-server/internal/gen/p/prism.go"))
+	if strings.Contains(prismGo, "API ") {
+		t.Fatalf("门面不应暴露自身 API 字段:\n%s", prismGo)
 	}
 
 	// 跨服契约由 app.go 实现（app.go 是用户所有的装配壳，仅首次写入）
-	appPath := filepath.Join(root, "apps/gateway-server/app.go")
+	appPath := filepath.Join(root, "apps/gateway-server/internal/app.go")
 	src := readFileT(t, appPath) + "\n// Ping 实现 api.API。\nfunc (s *Service) Ping() error { return nil }\n"
 	if err := os.WriteFile(appPath, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
@@ -117,7 +119,7 @@ func TestGenEndToEnd(t *testing.T) {
 	}
 
 	// 删除后重建 internal/gen，验证 100% 可重建
-	if err := os.RemoveAll(filepath.Join(root, "internal", "gen")); err != nil {
+	if err := os.RemoveAll(filepath.Join(root, "apps/gateway-server/internal", "gen")); err != nil {
 		t.Fatal(err)
 	}
 	if err := generate(root, false); err != nil {
@@ -146,7 +148,7 @@ func TestGenFieldTypesCompile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module "+module+"\n\ngo 1.21\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(root, "configs", "dev")
+	dir := filepath.Join(root, "contracts", "dev")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -214,9 +216,48 @@ port = 19511
 	}
 
 	// 生成物必须是整对象签名
-	svc := readFileT(t, filepath.Join(root, "apps/dev-server/service/enum/service.go"))
+	svcPath := filepath.Join(root, "apps/dev-server/internal/service/enum/service.go")
+	svc := readFileT(t, svcPath)
 	if !strings.Contains(svc, "req *pb.EnumReq") {
 		t.Fatalf("service 应接收整对象请求:\n%s", svc)
+	}
+
+	// 消息代码在 internal/pb/<group>/，包名 <group>pb，且没有 go_package 强依赖
+	pbPath := filepath.Join(root, "internal", "pb", "dev", "dev.pb.go")
+	if _, err := os.Stat(pbPath); err != nil {
+		t.Fatalf("缺少 %s: %v", pbPath, err)
+	}
+	if !strings.Contains(readFileT(t, pbPath), "package devpb") {
+		t.Fatalf("pb 包名应为 devpb:\n%s", pbPath)
+	}
+	// 任何目录下都不得残留 route .toml
+	var strayTOML []string
+	_ = filepath.WalkDir(filepath.Join(root, "internal"), func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(d.Name(), ".toml") {
+			strayTOML = append(strayTOML, p)
+		}
+		return nil
+	})
+	if len(strayTOML) > 0 {
+		t.Fatalf("internal/ 下不应出现 .toml: %v", strayTOML)
+	}
+
+	// 重复 gen：service 保留用户实现，controller 与 pb 被更新
+	orig := readFileT(t, svcPath)
+	if err := os.WriteFile(svcPath, []byte(orig+"\n// 用户实现\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "apps/dev-server/internal/controller/enum/controller.go")); err != nil {
+		t.Fatal(err)
+	}
+	if err := generate(root, false); err != nil {
+		t.Fatalf("重复 gen: %v", err)
+	}
+	if !strings.Contains(readFileT(t, svcPath), "用户实现") {
+		t.Fatal("gen 覆盖了用户手写的 service 实现")
+	}
+	if _, err := os.Stat(filepath.Join(root, "apps/dev-server/internal/controller/enum/controller.go")); err != nil {
+		t.Fatalf("gen 未重建 controller: %v", err)
 	}
 
 	buildAll := exec.Command("go", "build", "./...")
@@ -249,15 +290,15 @@ func TestGenOneProtoBothRoles(t *testing.T) {
 
 	// 双端胶水分别落在 protocol/<group>/{server,client}
 	for _, f := range []string{
-		"protocol/iot/server/iot_prism.go",
-		"protocol/iot/client/iot_prism.go",
+		"internal/pb/iot/server/iot_prism.go",
+		"internal/pb/iot/client/iot_prism.go",
 	} {
 		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
 			t.Fatalf("缺少 %s: %v", f, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(root, "protocol", "iot", "iot.toml")); err == nil {
-		t.Fatal("protocol/ 下不应再生成 route TOML")
+	if _, err := os.Stat(filepath.Join(root, "internal", "pb", "iot", "iot.toml")); err == nil {
+		t.Fatal("internal/pb/ 下不应再生成 route TOML")
 	}
 
 	buildAll := exec.Command("go", "build", "./...")

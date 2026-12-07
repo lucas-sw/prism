@@ -15,9 +15,9 @@
 | L2 分帧 | `pkg/frame` | 从帧体定位命令号与载荷，零拷贝 | 不 import protobuf |
 | L3 会话 | `pkg/session` | 连接、身份绑定、请求/应答配对、有序关闭 | 不反序列化业务消息 |
 | L4 交互 | `pkg/interaction` | `Context`、Pipeline、Egress、Scheduler、Hook | 不依赖装配与生成物 |
-| L5 生成 | `internal/gen`（由 `cmd/prism gen` 进程内调用） | descriptor + `configs/` 契约 → 协议胶水与装配层 | 纯代码生成，不联网、不起子进程 |
+| L5 生成 | `internal/gen`（由 `cmd/prism gen` 进程内调用） | descriptor + `contracts/` 契约 → 协议胶水与装配层 | 纯代码生成，不联网、不起子进程 |
 | L6 装配 | `pkg/assembly` | 配置 + 生成物 → `Runtime`（`Build` 不联网） | 网络副作用只在 `Start` |
-| L7 业务 | `apps/<svc>`、`internal/gen/app` | 业务处理与进程级装配 | 只依赖 L6 与生成的协议包 |
+| L7 业务 | `apps/<svc>`、`apps/<app>/internal/bootstrap` | 业务处理与进程级装配 | 只依赖 L6 与生成的协议包 |
 
 约束：**L(n) 只依赖 L(n-1)**，`archtest` 用 `go list -deps` 断言；
 `pkg/frame`、`pkg/session` 禁止 import protobuf（L2/L3 只处理字节）。
@@ -49,7 +49,7 @@
 
 ```text
 <project>/
-├── main.go                     # 入口：仅调用 internal/gen/app.Run(ctx)
+├── main.go                     # 入口：仅调用 apps/<app>/internal/bootstrap.Run(ctx)
 ├── prism.toml                  # 拓扑、端口、重连、缓存、日志
 │
 ├── apps/                       # 一个目录 = 一个自包含服务
@@ -79,7 +79,7 @@
 ## 单向依赖 DAG
 
 ```text
-main.go ─▶ internal/gen/app ─▶ apps/<svc>/** ─▶ internal/gen/p ─▶ apps/<svc>/{proto,api}
+main.go ─▶ apps/<app>/internal/bootstrap ─▶ apps/<svc>/** ─▶ apps/<app>/internal/gen/p ─▶ apps/<svc>/{proto,api}
                                     │                                     │
                                     └──────────▶ internal/common ◀────────┘
 ```
@@ -91,8 +91,8 @@ main.go ─▶ internal/gen/app ─▶ apps/<svc>/** ─▶ internal/gen/p ─�
 | 1 | `internal/common` 不得 import `apps/*` 或 `internal/gen/*` |
 | 2 | `apps/<svc>/proto` 只允许标准库、protobuf、`pkg/*` 与其他 `apps/*/proto` |
 | 3 | `apps/<svc>/api` 不得 import `internal/gen/*` 或 `apps/*` 业务包（允许 `apps/*/proto`、`internal/common`） |
-| 4 | `apps/<svc>` 业务层不得 import `internal/gen/app` 或其他服务业务包；跨服白名单 `apps/<other>/{proto,api}`；同服子包互引放行 |
-| 5 | `internal/gen/p` 不得 import `internal/gen/app` 或 `apps/*` 业务包（放行 `proto`/`api`） |
+| 4 | `apps/<svc>` 业务层不得 import `apps/<app>/internal/bootstrap` 或其他服务业务包；跨服白名单 `apps/<other>/{proto,api}`；同服子包互引放行 |
+| 5 | `apps/<app>/internal/gen/p` 不得 import `apps/<app>/internal/bootstrap` 或 `apps/*` 业务包（放行 `proto`/`api`） |
 
 ## 覆盖策略
 
@@ -119,7 +119,7 @@ reconnect = "100ms"   # "0" 关闭
 
 1. **首次拨号失败不致命**：Warn 后进入退避重连，直到对端就绪或 `ctx` 取消；
 2. 断线退避（×2，上限 5s）→ 拨通 → `OnReconnect` → 恢复周期任务；
-3. `internal/gen/app` 启动顺序：先同步启动全部 server，再并发启动 client。
+3. `apps/<app>/internal/bootstrap` 启动顺序：先同步启动全部 server，再并发启动 client。
 
 ## 观测
 

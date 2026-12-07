@@ -62,7 +62,7 @@ make verify-fast     # 本地快速迭代（跳过 example，约 30 秒）
 ```bash
 prism init verify -m example.com/verify
 cd verify
-# 写 configs/group/{group.proto, group.server.toml, group.client.toml}
+# 写 contracts/group/{group.proto, group.server.toml, group.client.toml}
 prism config check
 prism gen
 go build ./...
@@ -70,8 +70,8 @@ go build ./...
 
 并校验产物结构：
 
-- `protocol/<group>/server/<group>_prism.go` 存在
-- `protocol/<group>/client/<group>_prism.go` 存在
+- `internal/pb/<group>/server/<group>_prism.go` 存在
+- `internal/pb/<group>/client/<group>_prism.go` 存在
 - `apps/<group>-server/controller/<group>/` 存在
 - `apps/<group>-client/service/<group>/` 存在
 
@@ -87,14 +87,14 @@ go build ./...
 
 | 步骤 | 验证点 |
 | --- | --- |
-| 新增第二个协议 `configs/stat/` | `config check` 通过 |
-| | `gen` 产出 `protocol/stat/{server,client}/` |
+| 新增第二个协议 `contracts/stat/` | `config check` 通过 |
+| | `gen` 产出 `internal/pb/stat/{server,client}/` |
 | | 新服务目录 `apps/stat-server/` 出现 |
 | | 全仓仍可编译 |
 
 ### ⑦ 生成幂等性
 
-连续两次 `prism gen`，`protocol/`、`apps/`、`internal/` 下全部文件的 md5 必须一致。
+连续两次 `prism gen`，`internal/pb/`、`apps/`、`internal/` 下全部文件的 md5 必须一致。
 
 ### ⑧ Example 同步
 

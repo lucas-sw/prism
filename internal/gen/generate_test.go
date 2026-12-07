@@ -202,7 +202,7 @@ func TestGenTasksUseGroupInterface(t *testing.T) {
 	tasks := readFile(t, filepath.Join(out, "gen", "fixture", "client", "z_tasks.pb.go"))
 	for _, want := range []string{
 		"type TelemetryTasks interface {",
-		"BuildReportReq(ctx context.Context) (*fixture.ReportReq, error)",
+		"BuildReportReq(ctx context.Context) (*fixturepb.ReportReq, error)",
 		"func RegisterTelemetryTasks(svc Service, impl TelemetryTasks) []interaction.Task {",
 		"func (t *ReportReqTask) Interval() time.Duration",
 		"t.impl.BuildReportReq(c.Ctx())",
@@ -228,7 +228,7 @@ func TestGenServerToByClientID(t *testing.T) {
 	for _, want := range []string{
 		"func NewService(resolve func(string) interaction.Conn, eg *interaction.Egress) Service",
 		"To(clientID string) Service",
-		"PingReq(ctx context.Context, req *fixture.PingReq) (*fixture.PingAns, error)",
+		"PingReq(ctx context.Context, req *fixturepb.PingReq) (*fixturepb.PingAns, error)",
 		"a.resolver(a.target)",
 	} {
 		if !strings.Contains(svc, want) {

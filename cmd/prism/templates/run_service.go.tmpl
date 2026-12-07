@@ -25,16 +25,16 @@
 {{- else}}
 	{{.Var}}Out := {{.ProtoPkg}}.NewClientService({{.Var}}RT.ClientConn(), {{.Var}}RT.Egress())
 {{- end}}
-	{{.Var}}Inst := {{.SvcPkg}}.New({{.Var}}Out)
+	{{.Var}}Inst := {{.AppPkg}}.New({{.Var}}Out)
 {{- if .Cache}}
 	{{.Var}}Cache := cache.New(
 		cache.WithShards(cfg.Services["{{.Name}}"].CacheShards),
 		cache.WithMaxEntries(cfg.Services["{{.Name}}"].CacheMax),
 		cache.WithTTL(parseCacheTTL(cfg.Services["{{.Name}}"].Cache)),
 	)
-	handles.{{.FieldName}} = &p.{{.TypeName}}{Out: {{.Var}}Out, Cache: {{.Var}}Cache{{if .API}}, API: {{.Var}}Inst{{end}}}
+	handles.{{.FieldName}} = &genp.{{.TypeName}}{Out: {{.Var}}Out, Cache: {{.Var}}Cache}
 {{- else}}
-	handles.{{.FieldName}} = &p.{{.TypeName}}{Out: {{.Var}}Out{{if .API}}, API: {{.Var}}Inst{{end}}}
+	handles.{{.FieldName}} = &genp.{{.TypeName}}{Out: {{.Var}}Out}
 {{- end}}
 	runs = append(runs, serviceRun{
 		name: "{{.Name}}", runtime: {{.Var}}RT, handlers: {{.Var}}Inst.Handlers(),

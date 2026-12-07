@@ -28,9 +28,9 @@ type scaffoldFile struct {
 // 两者必须共用同一份计划：init 决定写入哪些文件，gen 补齐同一批文件；
 // 任何一边单独增删文件都会让「init 之后能直接 gen」的假设失效。
 func scaffoldPlan(proj *Project) []scaffoldFile {
-	files := []scaffoldFile{
-		{rel: "main.go", tmpl: "main.go.tmpl", data: newMainVM(proj)},
-	}
+	// 根目录不再放 main.go：入口落在各 app 的 apps/<app>/main.go，
+	// 由 gen 在知道 app 列表后补齐（见 ensureScaffold）。
+	files := []scaffoldFile{}
 	pages := []struct{ rel, tmpl string }{
 		{"internal/common/consts.go", "common_consts.go.tmpl"},
 		{"internal/common/vars.go", "common_vars.go.tmpl"},

@@ -54,8 +54,8 @@ func TestConfigsModeGenBuild(t *testing.T) {
 		t.Fatal("gen 后不应出现 prism.toml")
 	}
 	// 协议产物应落在 protocol/<name>/
-	if _, err := os.Stat(filepath.Join(root, "protocol", "dev", "dev.pb.go")); err != nil {
-		t.Fatalf("缺少 protocol/dev/dev.pb.go: %v", err)
+	if _, err := os.Stat(filepath.Join(root, "internal", "pb", "dev", "dev.pb.go")); err != nil {
+		t.Fatalf("缺少 internal/pb/dev/dev.pb.go: %v", err)
 	}
 
 	// go mod tidy + go build（使用独立的构建缓存，避免与其它测试争用）

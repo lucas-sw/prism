@@ -49,6 +49,17 @@ type ServiceConfig struct {
 	CacheShards int    `toml:"cache_shards"`
 }
 
+// AppName 返回本工程的 app 名（一个二进制只装配一个 app）。
+//
+// 取按名称排序后的第一个服务；空工程返回空串。
+func (p *Project) AppName() string {
+	svcs := sortedServices(p)
+	if len(svcs) == 0 {
+		return ""
+	}
+	return svcs[0].Name
+}
+
 // Proto 是一个协议目录（apps/<name>/proto）。
 type Proto struct {
 	Name      string

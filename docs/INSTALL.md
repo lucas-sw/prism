@@ -174,7 +174,7 @@ replace github.com/lucas-sw/prism => ../prism
 
 ```bash
 prism init myservice -m example.com/myservice   # go.mod / main.go / internal/common
-# 写 configs/myservice/ 三件套（proto + server.toml + client.toml）
+# 写 contracts/myservice/ 三件套（proto + server.toml + client.toml）
 prism gen                                       # protoc + 协议胶水 + 四层目录 + internal/gen 装配层
 ```
 
@@ -183,8 +183,8 @@ prism gen                                       # protoc + 协议胶水 + 四层
 ```text
 myservice/
 ├── main.go                 app.MustRun(ctx)
-├── configs/myservice/      ★ 唯一契约来源：.proto + .server.toml + .client.toml
-├── protocol/myservice/     ★ 生成物：myservice.pb.go + 胶水（不含任何 .toml）
+├── contracts/myservice/      ★ 唯一契约来源：.proto + .server.toml + .client.toml
+├── internal/pb/myservice/  ★ 生成物：myservice.pb.go + 胶水（不含任何 .toml）
 ├── apps/myservice-server/
 │   ├── app.go              装配壳（仅首次写入，之后归用户）
 │   ├── api.go / app_gen.go 生成物
@@ -198,7 +198,7 @@ myservice/
 编写业务只需改两处：
 
 ```bash
-vim configs/myservice/myservice.proto                  # 消息定义
+vim contracts/myservice/myservice.proto                  # 消息定义
 vim apps/myservice-server/service/<group>/service.go   # 处理逻辑（日志用 p.Log）
 prism gen && go run .
 ```

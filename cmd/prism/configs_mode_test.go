@@ -17,7 +17,7 @@ import (
 func writeConfigsProject(t *testing.T, group, protoBody string) string {
 	t.Helper()
 	root := t.TempDir()
-	dir := filepath.Join(root, "configs", group)
+	dir := filepath.Join(root, "contracts", group)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func legalProto(group string) string {
 func TestConfigsModeNoPrismTOML(t *testing.T) {
 	root := writeConfigsProject(t, "dev", legalProto("dev"))
 
-	proj, err := projectFromConfig(root, filepath.Join(root, "configs"))
+	proj, err := projectFromConfig(root, filepath.Join(root, "contracts"))
 	if err != nil {
 		t.Fatal(err)
 	}

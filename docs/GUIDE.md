@@ -20,25 +20,24 @@ go get github.com/lucas-sw/prism@v0.1.0-opss.3
 go run .
 ```
 
-## 二、你要写的只有三个文件
+## 二、你要写的只有 contracts/ 下的几份契约
 
 ```text
-configs/<group>/
+contracts/<group>/
 ├── <group>.proto          消息定义（含可选的 Packet 信封）
 ├── <group>.server.toml    server 端：port + 命令表
 └── <group>.client.toml    client 端：port + target + 命令表
 ```
 
-`<group>` 是你的 **service 名**，随便起（合法 Go 包名即可，如 `device`、`board`、`session`）。
+`<group>` 是你的 **service 名**，同时也是 `.proto` 的文件名（`<group>.proto`），合法 Go 包名即可（如 `device`、`board`、`session`）。
 
 ### 最小示例
 
-**`configs/device/device.proto`**
+**`contracts/device/device.proto`**
 
 ```proto
 syntax = "proto3";
 package device;
-option go_package = "example.com/mydemo/protocol/device;devicepb";
 
 message LoginReq { string client_id = 1; }
 message LoginAns { bool ok = 1; }
@@ -46,7 +45,7 @@ message ReportReq { string device_id = 1; double temp_c = 2; }
 message ReportAns { bool accepted = 1; }
 ```
 
-**`configs/device/device.server.toml`**
+**`contracts/device/device.server.toml`**
 
 ```toml
 port = 19400
@@ -69,7 +68,7 @@ resp_cmd  = 0x90
 resp_msg  = "ReportAns"
 ```
 
-**`configs/device/device.client.toml`** — 与 server 相同，只多一行：
+**`contracts/device/device.client.toml`** — 与 server 相同，只多一行：
 
 ```toml
 port   = 19400

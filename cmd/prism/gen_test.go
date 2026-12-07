@@ -27,12 +27,11 @@ func TestRenderNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prismGo := readFileT(t, filepath.Join(root, "internal/gen/p/prism.go"))
-	if !strings.Contains(prismGo, "API   ceisapi.API") && !strings.Contains(prismGo, "API ceisapi.API") {
-		t.Fatalf("ceis Handle 应有 API 字段:\n%s", prismGo)
-	}
-	if strings.Contains(prismGo, "ogcpapi.API") {
-		t.Fatal("未声明接口的服务不应有 API 字段")
+	prismGo := readFileT(t, filepath.Join(root, "apps/ceis/internal/gen/p/prism.go"))
+	// 自身 API 由 bootstrap 持有 impler，门面不暴露（避免自引用循环）；
+	// 其他 app 声明的接口才进入门面。
+	if strings.Contains(prismGo, "API ") {
+		t.Fatalf("门面不应暴露自身 API 字段:\n%s", prismGo)
 	}
 	if !strings.Contains(prismGo, "Cache *cache.Cache") {
 		t.Fatal("开启 cache 的服务应暴露 Cache")
@@ -44,15 +43,15 @@ func TestRenderNamespace(t *testing.T) {
 		t.Fatal("p 层不应再使用 sync.Once")
 	}
 
-	runGo := readFileT(t, filepath.Join(root, "internal/gen/app/run.go"))
-	if !strings.Contains(runGo, "API: rCeisInst") {
-		t.Fatalf("run.go 应注入 API 实现（四层布局下 Service 即 API）:\n%s", runGo)
+	runGo := readFileT(t, filepath.Join(root, "apps/ceis/internal/bootstrap/run.go"))
+	if !strings.Contains(runGo, "genp.Ceis") {
+		t.Fatalf("bootstrap 应通过门面注入本 app 句柄:\n%s", runGo)
 	}
 	if strings.Contains(runGo, `Framing: "cmd16"`) {
 		t.Fatal("生成代码不应写死 framing")
 	}
-	if !strings.Contains(runGo, `"example.com/demo/internal/gen/p"`) {
-		t.Fatal("run.go 应引用 internal/gen/p")
+	if !strings.Contains(runGo, `"example.com/demo/apps/ceis/internal/gen/p"`) {
+		t.Fatal("run.go 应引用本 app 的门面 internal/gen/p")
 	}
 }
 
@@ -72,18 +71,22 @@ func TestWriteIdempotent(t *testing.T) {
 	if err := ensureScaffold(proj); err != nil {
 		t.Fatal(err)
 	}
+	if err := writeCommon(proj); err != nil {
+		t.Fatal(err)
+	}
 
 	// 首次生成物快照
 	snap := map[string]string{}
 	for _, f := range []string{
-		"internal/gen/p/prism.go", "internal/gen/app/run.go",
-		"main.go", "internal/common/consts.go",
+		"apps/ceis/internal/gen/p/prism.go", "apps/ceis/internal/bootstrap/run.go",
+		"internal/common/consts.go", "apps/ceis/internal/app.go",
 	} {
 		snap[f] = readFileT(t, filepath.Join(root, f))
 	}
 
-	// 模拟用户改 main.go：ensureScaffold 不得覆盖。
-	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte(snap["main.go"]+"\n// 用户自定义\n"), 0o644); err != nil {
+	// 模拟用户改 app.go：ensureScaffold 不得覆盖。
+	appPath := filepath.Join(root, "apps/ceis/internal/app.go")
+	if err := os.WriteFile(appPath, []byte(snap["apps/ceis/internal/app.go"]+"\n// 用户自定义\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -97,12 +100,12 @@ func TestWriteIdempotent(t *testing.T) {
 	}
 
 	// 本测试只覆盖 ensureScaffold + writeNamespace 的幂等性，不涉及四层生成。
-	for _, f := range []string{"internal/gen/p/prism.go", "internal/gen/app/run.go", "internal/common/consts.go"} {
+	for _, f := range []string{"apps/ceis/internal/gen/p/prism.go", "apps/ceis/internal/bootstrap/run.go", "internal/common/consts.go"} {
 		if got := readFileT(t, filepath.Join(root, f)); got != snap[f] {
 			t.Fatalf("%s 生成不稳定", f)
 		}
 	}
-	if got := readFileT(t, filepath.Join(root, "main.go")); !strings.Contains(got, "用户自定义") {
+	if got := readFileT(t, appPath); !strings.Contains(got, "用户自定义") {
 		t.Fatal("ensureScaffold 覆盖了用户文件")
 	}
 }

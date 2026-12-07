@@ -224,7 +224,16 @@ func genAPIOnly(p *Protocol, roles []string, outDir string, opts GenOptions, ver
 	if opts.APISubPkg != "" {
 		selfPath = "" // 不要剔除消息包 import
 		msgAlias = p.PkgName
-		msgImport = p.PkgPath
+		// 消息包路径由 CLI 给出（<module>/internal/pb/<group>），
+		// p.PkgPath 来自 descriptor 的 go_package，可能为空。
+		if opts.APIMsgImport != "" {
+			msgImport = opts.APIMsgImport
+		} else {
+			msgImport = p.PkgPath
+		}
+		if msgImport == "" {
+			return fmt.Errorf("[gen:api-only] 双端协议缺少消息包 import -> Hint: 由 prism gen 传入 -api-msg-import")
+		}
 	}
 	content := mergeRoleFiles(files, mergeOptions{
 		Pkg: pkg, Role: role, SelfPath: selfPath, MsgPkg: p.PkgName,

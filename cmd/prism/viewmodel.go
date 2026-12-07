@@ -21,6 +21,12 @@ type tomlVM struct {
 }
 
 // appVM 渲染 apps/<svc>/app.go。
+// appMainVM 是 apps/<app>/main.go 模板的视图。
+type appMainVM struct {
+	Module string
+	Svc    string
+}
+
 type appVM struct {
 	Module, Svc, Pkg, ProtoPath, ProtoPkg, ProtoImport, OutType string
 	// MsgImport/MsgPkg 非空表示胶水在子包：消息类型需从消息包导入。
@@ -56,7 +62,10 @@ type serviceRunVM struct {
 
 // runVM 渲染 internal/gen/app/run.go。
 type runVM struct {
-	Module           string
+	Module string
+	// App 是本 app 名：bootstrap 通过 <module>/apps/<App>/internal 引用同包装配壳。
+	App              string
+	AppPkg           string
 	HasCache         bool
 	NeedsInteraction bool
 	// ConfigsMode 为 true 时运行期配置取自契约，不再依赖 prism.toml。
@@ -114,9 +123,25 @@ func newAppVM(proj *Project, s Service) appVM {
 	}
 }
 
+// newAppMainVM 构造 apps/<app>/main.go 的视图：极薄入口，只调 bootstrap.Run。
+func newAppMainVM(proj *Project, s Service) appMainVM {
+	return appMainVM{Module: proj.Module, Svc: s.Name}
+}
+
 // newPrismVM 构造 internal/gen/p/prism.go 视图。
 func newPrismVM(proj *Project, apiSet map[string]bool) prismVM {
-	vm := prismVM{HasCache: hasCache(proj)}
+	return newPrismVMFor(proj, apiSet, proj.AppName())
+}
+
+// newPrismVMFor 为指定 app 构造门面视图：只持有本 app 的 Out 句柄，
+// 跨 app 的能力必须经 apps/<other>/internal 的 api，否则违反隔离红线。
+func newPrismVMFor(proj *Project, apiSet map[string]bool, app string) prismVM {
+	vm := prismVM{}
+	for _, s := range proj.Services {
+		if s.Name == app && s.Cache {
+			vm.HasCache = true
+		}
+	}
 	seen := map[string]bool{}
 	addImport := func(pkgName, importPath string, into *[]importVM) {
 		if seen[importPath] {
@@ -126,45 +151,100 @@ func newPrismVM(proj *Project, apiSet map[string]bool) prismVM {
 		*into = append(*into, importVM{PkgName: pkgName, ImportPath: importPath})
 	}
 	for _, s := range sortedServices(proj) {
-		if s.SeparateGlue {
+		if s.Name != app {
 			continue
 		}
 		ref := proj.ProtoRefOf(s)
 		addImport(ref.PkgName, ref.ImportPath, &vm.Protos)
 	}
 	for _, s := range sortedServices(proj) {
-		if !s.SeparateGlue {
+		if s.Name != app {
+			// 跨 app：只暴露它声明的 api 契约（强类型能力，不含 Out 句柄）。
+			if !apiSet[s.Name] {
+				continue
+			}
+			pkg := pkgOf(s.Name)
+			vm.APIs = append(vm.APIs, importVM{
+				PkgName: pkg, ImportPath: proj.Module + "/apps/" + s.Name + "/api",
+			})
+			vm.Handles = append(vm.Handles, handleVM{
+				Svc: s.Name, FieldName: goExported(s.Name), VarName: s.SvcVar(),
+				TypeName: s.HandleType(), API: true, APIPkg: pkg,
+			})
 			continue
 		}
-		ref := proj.ProtoRefOf(s)
-		addImport(ref.PkgName, ref.ImportPath, &vm.Protos)
-	}
-	for _, s := range sortedServices(proj) {
 		ref := proj.ProtoRefOf(s)
 		h := handleVM{
 			Svc: s.Name, FieldName: goExported(s.Name), VarName: s.SvcVar(),
 			TypeName: s.HandleType(), PkgName: ref.PkgName,
 			OutType: outTypeOf(s.Role), Cache: s.Cache, API: apiSet[s.Name],
 		}
-		if h.API {
-			h.APIPkg = pkgOf(s.Name) + "api"
-			vm.APIs = append(vm.APIs, importVM{
-				PkgName: h.APIPkg, ImportPath: proj.Module + "/apps/" + s.Name + "/api",
-			})
-		}
+		// 自身 app 的 API 由 bootstrap 直接持有 impler，门面不重复暴露，
+		// 否则 apps/<app>/internal/gen/p 会 import 自己的父包形成循环依赖。
+		h.API = false
 		vm.Handles = append(vm.Handles, h)
 	}
 	return vm
 }
 
 // newRunVM 构造 internal/gen/app/run.go 视图。
+// newRunVMFor 为指定 app 构造 bootstrap 视图：只装配该 app。
+func newRunVMFor(proj *Project, apiSet map[string]bool, app string) runVM {
+	vm := newRunVM(proj, apiSet)
+	vm.App = app
+	vm.AppPkg = appPkgName(filepath.Join(proj.Root, "apps", app, "internal"), app)
+	vm.Defaults = nil
+	vm.Protos = nil
+	vm.Services = nil
+	vm.HasCache = false
+	seen := map[string]bool{}
+	addImport := func(pkgName, importPath string, into *[]importVM) {
+		if seen[importPath] {
+			return
+		}
+		seen[importPath] = true
+		*into = append(*into, importVM{PkgName: pkgName, ImportPath: importPath})
+	}
+	for _, s := range sortedServices(proj) {
+		if s.Name != app {
+			continue
+		}
+		if proj.ConfigsMode {
+			vm.Defaults = append(vm.Defaults, serviceDefaultVM{Name: s.Name, Addr: s.Addr, ClientID: s.Name + "-001"})
+		}
+		ref := proj.ProtoRefOf(s)
+		addImport(ref.PkgName, ref.ImportPath, &vm.Protos)
+		if s.Cache {
+			vm.HasCache = true
+		}
+		vm.Services = append(vm.Services, serviceRunVM{
+			Module: proj.Module,
+			Name:   s.Name, Role: s.Role, Var: "r" + goExported(s.Name),
+			SvcPkg: "svc" + goExported(s.Name), ProtoPkg: ref.PkgName,
+			AppPkg:    vm.AppPkg,
+			FieldName: goExported(s.Name), TypeName: s.HandleType(),
+			Server: s.Role == "server", Cache: s.Cache,
+			HasTransport: projHasTransport(proj, s.Proto),
+			API:          apiSet[s.Name], Fatal: s.Role == "server",
+		})
+	}
+	return vm
+}
+
 func newRunVM(proj *Project, apiSet map[string]bool) runVM {
 	vm := runVM{
-		Module: proj.Module, HasCache: hasCache(proj), NeedsInteraction: true,
+		Module: proj.Module, App: proj.AppName(),
+		AppPkg:   appPkgName(filepath.Join(proj.Root, "apps", proj.AppName(), "internal"), proj.AppName()),
+		HasCache: hasCache(proj), NeedsInteraction: true,
 		ConfigsMode: proj.ConfigsMode,
 	}
+	// 一个二进制只装配一个 app：bootstrap 只构建本 app。
+	own := proj.AppName()
 	if proj.ConfigsMode {
 		for _, s := range sortedServices(proj) {
+			if s.Name != own {
+				continue
+			}
 			vm.Defaults = append(vm.Defaults, serviceDefaultVM{
 				Name: s.Name, Addr: s.Addr, ClientID: s.Name + "-001",
 			})
@@ -179,25 +259,23 @@ func newRunVM(proj *Project, apiSet map[string]bool) runVM {
 		vm.Protos = append(vm.Protos, importVM{PkgName: pkgName, ImportPath: importPath})
 	}
 	for _, s := range sortedServices(proj) {
-		if s.SeparateGlue {
+		if s.Name != own {
 			continue
 		}
 		ref := proj.ProtoRefOf(s)
 		addImport(ref.PkgName, ref.ImportPath)
 	}
+
 	for _, s := range sortedServices(proj) {
-		ref := proj.ProtoRefOf(s)
-		addImport(ref.PkgName, ref.ImportPath)
-		// 各 app 的装配壳：run.go 需要它来取 EnvelopeCodec。
-		addImport(appPkgName(filepath.Join(proj.Root, "apps", s.Name), s.Name), proj.Module+"/apps/"+s.Name)
-	}
-	for _, s := range sortedServices(proj) {
+		if s.Name != own {
+			continue
+		}
 		ref := proj.ProtoRefOf(s)
 		vm.Services = append(vm.Services, serviceRunVM{
 			Module: proj.Module,
 			Name:   s.Name, Role: s.Role, Var: "r" + goExported(s.Name),
 			SvcPkg: "svc" + goExported(s.Name), ProtoPkg: ref.PkgName,
-			AppPkg:    appPkgName(filepath.Join(proj.Root, "apps", s.Name), s.Name),
+			AppPkg:    appPkgName(filepath.Join(proj.Root, "apps", s.Name, "internal"), s.Name),
 			FieldName: goExported(s.Name), TypeName: s.HandleType(),
 			Server: s.Role == "server", Cache: s.Cache,
 			HasTransport: projHasTransport(proj, s.Proto),

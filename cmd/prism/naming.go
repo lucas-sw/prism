@@ -22,7 +22,9 @@ func goExported(s string) string {
 
 // pkgNameOf 把服务名转为合法 Go 包名。
 func pkgNameOf(name string) string {
-	return strings.ReplaceAll(strings.ToLower(name), "-", "")
+	s := strings.ToLower(name)
+	s = strings.ReplaceAll(s, "-", "")
+	return strings.ReplaceAll(s, "_", "")
 }
 
 // protoPkg 返回协议生成包名，如 ceis -> ceispb、iot-core -> iotcorepb。
