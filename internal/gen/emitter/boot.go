@@ -280,7 +280,11 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 		g.L("\t\t\treq := &%s.%s{", pb, r.Req)
 		for _, f := range stringFields(e.descFor(svc), r.Req) {
 			if r.Bind != "" && strings.EqualFold(f, r.Bind) {
-				g.L("\t\t\t\t%s: %s,", ir.GoIdent(f), quote(clientID(svc)))
+				val := r.BindValue
+				if val == "" {
+					val = clientID(svc)
+				}
+				g.L("\t\t\t\t%s: %s,", ir.GoIdent(f), quote(val))
 				continue
 			}
 			if !descriptiveField(f) {

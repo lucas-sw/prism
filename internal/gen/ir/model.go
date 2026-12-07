@@ -155,8 +155,10 @@ type Route struct {
 	HasCmd  bool
 	RespCmd uint32
 	HasResp bool
-	// Bind 是登录绑定字段。
+	// Bind 是登录绑定的身份字段（key）。
 	Bind string
+	// BindValue 是该字段在客户端发送时填入的值；空表示用本端 ClientID。
+	BindValue string
 	// Interval 是周期发送间隔；0 表示非周期。
 	Interval time.Duration
 	// Handler 是该路由归属的 handler 文件名（来自契约 handler 键）。

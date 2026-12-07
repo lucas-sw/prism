@@ -194,12 +194,13 @@ func normalizeRoute(path string, i int, raw RawRoute) (Route, error) {
 	}
 
 	r := Route{
-		Name:    raw.Name,
-		From:    from,
-		Req:     raw.Req,
-		Resp:    raw.Resp,
-		Bind:    raw.Bind,
-		Handler: raw.Handler,
+		Name:      raw.Name,
+		From:      from,
+		Req:       raw.Req,
+		Resp:      raw.Resp,
+		Bind:      raw.Bind,
+		BindValue: raw.BindValue,
+		Handler:   raw.Handler,
 	}
 	if r.Name == "" {
 		r.Name = strings.TrimSuffix(raw.Req, "Req")
@@ -232,6 +233,9 @@ func normalizeRoute(path string, i int, raw RawRoute) (Route, error) {
 			return Route{}, fmt.Errorf("[ir:route] %s: 第 %d 条 interval = %q 非法 -> Hint: 如 \"10s\"", rel(path), i+1, raw.Interval)
 		}
 		r.Interval = d
+	}
+	if r.BindValue != "" && r.Bind == "" {
+		return Route{}, fmt.Errorf("[ir:route] %s: 第 %d 条声明了 bind_value 但没有 bind -> Hint: 先写 bind = \"字段名\"", rel(path), i+1)
 	}
 	if r.Bind != "" && from != RoleClient {
 		return Route{}, fmt.Errorf("[ir:route] %s: 第 %d 条声明了 bind 但 from = %q -> Hint: 登录绑定只能由 client 发起", rel(path), i+1, raw.From)
