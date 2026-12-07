@@ -3,7 +3,7 @@
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 模块路径 `github.com/lucas-sw/prism`，托管于内网 GitLab。
 
-## [v0.1.0] - 2026-12-07
+## [v0.0.2] - 2026-12-07
 
 ### 新增
 

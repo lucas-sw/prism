@@ -9,7 +9,7 @@ import (
 // version 由构建时通过 -ldflags -X 注入（见 Makefile 与 docs/RELEASE.md）。
 // 未注入时回退到本值，用于 `go install` 等无法传 ldflags 的场景。
 var (
-	version = "0.1.0"
+	version = "0.0.2"
 	// commit 与 buildTime 同样由构建注入，缺省为空。
 	commit    = ""
 	buildTime = ""

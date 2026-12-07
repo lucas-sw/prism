@@ -110,7 +110,7 @@ func scaffoldInit(root, module string) error {
 	fmt.Println("         <group>.client.toml   client 命令表 + port + target")
 	fmt.Println("       或：prism add <service> --role=server   改用 apps/ 布局")
 	fmt.Println("    2) prism gen                            生成协议胶水与四层目录")
-	fmt.Println("    3) go get github.com/lucas-sw/prism@v0.1.0   解析 prism 依赖（首次）")
+	fmt.Println("    3) go get github.com/lucas-sw/prism@v0.0.2   解析 prism 依赖（首次）")
 	fmt.Println("    4) prism doc web                        打开文档 http://127.0.0.1:8099")
 	fmt.Println("    5) go run .                             启动")
 	return nil
@@ -155,7 +155,7 @@ require (
 )
 
 // prism 依赖由 go get 解析（仓库未打 tag，不能写死版本）：
-//   go get github.com/lucas-sw/prism@v0.1.0
+//   go get github.com/lucas-sw/prism@v0.0.2
 `, module)
 }
 
