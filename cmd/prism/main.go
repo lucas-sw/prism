@@ -84,12 +84,27 @@ func usage() {
 
 // cmdInit 初始化工程骨架。
 func cmdInit(args []string) int {
-	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "用法: prism init <module>")
+	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	dir := fs.String("dir", ".", "目标工程目录（默认当前目录）")
+	protoPath := fs.String("proto", "", "指定 configs 下的 proto 文件（默认自动扫描）")
+	tomlPath := fs.String("toml", "", "指定 configs 下的 toml 契约（默认自动扫描）")
+	module := fs.String("module", "", "Go 模块路径（默认取目录名）")
+	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if err := scaffoldInit(".", args[0]); err != nil {
-		fmt.Fprintln(os.Stderr, "init 失败:", err)
+	// 兼容旧用法：prism init <module>
+	if fs.NArg() > 0 && *module == "" {
+		*module = fs.Arg(0)
+	}
+
+	opt := initOptions{
+		Root:   *dir,
+		Module: *module,
+		Proto:  *protoPath,
+		TOML:   *tomlPath,
+	}
+	if err := runInit(opt); err != nil {
+		fmt.Fprintln(os.Stderr, "✗ init 失败:", err)
 		return 1
 	}
 	return 0

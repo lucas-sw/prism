@@ -15,7 +15,7 @@ import (
 //   - 输出真实目标目录的绝对路径，明确告诉用户工程创建在哪里；
 //   - 已存在 go.mod 时以文件中的 module 为准，并如实报告「已存在 / 跳过」，
 //     不再无条件谎报「已初始化」。
-func scaffoldInit(root, module string) error {
+func scaffoldInit(root, module string, hasContracts bool) error {
 	if module == "" {
 		return fmt.Errorf("module 不能为空")
 	}
@@ -59,9 +59,6 @@ func scaffoldInit(root, module string) error {
 	if err := writeGeneratedTemplate(filepath.Join(root, "main.go"), "main.go.tmpl", newMainVM(&Project{Module: module})); err != nil {
 		return err
 	}
-	if err := writeIfMissing(filepath.Join(root, "prism.toml"), []byte(initialPrismTOML)); err != nil {
-		return err
-	}
 	proj := &Project{Root: root, Module: module}
 	if err := writeCommon(proj); err != nil {
 		return err
@@ -83,7 +80,7 @@ func scaffoldInit(root, module string) error {
 	}
 	fmt.Println()
 	fmt.Println("  已创建：")
-	fmt.Println("    go.mod / main.go / prism.toml")
+	fmt.Println("    go.mod / main.go")
 	fmt.Println("    internal/common/{consts,vars,errors,utils}.go")
 	fmt.Println("    apps/                                    ← 服务将放在这里")
 	switch {
@@ -104,6 +101,13 @@ func scaffoldInit(root, module string) error {
 	}
 	fmt.Println()
 	fmt.Println("  下一步：")
+	if hasContracts {
+		fmt.Println("    1) prism gen                            生成协议胶水与四层目录")
+		fmt.Println("    2) go mod tidy                          拉取依赖")
+		fmt.Println("    3) go get github.com/lucas-sw/prism@v0.1.1   解析 prism 依赖（首次）")
+		fmt.Println("    4) prism run                            启动")
+		return nil
+	}
 	fmt.Println("    1) 在 configs/<group>/ 下写三个文件（推荐）：")
 	fmt.Println("         <group>.proto          消息定义")
 	fmt.Println("         <group>.server.toml   server 命令表 + port")
@@ -305,19 +309,6 @@ func registerDerivedService(root, name, base, role, addr string) error {
 	return writeFile(path, []byte(content+b.String()))
 }
 
-// initialPrismTOML 是工程级运行期配置模板。
-const initialPrismTOML = `# 运行期配置：日志与各服务地址。服务条目由 prism gen 维护，可按需修改。
-
-[log]
-level = "info"
-
-# 每个服务一节；派生实例用 proto = "<base>" 复用协议
-# [services.ceis]
-# listen = "127.0.0.1:19100"
-# timeout = 5
-# cache = "10m"
-`
-
 // ensurePrismTOML 为缺失的服务补上运行期配置条目，不覆盖已有值。
 func ensurePrismTOML(proj *Project) error {
 	path := filepath.Join(proj.Root, "prism.toml")
@@ -326,6 +317,10 @@ func ensurePrismTOML(proj *Project) error {
 		return err
 	}
 	existing := string(data)
+	if existing == "" {
+		// 首次创建：写一个最小可用的头部，[log] 缺省为 info。
+		existing = "# 运行期配置：日志与各服务地址。\n\n[log]\nlevel = \"info\"\n"
+	}
 	changed := false
 	for _, s := range sortedServices(proj) {
 		if hasTOMLSection(existing, "services."+s.Name) {

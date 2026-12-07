@@ -151,6 +151,8 @@ func cmdDocExport(dir string) int {
 // 顺序即导航顺序：先上手，再概念，最后参考。
 func docPages() []docPage {
 	return []docPage{
+		{"GUIDE.md", "用户指南（先看这个）"},
+		{"TOML.md", "TOML 关键字"},
 		{"USAGE.md", "使用手册（主文档）"},
 		{"INSTALL.md", "安装"},
 		{"CLI.md", "命令参考"},

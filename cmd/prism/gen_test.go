@@ -137,7 +137,7 @@ func TestGenEndToEnd(t *testing.T) {
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	root := t.TempDir()
-	if err := scaffoldInit(root, "example.com/e2e"); err != nil {
+	if err := scaffoldInit(root, "example.com/e2e", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := scaffoldAdd(root, "gateway", "server", true, "127.0.0.1:19500", ""); err != nil {
@@ -217,7 +217,7 @@ func TestGenOneProtoBothRoles(t *testing.T) {
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	root := t.TempDir()
-	if err := scaffoldInit(root, "example.com/dual"); err != nil {
+	if err := scaffoldInit(root, "example.com/dual", false); err != nil {
 		t.Fatal(err)
 	}
 	// 一个协议 + 两个服务：基础 server，派生 client

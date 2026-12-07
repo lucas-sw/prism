@@ -78,12 +78,8 @@ blue "④ 小白流程：从零跑通（configs 布局）"
 D="$WORK/demo"
 mkdir -p "$D/configs/group"
 cd "$D"
-if "$ROOT/.bin/prism" init example.com/verify >/dev/null 2>&1; then
-  ok "prism init"
-else
-  bad "prism init"
-fi
 
+# 先写契约，再 init —— 这是新的标准流程。
 cat > configs/group/group.proto <<'EOF'
 syntax = "proto3";
 package group;
@@ -137,6 +133,9 @@ req_msg   = "ReportReq"
 resp_cmd  = 0x90
 resp_msg  = "ReportAns"
 EOF
+
+step "prism init（从已有 configs）"  "$ROOT/.bin/prism" init -module example.com/verify
+step "init 不生成空 prism.toml"     test ! -f prism.toml
 
 step "prism config check"      "$ROOT/.bin/prism" config check
 step "prism gen"               "$ROOT/.bin/prism" gen

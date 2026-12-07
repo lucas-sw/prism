@@ -44,7 +44,7 @@ func TestProxyConfigRoundTrip(t *testing.T) {
 func TestScaffoldInitDefaultUsesGitHub(t *testing.T) {
 	isolateConfig(t)
 	root := t.TempDir()
-	if err := scaffoldInit(root, "example.com/demo"); err != nil {
+	if err := scaffoldInit(root, "example.com/demo", false); err != nil {
 		t.Fatal(err)
 	}
 	gomod := readFileT(t, filepath.Join(root, "go.mod"))
@@ -69,7 +69,7 @@ func TestScaffoldInitUsesProxyReplace(t *testing.T) {
 	}
 
 	root := t.TempDir()
-	if err := scaffoldInit(root, "example.com/demo"); err != nil {
+	if err := scaffoldInit(root, "example.com/demo", false); err != nil {
 		t.Fatal(err)
 	}
 	gomod := readFileT(t, filepath.Join(root, "go.mod"))
@@ -86,7 +86,7 @@ func TestScaffoldInitProxyURLDoesNotWriteReplace(t *testing.T) {
 	}
 
 	root := t.TempDir()
-	if err := scaffoldInit(root, "example.com/demo"); err != nil {
+	if err := scaffoldInit(root, "example.com/demo", false); err != nil {
 		t.Fatal(err)
 	}
 	gomod := readFileT(t, filepath.Join(root, "go.mod"))

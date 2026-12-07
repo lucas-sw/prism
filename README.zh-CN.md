@@ -250,6 +250,8 @@ demo/
 
 | 文档 | 内容 |
 | --- | --- |
+| [docs/GUIDE.md](docs/GUIDE.md) | **用户指南**：五分钟跑通、四个场景、组合速查 |
+| [docs/TOML.md](docs/TOML.md) | **TOML 关键字教程**：契约与运行期配置逐项说明 |
 | [docs/USAGE.md](docs/USAGE.md) | **主文档**：0.Quickstart / 1.简介 / 2.关键字含义 / 3.Usage 逐场景操作 |
 | [docs/INSTALL.md](docs/INSTALL.md) | 安装 `prism` / `protoc` / `protoc-gen-go` / `protoc-gen-prism` |
 | [docs/CLI.md](docs/CLI.md) | `init` / `add` / `gen` / `check` / `proxy` / `doctor` 命令参考 |

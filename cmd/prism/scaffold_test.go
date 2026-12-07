@@ -35,11 +35,11 @@ func readFileT(t *testing.T, path string) string {
 // TestScaffoldInit 验证 init 产物与「不预生成空抽屉」。
 func TestScaffoldInit(t *testing.T) {
 	root := t.TempDir()
-	if err := scaffoldInit(root, "example.com/demo"); err != nil {
+	if err := scaffoldInit(root, "example.com/demo", false); err != nil {
 		t.Fatal(err)
 	}
 	for _, f := range []string{
-		"go.mod", "main.go", "prism.toml",
+		"go.mod", "main.go",
 		"internal/common/consts.go", "internal/common/vars.go",
 		"internal/common/errors.go", "internal/common/utils.go",
 	} {
@@ -59,7 +59,7 @@ func TestScaffoldInit(t *testing.T) {
 // TestScaffoldAddServer 验证普通服务生成 app.go / controller.go / proto。
 func TestScaffoldAddServer(t *testing.T) {
 	root := t.TempDir()
-	if err := scaffoldInit(root, "example.com/demo"); err != nil {
+	if err := scaffoldInit(root, "example.com/demo", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := scaffoldAdd(root, "ceis", "server", true, "127.0.0.1:19100", ""); err != nil {
@@ -92,7 +92,7 @@ func TestScaffoldAddServer(t *testing.T) {
 // TestScaffoldAddDerived 验证派生实例只生成 app.go/controller。
 func TestScaffoldAddDerived(t *testing.T) {
 	root := t.TempDir()
-	if err := scaffoldInit(root, "example.com/demo"); err != nil {
+	if err := scaffoldInit(root, "example.com/demo", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := scaffoldAdd(root, "cloud", "client", false, "127.0.0.1:19200", ""); err != nil {
@@ -117,7 +117,7 @@ func TestScaffoldAddDerived(t *testing.T) {
 // 根 prism.toml 的运行期配置，而不是被静默丢弃成默认 19000。
 func TestEnsurePrismTOMLUsesContractAddr(t *testing.T) {
 	root := t.TempDir()
-	if err := scaffoldInit(root, "example.com/demo"); err != nil {
+	if err := scaffoldInit(root, "example.com/demo", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := scaffoldAdd(root, "ceis", "server", false, "127.0.0.1:19100", ""); err != nil {
