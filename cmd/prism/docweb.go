@@ -41,6 +41,7 @@ type docPage struct {
 // cmdDoc 实现 `prism doc` 子命令。
 func cmdDoc(args []string) int {
 	if len(args) == 0 {
+		// 裸 `prism doc` 直接启动服务，与 `prism doc web` 等价。
 		return cmdDocWeb(nil)
 	}
 	switch args[0] {
@@ -52,8 +53,11 @@ func cmdDoc(args []string) int {
 			return 2
 		}
 		return cmdDocExport(args[1])
+	case "-h", "--help", "help":
+		fmt.Print(docUsage)
+		return 0
 	}
-	fmt.Fprintln(os.Stderr, "用法: prism doc web [-addr 127.0.0.1:8099] | prism doc export <目录>")
+	fmt.Print(docUsage)
 	return 2
 }
 
