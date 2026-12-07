@@ -281,3 +281,36 @@ func TestCreateIfMissingPolicy(t *testing.T) {
 		}
 	}
 }
+
+// TestTransportPerEnd 锁定 R4：同一 proto 的两端各自使用契约声明的传输。
+//
+// 历史缺陷：旧 pickTransport 只取「第一个配置了 transport 的端」，
+// 两端被压成同一个值，且胜出方取决于文件名字典序。
+func TestTransportPerEnd(t *testing.T) {
+	srv := svc(ir.RoleServer, "cmd16")
+	srv.Scheme = "tcp"
+	srv.Routes = []ir.Route{route("Ping", ir.RoleClient, false, 0x01, 0x81)}
+
+	cli := svc(ir.RoleClient, "cmd16")
+	cli.Scheme = "udp"
+	cli.Routes = []ir.Route{route("Ping", ir.RoleClient, false, 0x01, 0x81)}
+
+	p := &ir.Project{
+		Module:   "example.com/demo",
+		Services: []ir.Service{srv, cli},
+		Protos:   []string{"/p/echo.proto"},
+	}
+	boot := emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
+
+	srvRun, cliRun := boot["gen/boot/echo_server/run.go"], boot["gen/boot/echo_client/run.go"]
+	if !strings.Contains(srvRun, `transportFor("tcp")`) || !strings.Contains(srvRun, `wirerFor("tcp", "cmd16")`) {
+		t.Fatalf("server 应使用 tcp:\n%s", srvRun)
+	}
+	if !strings.Contains(cliRun, `transportFor("udp")`) || !strings.Contains(cliRun, `wirerFor("udp", "cmd16")`) {
+		t.Fatalf("client 应使用 udp，不得被 server 覆盖:\n%s", cliRun)
+	}
+	// UDP 必须走一报文一帧，不能套长度前缀。
+	if !strings.Contains(cliRun, "UnsizedDatagramWirer") {
+		t.Fatalf("UDP 应使用 UnsizedDatagramWirer:\n%s", cliRun)
+	}
+}

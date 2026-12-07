@@ -227,14 +227,16 @@ resp    = "PingAns"
 req_cmd = 0x10
 resp_cmd = 0x90
 name    = "Ping"
-interval = "1s"
+interval = "500ms"
 `,
 	}))
 	prepare(t, root, "example.com/c2c16")
 
 	out := runOnce(t, root, 3*time.Second)
-	if !strings.Contains(out, `"msg":"reply"`) {
-		t.Fatalf("未收到应答:\n%s", out)
+	// R5 运行时守卫：interval=500ms，3 秒内至少调度两次。
+	// 只断言「有一次应答」会放过「任务注册了但从不调度」。
+	if n := strings.Count(out, `"msg":"reply"`); n < 2 {
+		t.Fatalf("周期任务应至少调度 2 次（interval=1s，运行 3s），实际 %d 次:\n%s", n, out)
 	}
 	if !strings.Contains(out, "ping@") {
 		t.Fatalf("应答载荷未回显:\n%s", out)

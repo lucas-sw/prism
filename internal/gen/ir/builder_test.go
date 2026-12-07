@@ -256,3 +256,56 @@ interval = "3s"
 		t.Fatalf("interval 解析错误: %v", p.Services[0].Routes[0].Interval)
 	}
 }
+
+// TestDuplicateReqCmdRejected 锁定 R3：重复 req_cmd 必须报错，不能静默丢弃。
+//
+// 历史缺陷：旧 buildRoute 用 seen[ReqCmd] 先到先得并 continue，
+// 后声明的同号命令无声消失，gen 仍 exit 0。
+func TestDuplicateReqCmdRejected(t *testing.T) {
+	root := project(t, map[string]string{
+		"proto/echo/echo.proto": basicProto,
+		"proto/echo/echo.server.toml": `
+listen = "tcp://127.0.0.1:1"
+[[route]]
+from    = "client"
+req     = "PingReq"
+req_cmd = 0x02
+[[route]]
+from    = "client"
+req     = "PingAns"
+req_cmd = 0x02
+`,
+	})
+	_, err := ir.Build(root)
+	if err == nil {
+		t.Fatal("重复 req_cmd 必须报错，不能静默丢弃")
+	}
+	if !strings.Contains(err.Error(), "重复") {
+		t.Fatalf("错误应指明命令号重复，得到 %v", err)
+	}
+}
+
+// TestDuplicateRespCmdRejected 锁定同一缺陷的应答侧。
+func TestDuplicateRespCmdRejected(t *testing.T) {
+	root := project(t, map[string]string{
+		"proto/echo/echo.proto": basicProto,
+		"proto/echo/echo.server.toml": `
+listen = "tcp://127.0.0.1:1"
+[[route]]
+from     = "client"
+req      = "PingReq"
+resp     = "PingAns"
+req_cmd  = 0x01
+resp_cmd = 0x81
+[[route]]
+from     = "client"
+req      = "PingAns"
+resp     = "PingReq"
+req_cmd  = 0x02
+resp_cmd = 0x81
+`,
+	})
+	if _, err := ir.Build(root); err == nil || !strings.Contains(err.Error(), "重复") {
+		t.Fatalf("重复 resp_cmd 应报错，得到 %v", err)
+	}
+}
