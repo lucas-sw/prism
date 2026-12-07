@@ -5,6 +5,7 @@
 ## 快速开始
 
 ```bash
+prism proxy /path/to/prism                       # 可选：指定 prism 模块来源（默认 GitHub）
 prism init example.com/demo                     # go.mod / main.go / prism.toml / internal/common
 prism add ceis --role=server --cache --addr=127.0.0.1:19100
 prism add ogcp --role=client --addr=127.0.0.1:19100
@@ -15,6 +16,19 @@ prism gen                                       # 协议胶水 + internal/gen �
 prism check                                     # 只跑 5 条隔离红线
 go run .
 ```
+
+## `prism proxy`：prism 自身模块来源
+
+不内置任何第三方代理地址，默认从 GitHub（`github.com/lucas-sw/prism`）获取。
+
+| 用法 | 效果 |
+| --- | --- |
+| `prism proxy` | 显示当前设置与配置文件路径 |
+| `prism proxy <本地目录>` | 该目录须含 `go.mod`；`prism init` 会写入 `replace` |
+| `prism proxy <http(s) 地址>` | 视为 Go 模块代理，由 `GOPROXY` 拉取，不写 `replace` |
+| `prism proxy --unset` | 清除设置，恢复默认 GitHub |
+
+配置保存在 `~/.config/prism/config.toml`（用户级，遵循 `XDG_CONFIG_HOME`）。
 
 ## 生成结构
 

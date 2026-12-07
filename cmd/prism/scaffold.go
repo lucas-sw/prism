@@ -36,13 +36,22 @@ func scaffoldInit(root, module string) error {
 		}
 	}
 
-	// go.mod：内网或尚未发布到 proxy 时，require 的 v0.1.0 无法下载，
-	// 直接构建会报 "TLS handshake" / "unknown revision"。若能定位到本机
-	// prism 源码，就在首次生成时写入 replace，避免用户被这一步卡住。
+	// go.mod 的 prism 模块来源由 `prism proxy` 决定：
+	//   - 未设置：默认 GitHub（不写 replace）
+	//   - 本地目录：写入 replace，适合内网离线
+	//   - 模块代理地址：保持 require，由 GOPROXY 负责拉取
+	// 这里刻意不内置任何具体代理地址。
 	goMod := []byte(goModTemplate(module))
-	replaceDir := prismSourceDir()
-	if replaceDir != "" {
-		goMod = append(goMod, []byte("\n// 内网/未发布场景：直接使用本地 prism 源码\nreplace github.com/lucas-sw/prism => "+replaceDir+"\n")...)
+	proxySrc, proxyErr := loadProxy()
+	if proxyErr != nil {
+		fmt.Fprintf(os.Stderr, "! 读取 proxy 配置失败（按默认 GitHub 处理）：%v\n", proxyErr)
+		proxySrc = ""
+	}
+	switch {
+	case proxySrc == "":
+		// 默认 GitHub，不需要 replace
+	case isLocalDir(proxySrc):
+		goMod = append(goMod, []byte("\n// 由 `prism proxy` 指定：使用本地 prism 源码\nreplace github.com/lucas-sw/prism => "+proxySrc+"\n")...)
 	}
 	if err := writeIfMissing(filepath.Join(root, "go.mod"), goMod); err != nil {
 		return err
@@ -73,10 +82,21 @@ func scaffoldInit(root, module string) error {
 	fmt.Println("    go.mod / main.go / prism.toml")
 	fmt.Println("    internal/common/{consts,vars,errors,utils}.go")
 	fmt.Println("    apps/                                    ← 服务将放在这里")
-	if replaceDir != "" {
+	switch {
+	case proxySrc == "":
 		fmt.Println()
-		fmt.Printf("  依赖：go.mod 已写入 replace → %s\n", replaceDir)
-		fmt.Println("        （内网无法访问模块代理时必需，路径变了要同步改）")
+		fmt.Println("  模块来源：默认 GitHub（github.com/lucas-sw/prism）")
+		if local := prismSourceDir(); local != "" {
+			fmt.Printf("            如需离线可用：prism proxy %s\n", local)
+		}
+	case isLocalDir(proxySrc):
+		fmt.Println()
+		fmt.Printf("  模块来源：go.mod 已写入 replace → %s\n", proxySrc)
+		fmt.Println("            （由 prism proxy 指定；路径变了要重新设置）")
+	default:
+		fmt.Println()
+		fmt.Printf("  模块来源：%s\n", proxySrc)
+		fmt.Printf("            请确认 go 使用该代理：go env -w GOPROXY=%s\n", proxySrc)
 	}
 	fmt.Println()
 	fmt.Println("  下一步：")

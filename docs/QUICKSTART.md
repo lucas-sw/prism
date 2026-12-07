@@ -48,20 +48,35 @@ sudo apt install -y protobuf-compiler     # Ubuntu/Debian
 go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.31.0
 ```
 
-### 依赖代理
+### 模块来源：`prism proxy`
 
-内网一般无法直连 `proxy.golang.org`。任选其一：
+prism 自身是一个 Go 模块。**默认从 GitHub 获取**（`github.com/lucas-sw/prism`），
+内网环境下请用 `prism proxy` 指定你们自己的来源，prism 不会内置任何第三方代理地址。
 
 ```bash
-# 方式 A：可访问的公共代理
-go env -w GOPROXY=https://goproxy.cn,direct
+# 查看当前设置
+prism proxy
 
-# 方式 B：公司内部代理（把地址换成你们自己的）
-go env -w GOPROXY=http://goproxy.intra.example.com,direct GONOSUMDB=*
+# 内网离线：指向本机的 prism 源码目录（最常用）
+prism proxy /home/you/workspace/prism
 
-# 方式 C：完全离线，使用 vendor
-#   （在有网机器上 go mod vendor，把 vendor/ 一起带进来，构建时加 -mod=vendor）
+# 有内部 Go 模块代理：填写代理地址
+prism proxy http://goproxy.<你们的内网域名>
+
+# 清除设置，恢复默认（GitHub）
+prism proxy --unset
 ```
+
+设置后 `prism init` 的行为：
+
+| `prism proxy` 取值 | `go.mod` 表现 |
+| --- | --- |
+| 未设置（默认） | 只写 `require github.com/lucas-sw/prism`，从 GitHub 拉取 |
+| 本地目录 | 额外写入 `replace ... => <该目录>`，完全离线可用 |
+| http(s) 代理地址 | 不写 `replace`，由 `GOPROXY` 负责拉取 |
+
+> 配置存在 `~/.config/prism/config.toml`（可用 `XDG_CONFIG_HOME` 改变位置），
+> 属于当前用户，不影响其他项目。
 
 ---
 
@@ -97,26 +112,35 @@ prism doctor
 
 ## 第 3 步：创建工程
 
+> 内网环境下，先在第 0 节用 `prism proxy /path/to/prism` 指定本机源码，
+> 否则 `go.mod` 会去 GitHub 拉取 prism 模块而失败。
+
 ```bash
 mkdir -p ~/workspace/gateway && cd ~/workspace/gateway
 prism init example.com/gateway
 ```
 
-输出会告诉你工程建在哪、以及下一步做什么：
+输出会告诉你工程建在哪、模块来源是什么、以及下一步做什么：
 
 ```
 ✓ 已初始化工程 example.com/gateway
   位置    /home/you/workspace/gateway
 
-  依赖：go.mod 已写入 replace → /home/you/workspace/prism
-        （内网无法访问模块代理时必需，路径变了要同步改）
+  模块来源：go.mod 已写入 replace → /home/you/workspace/prism
+            （由 prism proxy 指定；路径变了要重新设置）
 ```
 
-> **关于 `replace`**：`go.mod` 里 `require github.com/lucas-sw/prism v0.1.0`
-> 这个版本并不存在，内网也拉不到。`prism init` 会自动写入
-> `replace github.com/lucas-sw/prism => <你的 prism 源码目录>`。
-> 如果 prism 源码换了位置，记得同步改这一行，否则构建会报
-> `TLS handshake` 或 `unknown revision v0.1.0`。
+**关于 `replace`**：
+
+| 情况 | 结果 |
+| --- | --- |
+| 没设置 `prism proxy` | 不写 replace，从 GitHub 拉取 `github.com/lucas-sw/prism` |
+| 设置为本地目录 | 写入 `replace github.com/lucas-sw/prism => <目录>`，离线可用 |
+| 设置为 http(s) 代理 | 不写 replace，需要 `GOPROXY` 指向该代理 |
+
+如果 prism 源码换了位置，重新执行一次 `prism proxy <新路径>` 即可。
+若构建报 `TLS handshake` 或 `unknown revision v0.1.0`，说明当前是默认来源且
+拉不到 GitHub，用 `prism proxy` 指到本地源码就能解决。
 
 ## 第 4 步：添加服务
 
@@ -597,7 +621,7 @@ go run ./cmd/probe
 | `initiator must be client or server` | `initiator` 写错 | 只能填 `client` / `server` |
 | `seq_field must be integer` / `bind_field must be string` | 字段类型不符 | 换类型正确的字段，或改 proto 字段类型 |
 | `protoc-gen-prism: command not found` | `.bin` 不在 PATH | `export PATH="$PWD/.bin:$PATH"` |
-| `TLS handshake` / `unknown revision v0.1.0` | 模块拉不到 prism | 在 `go.mod` 加 `replace github.com/lucas-sw/prism => <prism源码目录>` |
+| `TLS handshake` / `unknown revision v0.1.0` | 默认从 GitHub 拉取 prism 模块失败 | `prism proxy <prism源码目录>`，再重新 `prism init`；或手工加 `replace` |
 | `unknown field HeartbeatS` / `undefined: HeartbeatReq` | 改了 proto，但 controller 里还有旧方法 | 删掉或改写旧方法 |
 | 端口被占用 | 多个服务用了同一个端口 | 改根 `prism.toml` 里的 `listen` |
 

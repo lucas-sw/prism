@@ -142,10 +142,15 @@ cd your-project
 go get github.com/lucas-sw/prism@latest
 ```
 
-或者本地开发时用 `replace` 指向克隆目录：
+或者本地开发时用 `replace` 指向克隆目录（推荐直接让 prism 帮你写）：
+
+```bash
+prism proxy /path/to/prism     # 之后 prism init 会自动写入 replace
+```
+
+等价的 `go.mod`：
 
 ```go
-// go.mod
 require github.com/lucas-sw/prism v0.0.0
 
 replace github.com/lucas-sw/prism => ../prism
@@ -205,7 +210,15 @@ protoc 找不到插件。确认：
 
 ### `go: module github.com/lucas-sw/prism: unrecognized import path`
 
-`@latest` 需要模块已发布到 Go proxy。未发布时用本地克隆 + `replace`：
+默认来源是 GitHub；内网拉不到时用 `prism proxy` 指定本地源码或内部模块代理：
+
+```bash
+prism proxy /path/to/prism              # 本地源码，offline 可用
+# 或
+prism proxy http://goproxy.<内网域名>     # 内部模块代理
+```
+
+然后重新 `prism init` 生成工程。等价的 `go.mod` 写法：
 
 ```go
 replace github.com/lucas-sw/prism => ../prism

@@ -72,8 +72,8 @@ explain_go_install_failure() {
   # 判定顺序很重要：HTTP 状态码与认证类信号比「网络」信号更具体，
   # 必须排在前面——例如 404 日志里也含 proxy.golang.org，否则会被误判为网络问题。
   if has "$log" 'disabled by GOPROXY=off'; then
-    dim "    → 当前 GOPROXY=off，无法解析模块。恢复代理后重试："
-    dim "        go env -w GOPROXY=https://goproxy.cn,direct"
+    dim "    → 当前 GOPROXY=off，无法解析模块。恢复为你们的模块代理后重试："
+    dim "        go env -w GOPROXY=<你的模块代理>,direct"
   elif has "$log" 'unknown revision|no matching versions'; then
     dim "    → 目标版本在仓库中不存在（检查 PRISM_VERSION 或该 tag 是否已推送）。"
   elif has "$log" '\b(404|410)\b|not found: module|reading .*@v/.*: '; then
@@ -84,8 +84,8 @@ explain_go_install_failure() {
     dim "    → git 认证失败（仓库可能为私有）。确认凭据可用，或改用 HTTPS + token："
     dim "        git config --global url.\"https://<token>@github.com/\".insteadOf git@github.com:"
   elif has "$log" 'i/o timeout|connection refused|no such host|TLS handshake|proxyconnect|dial tcp|sum.golang.org'; then
-    dim "    → 网络无法访问 Go proxy / sumdb，这是国内环境最常见的原因。换镜像后重试："
-    dim "        go env -w GOPROXY=https://goproxy.cn,direct GOSUMDB=sum.golang.org"
+    dim "    → 网络无法访问 Go proxy / sumdb，这是内网环境最常见的原因。配置可用的模块代理后重试："
+    dim "        go env -w GOPROXY=<你的模块代理>,direct"
     dim "        curl -fsSL https://raw.githubusercontent.com/lucas-sw/prism/main/scripts/install.sh | bash"
   else
     dim "    → 未识别的原因，请保留上面的原始输出排查。"
