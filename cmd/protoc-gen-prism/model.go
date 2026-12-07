@@ -255,7 +255,7 @@ func loadRouteTable(path string) (*routeTable, error) {
 			keys = append(keys, k.String())
 		}
 		if len(keys) > 0 {
-			return nil, fmt.Errorf("prism/gen: config %s: unknown keys %v", path, keys)
+			return nil, unknownKeysError(path, keys)
 		}
 	}
 	return &rt, nil

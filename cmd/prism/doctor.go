@@ -40,7 +40,7 @@ func checks() []check {
 		{
 			name:     "protoc",
 			required: true,
-			hint:     "安装 protobuf 编译器：brew install protobuf / apt install protobuf-compiler",
+			hint:     "安装 protobuf 编译器（需 >= 3.3.0）：brew install protobuf / apt install protobuf-compiler",
 			probe: func() (string, error) {
 				out, err := exec.Command("protoc", "--version").Output()
 				if err != nil {
@@ -195,9 +195,13 @@ func probeHTTP(u string) error {
 }
 
 // 版本下限：只声明最低要求，不限制上限。
+// 版本下限：只声明最低要求，不限制上限。取值来自实测，不是拍脑袋：
+//   - protoc 3.3.0：--go_opt 自 3.3 引入，3.2.0 及以下报 "Unknown flag: --go_opt"
+//   - protoc-gen-go v1.31.0：与 go.mod 的 protobuf runtime 对齐
+//   - go 1.21：log/slog 自 1.21 引入
 const (
 	minGoVersion      = "1.21"
-	minProtocVersion  = "3.21"
+	minProtocVersion  = "3.3"
 	minProtocGenGoVer = "v1.31.0"
 )
 

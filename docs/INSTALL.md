@@ -73,7 +73,7 @@ sudo apt install -y protobuf-compiler
 验证：
 
 ```bash
-protoc --version    # libprotoc 3.21.x 或更高
+protoc --version    # libprotoc 3.3.0 或更高
 ```
 
 ### 3. 安装 protoc-gen-go
@@ -117,7 +117,7 @@ prism doctor
 prism doctor  (darwin/arm64, go go1.21.5)
 
   ✓ go                     go version go1.21.5 darwin/arm64
-  ✓ protoc                 libprotoc 3.21.12
+  ✓ protoc                 libprotoc 3.19.4
   ✓ protoc-gen-go          /Users/you/go/bin/protoc-gen-go
   ✓ protoc-gen-prism       /Users/you/go/bin/protoc-gen-prism
   ✓ prism 模块来源             默认 GitHub (github.com/lucas-sw/prism)
@@ -257,7 +257,7 @@ lsof -i :9000        # 找到进程
 | 组件 | 最低版本 | 必需 | 用途 |
 | --- | --- | --- | --- |
 | Go | 1.21 | ✅ | 编译框架与业务 |
-| protoc | 3.21 | ✅ | 编译 proto |
+| protoc | 3.3 | ✅ | 编译 proto（`--go_opt` 自 3.3 引入） |
 | protoc-gen-go | 1.31 | ✅ | 生成消息代码 |
 | protoc-gen-prism | latest | ✅ | 生成协议胶水 |
 | make | 任意 | 可选 | 简化构建命令 |

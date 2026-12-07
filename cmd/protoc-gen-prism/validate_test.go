@@ -188,16 +188,16 @@ func TestValidatePeriodicRequiresClientInitiator(t *testing.T) {
 	}
 }
 
-// TestProtoSyntaxMin 验证 proto 语法下限：只接受 proto3。
+// TestRequireProto3 验证只接受 proto3（语义互斥，非版本下限）。
 // 注意 proto2 的 descriptor 不写 syntax 字段，空值必须视为 proto2。
 func TestProtoSyntaxMin(t *testing.T) {
 	for _, syntax := range []string{"proto3"} {
-		if err := protoSyntaxMin(syntax); err != nil {
+		if err := requireProto3(syntax); err != nil {
 			t.Fatalf("%q 应被接受: %v", syntax, err)
 		}
 	}
 	for _, syntax := range []string{"", "proto2", "proto4"} {
-		err := protoSyntaxMin(syntax)
+		err := requireProto3(syntax)
 		if err == nil {
 			t.Fatalf("%q 应被拒绝", syntax)
 		}
@@ -221,5 +221,44 @@ func TestValidateRejectsProto2(t *testing.T) {
 	p.Syntax = "proto3"
 	if err := validate(p); err != nil {
 		t.Fatalf("proto3 应通过: %v", err)
+	}
+}
+
+// TestUnknownKeysSuggestion 验证未知键报错会给出就近拼写建议。
+func TestUnknownKeysSuggestion(t *testing.T) {
+	err := unknownKeysError("device.toml", []string{"prism.frameing", "command.req_cmdd", "totally_unrelated_xyz"})
+	if err == nil {
+		t.Fatal("应返回错误")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "是否想写 prism.framing") {
+		t.Fatalf("应建议 prism.framing，得到: %s", msg)
+	}
+	if !strings.Contains(msg, "是否想写 command.req_cmd") {
+		t.Fatalf("应建议 command.req_cmd，得到: %s", msg)
+	}
+	if !strings.Contains(msg, "Hint:") {
+		t.Fatalf("应包含 Hint: %s", msg)
+	}
+	if strings.Contains(msg, "totally_unrelated_xyz（") {
+		t.Fatalf("无关键不应给出错误建议: %s", msg)
+	}
+}
+
+// TestEditDistance 验证编辑距离实现。
+func TestEditDistance(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"framing", "framing", 0},
+		{"frameing", "framing", 1},
+		{"req_cmdd", "req_cmd", 1},
+		{"abc", "xyz", 3},
+	}
+	for _, c := range cases {
+		if got := editDistance(c.a, c.b); got != c.want {
+			t.Fatalf("editDistance(%q,%q)=%d，期望 %d", c.a, c.b, got, c.want)
+		}
 	}
 }

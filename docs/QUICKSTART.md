@@ -35,7 +35,7 @@ gateway/
 | 工具 | 版本 | 检查命令 |
 | --- | --- | --- |
 | Go | ≥ 1.21（更高版本同样可用） | `go version` |
-| protoc | ≥ 3.21（更高版本同样可用） | `protoc --version` |
+| protoc | ≥ 3.3（更高版本同样可用） | `protoc --version` |
 | protoc-gen-go | ≥ v1.31.0（更高版本同样可用） | `protoc-gen-go --version` |
 
 ### 内网速查（先看这四条）

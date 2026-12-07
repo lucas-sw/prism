@@ -69,7 +69,7 @@ func validate(p *Protocol) error {
 // 且它必须由 client 发起。缺少时不能生成工程——否则会产出引用
 // LoginCmd/BindKey 但符号不存在的代码，错误被推迟到编译期且难以定位。
 func validateMinimalUnit(p *Protocol) error {
-	if err := protoSyntaxMin(p.Syntax); err != nil {
+	if err := requireProto3(p.Syntax); err != nil {
 		return fmt.Errorf("%s: %w", p.Source, err)
 	}
 
@@ -123,15 +123,20 @@ func hasRole(roles []string, want string) bool {
 // 版本下限：仓库只声明「至少需要什么」，不锁定上限。
 // 用户的 Go / protoc 可以更新，只要不低于这里的最小值即可。
 const (
-	minProtoSyntax = "proto3"  // 生成器按 proto3 标量语义生成（string 而非 *string）
-	minProtocGenGo = "v1.31.0" // protoc-gen-go 需支持 edition 之前的稳定 proto3 产物
+	// supportedSyntax 是生成器唯一支持的 proto 语法。
+	//
+	// 这不是「版本下限」：proto2 与 proto3 是两套不同的语义模型——
+	// proto2 的标量字段带 presence，Go 类型为 *string / *bool；
+	// proto3 默认标量无 presence，Go 类型为 string / bool。
+	// 生成代码按 proto3 语义直接取值，对 proto2 产物无法编译。
+	supportedSyntax = "proto3"
 )
 
-// protoSyntaxMin 返回生成器支持的 proto 语法下限；当前仅支持 proto3。
+// requireProto3 校验协议语法；生成器只支持 proto3（语义差异，非版本高低）。
 //
 // 选择 proto3 作为下限的原因：proto2 的标量字段是指针（*string / *bool），
 // 而生成代码按 proto3 语义直接取值，会产生编译错误。
-func protoSyntaxMin(syntax string) error {
+func requireProto3(syntax string) error {
 	switch syntax {
 	case "proto3":
 		return nil
@@ -139,6 +144,88 @@ func protoSyntaxMin(syntax string) error {
 		// protobuf 规范：descriptor 中 syntax 为空即 proto2（proto3 会显式写 "proto3"）。
 		return fmt.Errorf("[gen:syntax] proto2 不受支持 -> Hint: 将文件首行改为 syntax = \"proto3\"，并把 required/optional 改为普通字段（proto3 默认 optional 语义）")
 	default:
-		return fmt.Errorf("[gen:syntax] 未知的 proto 语法 %q -> Hint: 使用 syntax = \"proto3\"", syntax)
+		return fmt.Errorf("[gen:syntax] 不支持的 proto 语法 %q -> Hint: 使用 syntax = \"proto3\"（框架只支持 proto3 语义）", syntax)
 	}
+}
+
+// knownKeys 是各 TOML 段允许的键集合，用于给出拼写建议。
+var knownKeys = map[string][]string{
+	"":         {"prism", "service", "protocol", "log", "cache", "db", "command"},
+	"prism":    {"roles", "framing", "name", "addr", "client_id", "reconnect", "timeout", "log_level", "ui_addr", "client", "server"},
+	"service":  {"name", "role", "addr"},
+	"protocol": {"framing", "timeout"},
+	"log":      {"level"},
+	"cache":    {"enabled", "shards", "default_ttl", "max_entries"},
+	"db":       {"enabled", "ddl_dir"},
+	"command":  {"group", "initiator", "req_cmd", "req_msg", "resp_cmd", "resp_msg", "no_reply", "bind_field", "seq_field", "periodic"},
+}
+
+// suggestKey 在候选集中找与输入最接近的键（编辑距离 <= 2）。
+func suggestKey(want string, candidates []string) string {
+	best, bestDist := "", 3
+	for _, c := range candidates {
+		if d := editDistance(want, c); d < bestDist {
+			best, bestDist = c, d
+		}
+	}
+	return best
+}
+
+// editDistance 计算两个字符串的 Levenshtein 距离。
+func editDistance(a, b string) int {
+	ra, rb := []rune(a), []rune(b)
+	prev := make([]int, len(rb)+1)
+	cur := make([]int, len(rb)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(ra); i++ {
+		cur[0] = i
+		for j := 1; j <= len(rb); j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			cur[j] = min3(cur[j-1]+1, prev[j]+1, prev[j-1]+cost)
+		}
+		prev, cur = cur, prev
+	}
+	return prev[len(rb)]
+}
+
+// min3 返回三个整数的最小值。
+func min3(a, b, c int) int {
+	if a < b {
+		if a < c {
+			return a
+		}
+		return c
+	}
+	if b < c {
+		return b
+	}
+	return c
+}
+
+// unknownKeysError 构造带拼写建议的未知键错误。
+func unknownKeysError(path string, keys []string) error {
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		section, leaf := splitKey(k)
+		if s := suggestKey(leaf, knownKeys[section]); s != "" {
+			parts = append(parts, fmt.Sprintf("%s（是否想写 %s.%s？）", k, section, s))
+			continue
+		}
+		parts = append(parts, k)
+	}
+	return fmt.Errorf("[gen:config] %s 中存在未知键: %s -> Hint: 检查拼写；运行期字段请放在根 prism.toml",
+		path, strings.Join(parts, ", "))
+}
+
+// splitKey 把 "prism.frameing" 拆成 ("prism", "frameing")；无段时 section 为空。
+func splitKey(k string) (section, leaf string) {
+	if i := strings.LastIndex(k, "."); i >= 0 {
+		return k[:i], k[i+1:]
+	}
+	return "", k
 }

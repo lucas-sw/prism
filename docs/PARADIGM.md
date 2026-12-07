@@ -223,7 +223,21 @@ type Deps struct {
 | 9 | bind 命令必须由 `client` 发起 | `initiator = "server"` 却写了 `bind_field` |
 | 10 | `periodic` 命令必须由 `client` 发起 | 周期任务只装配到 client 端，写在 server 发起命令上会静默失效 |
 | 11 | **client 角色必须声明 `client_id`** | 空身份会导致对端无法绑定、`To()` 找不到 peer |
-| 12 | **协议必须是 proto3** | 生成器按 proto3 标量语义生成；proto2 的 `*string` 会导致编译失败 |
+| 12 | **协议必须是 proto3**（语义互斥，非版本下限） | proto2 标量带 presence → `*string`；生成代码按 proto3 取值会编译失败 |
+
+## 6.1 版本策略：只定下限，不锁上限
+
+框架**只声明最低要求**，更高版本必须同样可用（CI 用 `1.21` + `stable` 矩阵验证）。
+
+| 项 | 要求 | 性质 |
+| --- | --- | --- |
+| Go | ≥ 1.21 | 下限（`log/slog` 自 1.21 引入） |
+| protoc | ≥ 3.3 | 下限（`--go_opt` 自 3.3 引入） |
+| protoc-gen-go | ≥ v1.31.0 | 下限 |
+| `.proto` 语法 | **仅 proto3** | **互斥选项**，不是下限 |
+
+proto3 不是「更新版本的 proto2」：proto2 的标量字段带 presence（Go 类型 `*string`），
+proto3 默认无 presence（`string`）。生成代码按 proto3 语义直接取值，故 proto2 产物无法编译。
 
 ## 7. 增量生成规则
 
