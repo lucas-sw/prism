@@ -39,7 +39,8 @@ git clone ssh://git@10.15.17.52:2222/dcpc/prism.git && cd prism
 make cli && make plugin
 export PATH="$PWD/.bin:$PATH"
 prism doctor                     # verify the toolchain
-# Details: docs/USAGE.md and docs/INSTALL.md
+prism doc web                    # ★ read all docs at http://127.0.0.1:8099
+# Docs are embedded in the binary and work offline. Details: docs/USAGE.md, docs/INSTALL.md
 ```
 
 ```bash

@@ -30,6 +30,25 @@ go run .
 
 配置保存在 `~/.config/prism/config.toml`（用户级，遵循 `XDG_CONFIG_HOME`）。
 
+## `prism doc`：内置文档
+
+文档（含本文件）已嵌入 `prism` 二进制，**不依赖源码目录与网络**。
+
+| 用法 | 效果 |
+| --- | --- |
+| `prism doc web` | 在 `127.0.0.1:8099` 启动文档服务 |
+| `prism doc web -addr 0.0.0.0:8099` | 换地址/端口；`0.0.0.0` 允许他人访问 |
+| `prism doc export <目录>` | 导出静态站（`index.html` + 每篇一个 `.html`） |
+| `prism doc -h` | 帮助 |
+
+服务路由：
+
+| 路径 | 内容 |
+| --- | --- |
+| `/` | 文档首页 |
+| `/doc/<file>.md` | 渲染后的页面 |
+| `/raw/<file>.md` | Markdown 原文 |
+
 ## 生成结构
 
 ```text

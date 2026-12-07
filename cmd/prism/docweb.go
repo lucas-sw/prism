@@ -21,6 +21,17 @@ var docsFS = docs.FS
 // defaultDocAddr 是 prism doc web 的默认监听地址。
 const defaultDocAddr = "127.0.0.1:8099"
 
+// docUsage 是 prism doc 的用法说明。
+const docUsage = `用法:
+  prism doc web [-addr host:port]   启动内置文档服务（默认 127.0.0.1:8099）
+  prism doc export <目录>            导出为静态站点，可放到任意静态服务器
+  prism doc -h                      显示本帮助
+
+说明:
+  文档已嵌入 prism 二进制，无需源码目录、无需网络。
+  默认监听 127.0.0.1 只对本机可见；需要团队共享时用 -addr 0.0.0.0:8099。
+`
+
 // docPage 是导航栏的一项。
 type docPage struct {
 	File  string // 文件名，如 USAGE.md
@@ -51,6 +62,9 @@ func cmdDocWeb(args []string) int {
 	addr := defaultDocAddr
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
+		case "-h", "--help", "help":
+			fmt.Print(docUsage)
+			return 0
 		case "-addr", "--addr":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "-addr 需要一个地址参数")
@@ -59,7 +73,7 @@ func cmdDocWeb(args []string) int {
 			addr = args[i+1]
 			i++
 		default:
-			fmt.Fprintf(os.Stderr, "未知参数 %q\n", args[i])
+			fmt.Fprintf(os.Stderr, "%s\n", docUsage)
 			return 2
 		}
 	}
