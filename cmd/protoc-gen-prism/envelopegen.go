@@ -108,10 +108,12 @@ func renderEncodeHeader(b *strings.Builder, ec envelopeConfig, msgPkg string) {
 		b.WriteString("\t}\n")
 	}
 	// 会话层只提供 Cmd/ReqID/IsResp；终端 ID 与状态码由上层 codec 按需填充。
-	for _, kv := range []struct{ path, expr string }{
-		{parseFieldPath(f.Cmd).goSet("pkt"), castFromUint32(ec, "h.Cmd")},
-		{parseFieldPath(f.ReqID).goSet("pkt"), reqIDEncodeExpr(ec)},
-	} {
+	type kvPair struct{ path, expr string }
+	pairs := []kvPair{{parseFieldPath(f.Cmd).goSet("pkt"), castFromUint32(ec, "h.Cmd")}}
+	if f.ReqID != "" {
+		pairs = append(pairs, kvPair{parseFieldPath(f.ReqID).goSet("pkt"), reqIDEncodeExpr(ec)})
+	}
+	for _, kv := range pairs {
 		fmt.Fprintf(b, "\t%s = %s\n", kv.path, kv.expr)
 	}
 	if ec.PayloadKind == payloadBytes {
@@ -195,6 +197,10 @@ func reqIDIsString(ec envelopeConfig) bool { return ec.ReqIDKind == kindReqIDStr
 
 // reqIDDecodeExpr 生成关联号解码赋值。
 func reqIDDecodeExpr(ec envelopeConfig, receiver string) string {
+	if ec.Fields.ReqID == "" {
+		// 未声明关联号：不填，配对退化为「同命令单在途」。
+		return "// req_id 未声明：使用默认配对"
+	}
 	access := parseFieldPath(ec.Fields.ReqID).goAccess(receiver)
 	if reqIDIsString(ec) {
 		return fmt.Sprintf("ReqIDStr:  %s,", access)
@@ -204,6 +210,9 @@ func reqIDDecodeExpr(ec envelopeConfig, receiver string) string {
 
 // reqIDEncodeExpr 生成关联号编码表达式。
 func reqIDEncodeExpr(ec envelopeConfig) string {
+	if ec.Fields.ReqID == "" {
+		return ""
+	}
 	if reqIDIsString(ec) {
 		return "h.ReqIDStr"
 	}

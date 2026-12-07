@@ -35,6 +35,8 @@ type appSpec struct {
 	Commands  []commandSpec
 	Envelope  envelopeSpec
 	Transport transportSpec
+	Cache     cacheSpec
+	DB        dbSpec
 }
 
 // commandSpec 是一条命令的声明，字段与既有 [[command]] 语义相同。
@@ -71,6 +73,19 @@ type appConfigFile struct {
 	Command   []commandSpec `toml:"command"`
 	Envelope  envelopeSpec  `toml:"envelope"`
 	Transport transportSpec `toml:"transport"`
+	Cache     cacheSpec     `toml:"cache"`
+	DB        dbSpec        `toml:"db"`
+}
+
+// cacheSpec 是 [cache] 段：是否生成本地缓存层。
+type cacheSpec struct {
+	Enabled bool `toml:"enabled"`
+}
+
+// dbSpec 是 [db] 段：是否生成数据层。
+type dbSpec struct {
+	Enabled bool   `toml:"enabled"`
+	DDLDir  string `toml:"ddl_dir"`
 }
 
 // envelopeSpec 是 [envelope] 段：声明业务信封消息与字段映射。
@@ -246,6 +261,8 @@ func loadAppSpec(path string) (appSpec, error) {
 		Commands:  f.Command,
 		Envelope:  f.Envelope,
 		Transport: f.Transport,
+		Cache:     f.Cache,
+		DB:        f.DB,
 	}, nil
 }
 
@@ -652,6 +669,23 @@ func writeRouteTOML(path string, p *Proto, owners []appSpec) error {
 	}
 	b.WriteString("]\n")
 	fmt.Fprintf(&b, "framing = %q\n", framing)
+
+	// 缓存/数据层：任一端启用即生效。
+	for _, o := range owners {
+		if o.Cache.Enabled {
+			b.WriteString("\n[cache]\nenabled = true\n")
+			break
+		}
+	}
+	for _, o := range owners {
+		if o.DB.Enabled {
+			b.WriteString("\n[db]\nenabled = true\n")
+			if o.DB.DDLDir != "" {
+				fmt.Fprintf(&b, "ddl_dir = %q\n", o.DB.DDLDir)
+			}
+			break
+		}
+	}
 
 	// 传输外壳：任一端声明即生效。
 	if ts := pickTransport(owners); ts.Kind != "" || len(ts.Magic) > 0 || len(ts.Tail) > 0 || ts.CmdInProtobuf {

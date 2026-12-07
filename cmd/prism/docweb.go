@@ -153,6 +153,7 @@ func docPages() []docPage {
 	return []docPage{
 		{"GUIDE.md", "用户指南（先看这个）"},
 		{"TOML.md", "TOML 关键字"},
+		{"TEMPLATES.md", "示范模板"},
 		{"USAGE.md", "使用手册（主文档）"},
 		{"INSTALL.md", "安装"},
 		{"CLI.md", "命令参考"},
