@@ -6,7 +6,7 @@
 
 ```bash
 prism proxy /path/to/prism                       # 可选：指定 prism 模块来源（默认 GitHub）
-prism init example.com/demo                     # go.mod / main.go / prism.toml / internal/common
+prism init demo -m example.com/demo             # 在 ./demo 初始化：go.mod / main.go / internal/common
 prism add ceis --role=server --cache --addr=127.0.0.1:19100
 prism add ogcp --role=client --addr=127.0.0.1:19100
 prism add ogcp_backup --role=client --proto=ogcp --addr=127.0.0.1:19201
@@ -16,6 +16,86 @@ prism gen                                       # 协议胶水 + internal/gen �
 prism check                                     # 只跑 5 条隔离红线
 go run .
 ```
+
+## `prism init`：初始化工程
+
+```text
+prism init [dir] [-m|--module <go-module>]
+```
+
+| 参数 | 必填 | 含义 |
+| --- | --- | --- |
+| `[dir]` | 否 | **工程落盘目录**，默认 `.`；不存在时逐级创建 |
+| `-m` / `--module` | 否 | 写进 `go.mod` 的 **module**；省略时取目录基名 |
+| `-proto` / `-toml` | 否 | 只选定 `configs/` 下的部分契约（默认全扫） |
+
+目录与模块是两个独立概念，`init` 不再从位置参数猜 module：
+
+```bash
+prism init                          # 在当前目录初始化，module = 当前目录名
+prism init opss                      # 创建 ./opss 并在其中初始化，module = opss
+prism init ./services/opss           # 多级目录同样适用
+prism init opss -m example.com/opss  # 目录与 module 分别指定
+```
+
+**防误用**：位置参数看起来像 Go module 路径（`github.com/...`、`example.com/...`）
+时直接拒绝，不会创建 `github.com/acme/opss/` 这样的目录：
+
+```text
+✗ init 失败: [init:arg] "github.com/acme/opss" 看起来像 Go module 路径
+  -> Hint: 请使用：prism init <目录名> -m <module>
+```
+
+### 目标目录三种状态
+
+| 目标目录 | 行为 |
+| --- | --- |
+| 不存在 / 空 | 生成骨架（`go.mod` / `main.go` / `internal/common`） |
+| 已有 `configs/` 契约 | 先校验全部契约，再生成骨架（校验失败不落盘） |
+| 有内容但没有 `configs/` | 报错并给出 Hint，不猜用户意图 |
+
+`configs/` 存在但还没写契约是正常中途状态（首次 `init` 之后就是这样），照样只补骨架。
+
+### module 的来源
+
+| 情况 | 取值 |
+| --- | --- |
+| 已有 `go.mod` | 沿用文件里的 module；`-m` 与之冲突时提示「`-m` 未生效」，绝不改写 |
+| 未传 `-m` | 目录基名，如 `prism init opss` → `module opss` |
+| 传了 `-m` | `-m` 的取值，写进 `go.mod` |
+
+### 输出约定
+
+```text
+✓ 初始化完成
+  目录    /home/lucas/workspace/opss
+  模块    example.com/opss
+          由 -m 指定
+
+  新创建（6）：
+    go.mod
+    main.go
+    internal/common/consts.go
+    …
+
+  模块来源：
+    go.mod 已写入 replace → /path/to/prism
+
+  契约（2）：
+    configs/dcps/dcps.client.toml  client proto=configs/dcps/GCU_DCPS_OPSS.proto
+    configs/dcps/dcps.server.toml  server proto=configs/dcps/GCU_DCPS_OPSS.proto
+
+  下一步：
+    1) cd opss
+    2) prism gen    生成协议胶水与四层目录
+    3) go mod tidy
+    4) prism run    启动
+```
+
+- 所有文件路径都相对工程根目录；顶部固定给出绝对**目录**与**模块**。
+- 已存在的文件列在 `已存在（跳过）`，不会被同时声称「已创建」。
+- `dir` 不是当前目录时，下一步第 1 步先 `cd`。
+- 已写入本地 `replace`（`prism proxy <本地目录>`）时，不再提示 `go get prism`。
 
 ## `prism proxy`：prism 自身模块来源
 

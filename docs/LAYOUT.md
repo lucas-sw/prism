@@ -107,26 +107,31 @@ func (s *Service) Report(ctx context.Context, deviceID string, tempC float64) (R
 
 ## 3. 阶段一：`prism init` 之后
 
+```bash
+prism init demo -m example.com/demo
+```
+
 ```text
 demo/
 ├── go.mod
-├── main.go                      # 只调 bootstrap.Run(ctx)
-├── prism.toml                   # [log] level
-├── config/                      # 空目录（等你写契约）
+├── main.go                      # 只调 app.MustRun(ctx)
+├── configs/                     # 空目录（等你写契约）
 ├── apps/                        # 空目录（gen 产出）
-└── bootstrap/                   # 空目录（gen 产出）
+└── internal/
+    └── common/                  # consts / vars / errors / utils
 ```
 
-此时工程**还不能编译**（`main.go` 引用尚未生成的 `bootstrap`），这是预期行为。
+此时工程**还不能编译**（`main.go` 引用尚未生成的 `internal/gen/app`），这是预期行为。
 
 ## 4. 阶段二：写完契约（尚未 gen）
 
 ```text
 demo/
-├── config/
-│   ├── device.proto
-│   ├── device.server.prism.toml
-│   └── device.client.prism.toml
+├── configs/
+│   └── device/
+│       ├── device.proto
+│       ├── device.server.toml
+│       └── device.client.toml
 └── …（其余同上）
 ```
 

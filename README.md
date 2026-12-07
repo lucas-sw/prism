@@ -77,11 +77,14 @@ prism doc web          # open http://127.0.0.1:8099
 > Tag `v0.0.1` is published — use `@latest` for the newest release, or `@<commit>` to pin.
 
 When generating a new project from an installed binary, `go.mod` has no prism version
-(the repo has no tag, so it cannot be hardcoded). `prism init` will tell you to run:
+(the repo has no tag, so it cannot be hardcoded). `prism init` will then suggest:
 
 ```bash
-go get github.com/lucas-sw/prism@v0.0.1
+go get github.com/lucas-sw/prism@latest
 ```
+
+It does not suggest that when `prism proxy` already pointed at a local source and a
+`replace` was written into `go.mod`.
 
 **To undo** (e.g. when pulling this repo from the real GitHub again):
 
@@ -95,7 +98,7 @@ go env -u GOPRIVATE GONOSUMDB
 
 ```bash
 # 2. Generate a project, one service, then build and run
-prism init example.com/demo
+prism init demo -m example.com/demo
 prism add echo --role=server --addr=127.0.0.1:19400
 prism gen
 prism check

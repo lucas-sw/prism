@@ -74,11 +74,8 @@ prism doc web          # 打开 http://127.0.0.1:8099
 > 已发布 tag `v0.0.1`，可改用 `@latest` 取最新版本，或 `@<commit>` 固定到某次提交。
 
 **安装版生成新工程时**，`go.mod` 里没有 prism 的版本（仓库无 tag，不能写死），
-`prism init` 会提示执行一次：
-
-```bash
-go get github.com/lucas-sw/prism@v0.0.1
-```
+`prism init` 会在「下一步」提示执行一次 `go get github.com/lucas-sw/prism@latest`
+（已用 `prism proxy` 指向本地源码并写入 `replace` 时不会提示）。
 
 **撤销**（如果以后要从真 GitHub 拉这个仓库）：
 
@@ -92,7 +89,7 @@ go env -u GOPRIVATE GONOSUMDB
 
 ```bash
 # 2. 生成工程 → 加一个服务 → 生成 → 检查 → 运行
-prism init example.com/demo
+prism init demo -m example.com/demo
 prism add echo --role=server --addr=127.0.0.1:19400
 prism gen
 prism check

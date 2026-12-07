@@ -10,8 +10,7 @@ go install github.com/lucas-sw/prism/cmd/prism@v0.1.0-opss.3
 go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@v0.1.0-opss.3
 
 # 2. 建工程
-mkdir mydemo && cd mydemo
-prism init example.com/mydemo
+prism init mydemo -m example.com/mydemo
 
 # 3. 写三个文件（见下）
 # 4. 生成

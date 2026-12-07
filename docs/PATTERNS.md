@@ -14,8 +14,7 @@
 ### 1. 初始化工程
 
 ```bash
-mkdir iot-demo && cd iot-demo
-prism init example.com/iot-demo
+prism init iot-demo -m example.com/iot-demo
 ```
 
 ### 2. 建两个服务，设备端复用平台端协议

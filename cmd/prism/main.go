@@ -1,9 +1,12 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"strings"
 )
 
 // version 由构建时通过 -ldflags -X 注入（见 Makefile 与 docs/RELEASE.md）。
@@ -62,7 +65,9 @@ func usage() {
 	fmt.Fprint(os.Stderr, `prism — 目录即服务的多服务编排器
 
 用法:
-  prism init <module>                     初始化工程骨架
+  prism init [dir] [-m|--module <go-module>]
+                                          初始化工程骨架
+                                          dir 是落盘目录（默认 .）；-m 省略时取目录名
   prism add <name> --role=server|client    新增服务（apps/<name>/）
                 [--cache] [--addr=host:port] [--proto <base>]
   prism gen                               生成协议代码并装配全部服务
@@ -75,39 +80,145 @@ func usage() {
   prism config check [-dir config]        校验 config/ 下的契约
   prism version                           打印版本
 
+示例:
+  prism init                       在当前目录初始化
+  prism init opss                  创建 ./opss 并在其中初始化
+  prism init opss -m example.com/opss   目录与模块可分别指定
+
 目录约定:
-  proto/<svc>/<svc>.proto   消息定义
-  proto/<svc>/<svc>.toml    编译期契约（role / routes / cache）
-  prism.toml                运行期配置（日志、各服务地址、缓存）
+  configs/<group>/<group>.proto    消息定义
+  configs/<group>/<group>.server.toml / .client.toml   编译期契约
+  prism.toml                       运行期配置（日志、各服务地址、缓存）
 `)
 }
 
-// cmdInit 初始化工程骨架。
+// cmdInit 初始化工程骨架：prism init [dir] [-m|--module <go-module>]。
+//
+// 不用标准 flag 包解析：flag 遇到第一个位置参数就停止，`prism init opss -m x`
+// 会被当成三个位置参数。这里手写解析，flag 与位置参数可以任意顺序出现。
 func cmdInit(args []string) int {
-	fs := flag.NewFlagSet("init", flag.ContinueOnError)
-	dir := fs.String("dir", ".", "目标工程目录（默认当前目录）")
-	protoPath := fs.String("proto", "", "指定 configs 下的 proto 文件（默认自动扫描）")
-	tomlPath := fs.String("toml", "", "指定 configs 下的 toml 契约（默认自动扫描）")
-	module := fs.String("module", "", "Go 模块路径（默认取目录名）")
-	if err := fs.Parse(args); err != nil {
+	parsed, err := parseInitArgs(args)
+	if err != nil {
+		if errors.Is(err, errHelpRequested) {
+			printInitUsage(os.Stdout)
+			return 0
+		}
+		fmt.Fprintln(os.Stderr, "✗", err)
+		fmt.Fprintln(os.Stderr, "  用法: prism init [dir] [-m|--module <go-module>]")
 		return 2
-	}
-	// 兼容旧用法：prism init <module>
-	if fs.NArg() > 0 && *module == "" {
-		*module = fs.Arg(0)
 	}
 
 	opt := initOptions{
-		Root:   *dir,
-		Module: *module,
-		Proto:  *protoPath,
-		TOML:   *tomlPath,
+		Root:      parsed.dir,
+		Module:    parsed.module,
+		ModuleSet: parsed.moduleSet,
+		Proto:     parsed.proto,
+		TOML:      parsed.toml,
+		Out:       os.Stdout,
 	}
 	if err := runInit(opt); err != nil {
 		fmt.Fprintln(os.Stderr, "✗ init 失败:", err)
 		return 1
 	}
 	return 0
+}
+
+// errHelpRequested 表示用户显式要求看帮助（不是错误）。
+var errHelpRequested = errors.New("help requested")
+
+// initArgs 是解析后的 init 参数。
+type initArgs struct {
+	dir       string
+	module    string
+	moduleSet bool
+	proto     string
+	toml      string
+}
+
+// parseInitArgs 解析 `prism init [dir] [-m|--module <go-module>]`。
+//
+// 规则：最多一个位置参数（目录）；-m/--module、-proto、-toml 可出现在任意位置；
+// 未知 flag 直接报错，不静默忽略。
+func parseInitArgs(args []string) (initArgs, error) {
+	out := initArgs{dir: "."}
+	var positional []string
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			positional = append(positional, args[i+1:]...)
+			break
+		}
+		if arg == "-h" || arg == "--help" || arg == "-help" {
+			return out, errHelpRequested
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			positional = append(positional, arg)
+			continue
+		}
+
+		name, value, hasValue := strings.Cut(arg, "=")
+		takeValue := func() (string, error) {
+			if hasValue {
+				return value, nil
+			}
+			if i+1 >= len(args) {
+				return "", fmt.Errorf("%s 缺少取值", name)
+			}
+			i++
+			return args[i], nil
+		}
+
+		switch name {
+		case "-m", "--module", "-module":
+			v, err := takeValue()
+			if err != nil {
+				return out, err
+			}
+			out.module, out.moduleSet = v, true
+		case "-proto", "--proto":
+			v, err := takeValue()
+			if err != nil {
+				return out, err
+			}
+			out.proto = v
+		case "-toml", "--toml":
+			v, err := takeValue()
+			if err != nil {
+				return out, err
+			}
+			out.toml = v
+		default:
+			return out, fmt.Errorf("未知参数 %q", name)
+		}
+	}
+
+	switch len(positional) {
+	case 0:
+	case 1:
+		out.dir = positional[0]
+	default:
+		return out, fmt.Errorf("只能指定一个目录，得到 %d 个：%v", len(positional), positional)
+	}
+	return out, nil
+}
+
+// printInitUsage 打印 init 子命令的帮助。
+func printInitUsage(w io.Writer) {
+	fmt.Fprint(w, `用法: prism init [dir] [-m|--module <go-module>]
+
+  dir                 工程落盘目录，默认 .（不存在则创建）
+  -m, --module        写进 go.mod 的 module；省略时取目录基名，
+                      已有 go.mod 时沿用其 module
+  -proto, -toml       只选定 configs/ 下的部分契约（默认全部扫描）
+
+示例:
+  prism init                              在当前目录初始化
+  prism init opss                         在 ./opss 初始化（目录不存在则创建）
+  prism init ./services/opss              多级目录同样适用
+  prism init opss -m example.com/opss     目录与 module 分别指定
+  prism init opss -m github.com/acme/opss 模块路径带域名
+`)
 }
 
 // cmdAdd 新增协议目录。

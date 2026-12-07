@@ -136,7 +136,7 @@ resp_cmd  = 0x90
 resp_msg  = "ReportAns"
 EOF
 
-step "prism init（从已有 configs）"  "$ROOT/.bin/prism" init -module example.com/verify
+step "prism init（从已有 configs）"  "$ROOT/.bin/prism" init -m example.com/verify
 step "init 不生成空 prism.toml"     test ! -f prism.toml
 
 step "prism config check"      "$ROOT/.bin/prism" config check

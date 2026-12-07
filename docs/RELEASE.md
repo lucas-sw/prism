@@ -137,11 +137,11 @@ $(go env GOPATH)/bin/prism version
 再验证生成能力：
 
 ```bash
-rm -rf /tmp/reltest && mkdir /tmp/reltest && cd /tmp/reltest
-prism init example.com/reltest
+cd /tmp && rm -rf reltest
+prism init reltest -m example.com/reltest
 prism add echo --role=server --addr=127.0.0.1:19700
 prism gen
-go get github.com/lucas-sw/prism@v0.0.3
+cd reltest && go get github.com/lucas-sw/prism@v0.0.3
 go build ./...
 ```
 

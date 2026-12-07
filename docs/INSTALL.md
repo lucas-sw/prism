@@ -171,7 +171,7 @@ replace github.com/lucas-sw/prism => ../prism
 ## 从零创建一个多服务项目
 
 ```bash
-prism init example.com/myservice     # go.mod / main.go / prism.toml / internal/common
+prism init myservice -m example.com/myservice   # go.mod / main.go / internal/common
 prism add myservice --role=server --cache --addr=127.0.0.1:19100
 prism gen                            # protoc + 协议胶水 + internal/gen 装配层
 ```

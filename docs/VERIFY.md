@@ -60,7 +60,8 @@ make verify-fast     # 本地快速迭代（跳过 example，约 30 秒）
 模拟一个新用户，只照 `prism init` 的提示操作：
 
 ```bash
-prism init example.com/verify
+prism init verify -m example.com/verify
+cd verify
 # 写 configs/group/{group.proto, group.server.toml, group.client.toml}
 prism config check
 prism gen

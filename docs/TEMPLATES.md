@@ -46,7 +46,7 @@ bind_field = "client_id"
 ### 使用
 
 ```bash
-prism init -module example.com/demo
+prism init demo -m example.com/demo
 prism gen
 go mod tidy && go build ./...
 ```

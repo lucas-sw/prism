@@ -49,8 +49,9 @@ prism doc web          # 打开 http://127.0.0.1:8099
 
 > 已发布 tag `v0.0.1`。用 `@latest` 取最新版本，或 `@<commit>` 固定到某次提交。
 >
-> 安装版生成新工程时，`go.mod` 不含 prism 版本，`prism init` 会提示执行
-> `go get github.com/lucas-sw/prism@v0.0.1`。
+> 安装版生成新工程时，`go.mod` 不含 prism 版本，`prism init` 会在「下一步」提示
+> `go get github.com/lucas-sw/prism@latest`（已用 `prism proxy` 指向本地源码并写入
+> `replace` 时不提示）。
 >
 > `insteadOf` 全局生效：配置后本机所有访问 `github.com/lucas-sw/prism` 的 git 操作都会转到 GitLab。
 > 撤销：`git config --global --unset url."ssh://git@10.15.17.52:2222/dcpc/prism".insteadOf`
@@ -81,15 +82,27 @@ prism 文档服务已启动
 ## 0.2 建工程
 
 ```bash
-mkdir -p ~/workspace/tutorial && cd ~/workspace/tutorial
-prism init example.com/tutorial
+mkdir -p ~/workspace && cd ~/workspace
+prism init tutorial -m example.com/tutorial
 ```
 
 ```
-✓ 已初始化工程 example.com/tutorial
-  位置    /home/you/workspace/tutorial
-  模块来源：go.mod 已写入 replace → /home/you/workspace/prism
+✓ 初始化完成
+  目录    /home/you/workspace/tutorial
+  模块    example.com/tutorial
+          由 -m 指定
+
+  新创建（6）：
+    go.mod
+    main.go
+    internal/common/consts.go
+    internal/common/vars.go
+    internal/common/errors.go
+    internal/common/utils.go
 ```
+
+`prism init` 的完整语义见 [CLI.md](CLI.md)。要点：位置参数是**目录**，
+`-m` 才是 **module**；省略 `-m` 时取目录基名，已有 `go.mod` 时沿用其中的 module。
 
 > 此时 `go build` 会失败——`main.go` 引用了尚未生成的 `internal/gen/app`，属正常。
 
