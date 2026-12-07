@@ -24,9 +24,9 @@
 		cache.WithMaxEntries(cfg.Services["{{.Name}}"].CacheMax),
 		cache.WithTTL(parseCacheTTL(cfg.Services["{{.Name}}"].Cache)),
 	)
-	handles.{{.FieldName}} = &p.{{.TypeName}}{Out: {{.Var}}Out, Cache: {{.Var}}Cache{{if .API}}, API: {{.Var}}Inst.Controller{{end}}}
+	handles.{{.FieldName}} = &p.{{.TypeName}}{Out: {{.Var}}Out, Cache: {{.Var}}Cache{{if .API}}, API: {{.Var}}Inst{{end}}}
 {{- else}}
-	handles.{{.FieldName}} = &p.{{.TypeName}}{Out: {{.Var}}Out{{if .API}}, API: {{.Var}}Inst.Controller{{end}}}
+	handles.{{.FieldName}} = &p.{{.TypeName}}{Out: {{.Var}}Out{{if .API}}, API: {{.Var}}Inst{{end}}}
 {{- end}}
 	runs = append(runs, serviceRun{
 		name: "{{.Name}}", runtime: {{.Var}}RT, handlers: {{.Var}}Inst.Handlers(),

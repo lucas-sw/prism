@@ -197,9 +197,6 @@ func scaffoldAdd(root, name, role string, cache bool, addr, baseProto string) er
 	if err := writeGeneratedTemplate(filepath.Join(appDir, "app.go"), "app.go.tmpl", newAppVM(proj, svc)); err != nil {
 		return err
 	}
-	if err := writeGeneratedTemplate(filepath.Join(appDir, "controller", "controller.go"), "controller.go.tmpl", newControllerVM(proj, svc)); err != nil {
-		return err
-	}
 	appAbs := appDir
 	if abs, err := filepath.Abs(appDir); err == nil {
 		appAbs = abs

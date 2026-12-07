@@ -54,8 +54,8 @@ func buildGroupArtifacts(p *Protocol, role, appPkg, appImport, protoImport strin
 			withCtl = append(withCtl, g)
 		}
 	}
-	a.Generated["api.go"] = renderAPIInterface(p, role, appPkg, appImport, withCtl)
-	a.Generated["app_gen.go"] = renderAppGen(p, role, appPkg, appImport, withCtl, protoImport)
+	a.Generated["api.go"] = renderAPIInterface(p, role, appPkg, appImport, groups)
+	a.Generated["app_gen.go"] = renderAppGen(p, role, appPkg, appImport, groups, withCtl, protoImport)
 	return a
 }
 
@@ -224,68 +224,79 @@ func renderGroupService(p *Protocol, group string, in, out []Command, protoImpor
 }
 
 // renderAPIInterface 生成 api.go：对外接口 + impler 组合各 group 控制器。
+// renderAPIInterface 生成 api.go：对外接口暴露各分组的业务 Service。
+//
+// 暴露 Service 而非 Controller：跨服调用要的是业务能力，
+// 控制器只是协议入口，不应成为对外契约的一部分。
 func renderAPIInterface(p *Protocol, role, appPkg, appImport string, groups []string) string {
 	var b strings.Builder
 	b.WriteString(generatedHeader())
-	b.WriteString("// 本文件是本 app 对外的契约：上方为接口，下方为组合各分组控制器的实现。\n\n")
+	b.WriteString("// 本文件是本 app 对外的契约：上方为接口，下方为组合各分组业务实现的 impler。\n\n")
 	fmt.Fprintf(&b, "package %s\n\n", appPkg)
 	b.WriteString("import (\n")
 	for _, g := range groups {
 		low := strings.ToLower(g)
-		fmt.Fprintf(&b, "\t%q\n", appImport+"/controller/"+low)
+		fmt.Fprintf(&b, "\t%sSvc %q\n", low, appImport+"/service/"+low)
 	}
 	b.WriteString(")\n\n")
-	b.WriteString("// API 是本 app 对外暴露的能力。\n")
+
+	b.WriteString("// API 是本 app 对外暴露的业务能力。\n")
 	b.WriteString("type API interface {\n")
 	for _, g := range groups {
-		fmt.Fprintf(&b, "\t// Group%s 返回 %s 分组的控制器。\n", goExported(g), g)
-		fmt.Fprintf(&b, "\tGroup%s() *%s.Controller\n", goExported(g), g)
+		low := strings.ToLower(g)
+		fmt.Fprintf(&b, "\t// Group%s 返回 %s 分组的业务实现。\n", goExported(g), g)
+		fmt.Fprintf(&b, "\tGroup%s() *%sSvc.Service\n", goExported(g), low)
 	}
 	b.WriteString("}\n\n")
 
-	b.WriteString("// impler 组合全部分组控制器，实现 API。\n")
+	b.WriteString("// impler 组合全部分组业务实现。\n")
 	b.WriteString("type impler struct {\n")
 	for _, g := range groups {
-		fmt.Fprintf(&b, "\t%s *%s.Controller\n", strings.ToLower(g), g)
+		fmt.Fprintf(&b, "\t%s *%sSvc.Service\n", strings.ToLower(g), strings.ToLower(g))
 	}
 	b.WriteString("}\n\n")
 	b.WriteString("var _ API = (*impler)(nil)\n\n")
 	for _, g := range groups {
-		fmt.Fprintf(&b, "func (i *impler) Group%s() *%s.Controller { return i.%s }\n", goExported(g), g, strings.ToLower(g))
+		low := strings.ToLower(g)
+		fmt.Fprintf(&b, "func (i *impler) Group%s() *%sSvc.Service { return i.%s }\n", goExported(g), low, low)
 	}
 	b.WriteString("\n")
 	return b.String()
 }
 
-// renderAppGen 生成 app_gen.go：构造 service、注入 controller、组装 api、注册路由。
-func renderAppGen(p *Protocol, role, appPkg, appImport string, groups []string, protoImport string) string {
+// renderAppGen 生成 app_gen.go：构造各分组 service 与 controller、组装 api、注册路由。
+func renderAppGen(p *Protocol, role, appPkg, appImport string, groups, withCtl []string, protoImport string) string {
 	var b strings.Builder
 	b.WriteString(generatedHeader())
 	b.WriteString("// 本文件是机械装配代码，随 group 增删自动更新；不要手改。\n\n")
 	fmt.Fprintf(&b, "package %s\n\n", appPkg)
 
-	b.WriteString("import (\n")
-	b.WriteString("\t\"fmt\"\n\n")
-	fmt.Fprintf(&b, "\tpb %q\n", protoImport)
+	b.WriteString("import (\n\t\"fmt\"\n\n")
 	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/interaction\"\n")
-	for _, g := range groups {
+	for _, g := range withCtl {
 		low := strings.ToLower(g)
 		fmt.Fprintf(&b, "\t%sCtl %q\n", low, appImport+"/controller/"+low)
+	}
+	for _, g := range groups {
+		low := strings.ToLower(g)
 		fmt.Fprintf(&b, "\t%sSvc %q\n", low, appImport+"/service/"+low)
 	}
 	b.WriteString(")\n\n")
 
-	b.WriteString("// build 构造全部分组并组装 API。\n")
+	b.WriteString("// build 构造全部分组的业务实现与控制器，并组装 API。\n")
 	b.WriteString("func build() (API, map[uint32]interaction.Handler, error) {\n")
 	for _, g := range groups {
 		low := strings.ToLower(g)
 		fmt.Fprintf(&b, "\t%sService := %sSvc.New()\n", low, low)
+	}
+	for _, g := range withCtl {
+		low := strings.ToLower(g)
 		fmt.Fprintf(&b, "\t%sController := %sCtl.New(%sService)\n", low, low, low)
 	}
 	b.WriteString("\n\tapi := &impler{\n")
 	for _, g := range groups {
 		low := strings.ToLower(g)
-		fmt.Fprintf(&b, "\t\t%s: %sController,\n", low, low)
+		fmt.Fprintf(&b, "\t\t%s: %sService,\n", low, low)
 	}
 	b.WriteString("\t}\n\n")
 
@@ -297,18 +308,19 @@ func renderAppGen(p *Protocol, role, appPkg, appImport string, groups []string, 
 	b.WriteString("\t\thandlers[cmd] = h\n")
 	b.WriteString("\t\treturn nil\n")
 	b.WriteString("\t}\n")
-	b.WriteString("\t_ = pb.CmdLoginReq\n")
-	for _, g := range groups {
+	for _, g := range withCtl {
 		low := strings.ToLower(g)
 		fmt.Fprintf(&b, "\tfor cmd, h := range %sController.Handlers() {\n", low)
 		b.WriteString("\t\tif err := register(cmd, h); err != nil {\n")
 		b.WriteString("\t\t\treturn nil, nil, err\n\t\t}\n\t}\n")
 	}
+	if len(withCtl) == 0 {
+		b.WriteString("\t_ = pb.CmdLoginReq\n")
+	}
 	b.WriteString("\n\treturn api, handlers, nil\n}\n")
 	return b.String()
 }
 
-// generatedHeader 返回生成文件的统一标记头。
 func generatedHeader() string {
 	return Marker + "\n\n"
 }

@@ -154,7 +154,7 @@ func Run(ctx context.Context, opts ...Option) error {
 		cache.WithMaxEntries(cfg.Services["ceis"].CacheMax),
 		cache.WithTTL(parseCacheTTL(cfg.Services["ceis"].Cache)),
 	)
-	handles.Ceis = &p.CeisHandle{Out: rCeisOut, Cache: rCeisCache, API: rCeisInst.Controller}
+	handles.Ceis = &p.CeisHandle{Out: rCeisOut, Cache: rCeisCache, API: rCeisInst}
 	runs = append(runs, serviceRun{
 		name: "ceis", runtime: rCeisRT, handlers: rCeisInst.Handlers(),
 		onStart: func(c context.Context) error { return rCeisInst.OnStart(c) },

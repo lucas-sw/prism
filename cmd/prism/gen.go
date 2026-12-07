@@ -98,9 +98,7 @@ func ensureScaffold(proj *Project) error {
 		if err := writeGeneratedTemplate(filepath.Join(appDir, "app.go"), "app.go.tmpl", newAppVM(proj, s)); err != nil {
 			return err
 		}
-		if err := writeGeneratedTemplate(filepath.Join(appDir, "controller", "controller.go"), "controller.go.tmpl", newControllerVM(proj, s)); err != nil {
-			return err
-		}
+		// controller/<group>/ 由四层生成负责，这里不再产出单文件 controller。
 	}
 	return nil
 }

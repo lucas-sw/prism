@@ -25,12 +25,6 @@ type appVM struct {
 	Module, Svc, Pkg, ProtoPath, ProtoPkg, OutType string
 }
 
-// controllerVM 渲染 apps/<svc>/controller/controller.go。
-type controllerVM struct {
-	Module, Svc, ProtoPath, ProtoPkg, OutType string
-	Server                                    bool
-}
-
 // importVM 是生成代码中的一个 import。
 type importVM struct{ PkgName, ImportPath string }
 
@@ -100,16 +94,6 @@ func newAppVM(proj *Project, s Service) appVM {
 		Module: proj.Module, Svc: s.Name, Pkg: pkgOf(s.Name),
 		ProtoPath: strings.TrimSuffix(strings.TrimPrefix(ref.Dir, "apps/"), "/proto"),
 		ProtoPkg:  ref.PkgName, OutType: outTypeOf(s.Role),
-	}
-}
-
-// newControllerVM 构造 controller.go 视图。
-func newControllerVM(proj *Project, s Service) controllerVM {
-	ref := proj.ProtoRefOf(s)
-	return controllerVM{
-		Module: proj.Module, Svc: s.Name,
-		ProtoPath: strings.TrimSuffix(strings.TrimPrefix(ref.Dir, "apps/"), "/proto"),
-		ProtoPkg:  ref.PkgName, OutType: outTypeOf(s.Role), Server: s.Role == "server",
 	}
 }
 

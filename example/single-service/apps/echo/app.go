@@ -1,29 +1,26 @@
-// Package echo 是服务 echo 的装配壳：只组装协议出入站与生命周期。
-//
-// 跨服契约 apps/echo/api.API 由 controller 实现（可委托给 service/ 引擎）。
+// Package echo 是服务 echo 的装配壳：负责生命周期，装配由 app_gen.go 完成。
 package echo
 
 import (
 	"context"
 
-	"example.com/single-service/apps/echo/controller"
 	echopb "example.com/single-service/apps/echo/proto"
 	"github.com/lucas-sw/prism/pkg/interaction"
 )
 
-// Service 是服务 echo 的运行时装配产物。
+// Service 是服务 echo 的运行时实例。
 type Service struct {
-	Out        echopb.ServerService
-	Controller *controller.Controller
+	handlers map[uint32]interaction.Handler
 }
 
-// New 组装协议出入站；复杂业务放 controller/、service/、utils/。
+// New 组装全部分组；out 是协议出入站句柄。
 func New(out echopb.ServerService) *Service {
-	return &Service{Out: out, Controller: controller.New(out)}
+	_, handlers, _ := build()
+	return &Service{handlers: handlers}
 }
 
-// Handlers 返回入站处理表（由 controller 注册）。
-func (s *Service) Handlers() map[uint32]interaction.Handler { return s.Out.Handlers() }
+// Handlers 返回入站处理表（各分组控制器的转发入口）。
+func (s *Service) Handlers() map[uint32]interaction.Handler { return s.handlers }
 
 // OnStart 在运行时启动前回调。
 func (s *Service) OnStart(ctx context.Context) error { return nil }
