@@ -64,21 +64,20 @@ git config --global url."ssh://git@10.15.17.52:2222/dcpc/prism".insteadOf \
 然后安装：
 
 ```bash
-go install github.com/lucas-sw/prism/cmd/prism@main
-go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@main
+go install github.com/lucas-sw/prism/cmd/prism@v0.0.1
+go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@v0.0.1
 
 prism version
 prism doc web          # 打开 http://127.0.0.1:8099
 ```
 
-> **为什么用 `@main` 而不是 `@latest`**：仓库没有打 tag，`@latest` 在私有源上解析不稳定。
-> 需要固定版本时用 `@<commit>`，如 `@d7ca694`。
+> 已发布 tag `v0.0.1`，可改用 `@latest` 取最新版本，或 `@<commit>` 固定到某次提交。
 
 **安装版生成新工程时**，`go.mod` 里没有 prism 的版本（仓库无 tag，不能写死），
 `prism init` 会提示执行一次：
 
 ```bash
-go get github.com/lucas-sw/prism@main
+go get github.com/lucas-sw/prism@v0.0.1
 ```
 
 **撤销**（如果以后要从真 GitHub 拉这个仓库）：

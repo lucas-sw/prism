@@ -42,16 +42,15 @@ git config --global url."ssh://git@10.15.17.52:2222/dcpc/prism".insteadOf \
 ```
 
 ```bash
-go install github.com/lucas-sw/prism/cmd/prism@main
-go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@main
+go install github.com/lucas-sw/prism/cmd/prism@v0.0.1
+go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@v0.0.1
 prism doc web          # 打开 http://127.0.0.1:8099
 ```
 
-> 用 `@main` 而非 `@latest`：仓库没有 tag，私有源上 `@latest` 解析不稳定。
-> 固定版本用 `@<commit>`。
+> 已发布 tag `v0.0.1`。用 `@latest` 取最新版本，或 `@<commit>` 固定到某次提交。
 >
 > 安装版生成新工程时，`go.mod` 不含 prism 版本，`prism init` 会提示执行
-> `go get github.com/lucas-sw/prism@main`。
+> `go get github.com/lucas-sw/prism@v0.0.1`。
 >
 > `insteadOf` 全局生效：配置后本机所有访问 `github.com/lucas-sw/prism` 的 git 操作都会转到 GitLab。
 > 撤销：`git config --global --unset url."ssh://git@10.15.17.52:2222/dcpc/prism".insteadOf`

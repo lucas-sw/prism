@@ -67,21 +67,20 @@ git config --global url."ssh://git@10.15.17.52:2222/dcpc/prism".insteadOf \
 Then install:
 
 ```bash
-go install github.com/lucas-sw/prism/cmd/prism@main
-go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@main
+go install github.com/lucas-sw/prism/cmd/prism@v0.0.1
+go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@v0.0.1
 
 prism version
 prism doc web          # open http://127.0.0.1:8099
 ```
 
-> **Why `@main` instead of `@latest`**: the repo has no tags, and `@latest` resolves
-> unreliably against a private host. Pin with `@<commit>` (e.g. `@d7ca694`) when needed.
+> Tag `v0.0.1` is published — use `@latest` for the newest release, or `@<commit>` to pin.
 
 When generating a new project from an installed binary, `go.mod` has no prism version
 (the repo has no tag, so it cannot be hardcoded). `prism init` will tell you to run:
 
 ```bash
-go get github.com/lucas-sw/prism@main
+go get github.com/lucas-sw/prism@v0.0.1
 ```
 
 **To undo** (e.g. when pulling this repo from the real GitHub again):
