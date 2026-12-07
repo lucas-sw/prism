@@ -105,6 +105,8 @@ type Protocol struct {
 	Envelope envelopeConfig
 	// Messages 记录 message 名 -> descriptor，供 [envelope] 校验使用。
 	Messages map[string]*descriptorpb.DescriptorProto
+	// Transport 是已校验的传输外壳声明。
+	Transport transportConfig
 }
 
 func (p *Protocol) byCodeOf(code uint32) *Command {
@@ -190,6 +192,8 @@ type routeTable struct {
 		Enabled bool   `toml:"enabled"`
 		DDLDir  string `toml:"ddl_dir"`
 	} `toml:"db"`
+	// Transport 是底层传输外壳声明。
+	Transport transportConfig `toml:"transport"`
 	// Envelope 是可选的信封适配声明。
 	// Message 非空时生成零反射的 EnvelopeCodec；为空表示使用内置 DefaultHeaderCodec。
 	Envelope envelopeConfig `toml:"envelope"`
@@ -210,6 +214,28 @@ type envelopeConfig struct {
 	// ReqIDKind 记录关联号字段的实际类型（校验期写入）：
 	// "" 或 "int" 表示整型，"string" 表示字符串。
 	ReqIDKind string `toml:"-"`
+	// CmdKind 记录命令号字段的实际类型类别：uint32 | enum | int32 | uint64 | int64。
+	CmdKind string `toml:"-"`
+	// CmdGoType 是命令号字段的 Go 类型名（enum 时为枚举类型名）。
+	CmdGoType string `toml:"-"`
+	// MessagePkg 是生成的包别名，供类型转换使用。
+	MessagePkg string `toml:"-"`
+}
+
+// transportConfig 是 [transport] 段：描述底层传输外壳。
+//
+// 不填则沿用 [prism].framing 声明的既有外壳（长度前缀 + cmd 首字节）。
+type transportConfig struct {
+	// Kind 是 tcp | udp。UDP 为一报文一帧。
+	Kind string `toml:"kind"`
+	// Magic 是报文首部固定字节（如 DCPS UDP 的 0xFE）。
+	Magic []byte `toml:"magic"`
+	// Tail 是报文尾部固定字节（如 "RGKA"）。
+	Tail []byte `toml:"tail"`
+	// Strip 表示交付上层前剥掉首尾标记。
+	Strip bool `toml:"strip"`
+	// CmdInProtobuf 表示命令号在 protobuf 字段里，而非帧首字节。
+	CmdInProtobuf bool `toml:"cmd_in_protobuf"`
 }
 
 // binaryHeaderField 描述二进制头中的一个字段。
@@ -337,6 +363,7 @@ func buildModel(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*Protocol
 		Enums:        enums,
 		Messages:     msgs,
 		Envelope:     cfg.Envelope,
+		Transport:    cfg.Transport,
 		Source:       fd.GetName(),
 		Roles:        cfg.Prism.Roles,
 		Framing:      cfg.Prism.Framing,

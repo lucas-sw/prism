@@ -31,9 +31,10 @@ type appSpec struct {
 	Depends []string // 依赖的其他 app 名
 	Groups  []string // [[group]] name 列表
 	// 以下为协议级声明，同一 proto 的多份 TOML 应保持一致。
-	Framing  string
-	Commands []commandSpec
-	Envelope envelopeSpec
+	Framing   string
+	Commands  []commandSpec
+	Envelope  envelopeSpec
+	Transport transportSpec
 }
 
 // commandSpec 是一条命令的声明，字段与既有 [[command]] 语义相同。
@@ -66,9 +67,10 @@ type appConfigFile struct {
 	Group   []struct {
 		Name string `toml:"name"`
 	} `toml:"group"`
-	Prism    prismSection  `toml:"prism"`
-	Command  []commandSpec `toml:"command"`
-	Envelope envelopeSpec  `toml:"envelope"`
+	Prism     prismSection  `toml:"prism"`
+	Command   []commandSpec `toml:"command"`
+	Envelope  envelopeSpec  `toml:"envelope"`
+	Transport transportSpec `toml:"transport"`
 }
 
 // envelopeSpec 是 [envelope] 段：声明业务信封消息与字段映射。
@@ -82,6 +84,15 @@ type envelopeSpec struct {
 	BinaryHeader []binaryHeaderField `toml:"binary_header"`
 	// Endian 是大端（be，默认）或小端（le）。
 	Endian string `toml:"endian"`
+}
+
+// transportSpec 是 [transport] 段。
+type transportSpec struct {
+	Kind          string `toml:"kind"`
+	Magic         []byte `toml:"magic"`
+	Tail          []byte `toml:"tail"`
+	Strip         bool   `toml:"strip"`
+	CmdInProtobuf bool   `toml:"cmd_in_protobuf"`
 }
 
 // binaryHeaderField 是 [[envelope.binary_header]] 的一项。
@@ -223,17 +234,18 @@ func loadAppSpec(path string) (appSpec, error) {
 	}
 
 	return appSpec{
-		Source:   path,
-		Proto:    resolveProtoPath(path, proto),
-		App:      app,
-		Type:     typ,
-		Port:     f.Port,
-		Target:   f.Target,
-		Depends:  f.Depends,
-		Groups:   groups,
-		Framing:  f.Prism.Framing,
-		Commands: f.Command,
-		Envelope: f.Envelope,
+		Source:    path,
+		Proto:     resolveProtoPath(path, proto),
+		App:       app,
+		Type:      typ,
+		Port:      f.Port,
+		Target:    f.Target,
+		Depends:   f.Depends,
+		Groups:    groups,
+		Framing:   f.Prism.Framing,
+		Commands:  f.Command,
+		Envelope:  f.Envelope,
+		Transport: f.Transport,
 	}, nil
 }
 
@@ -581,6 +593,7 @@ func projectFromConfig(root, configDir string) (*Project, error) {
 			return nil, err
 		}
 		pr.TOMLFile = routePath
+		pr.Transport = pickTransport(owners)
 	}
 
 	sort.Slice(proj.Protos, func(i, j int) bool { return proj.Protos[i].Name < proj.Protos[j].Name })
@@ -639,6 +652,26 @@ func writeRouteTOML(path string, p *Proto, owners []appSpec) error {
 	}
 	b.WriteString("]\n")
 	fmt.Fprintf(&b, "framing = %q\n", framing)
+
+	// 传输外壳：任一端声明即生效。
+	if ts := pickTransport(owners); ts.Kind != "" || len(ts.Magic) > 0 || len(ts.Tail) > 0 || ts.CmdInProtobuf {
+		b.WriteString("\n[transport]\n")
+		if ts.Kind != "" {
+			fmt.Fprintf(&b, "kind = %q\n", ts.Kind)
+		}
+		if len(ts.Magic) > 0 {
+			fmt.Fprintf(&b, "magic = [%s]\n", byteList(ts.Magic))
+		}
+		if len(ts.Tail) > 0 {
+			fmt.Fprintf(&b, "tail = [%s]\n", byteList(ts.Tail))
+		}
+		if ts.Strip {
+			b.WriteString("strip = true\n")
+		}
+		if ts.CmdInProtobuf {
+			b.WriteString("cmd_in_protobuf = true\n")
+		}
+	}
 
 	// 信封：任一端声明即生效（同一协议两端应一致）。
 	ev0 := pickEnvelope(owners)
@@ -741,4 +774,24 @@ func pickEnvelope(owners []appSpec) envelopeSpec {
 		}
 	}
 	return envelopeSpec{}
+}
+
+// pickTransport 从各端契约中选出传输声明。
+func pickTransport(owners []appSpec) transportSpec {
+	for _, o := range owners {
+		t := o.Transport
+		if t.Kind != "" || len(t.Magic) > 0 || len(t.Tail) > 0 || t.CmdInProtobuf {
+			return t
+		}
+	}
+	return transportSpec{}
+}
+
+// byteList 把字节切片渲染为 TOML 数组元素。
+func byteList(b []byte) string {
+	parts := make([]string, len(b))
+	for i, v := range b {
+		parts[i] = fmt.Sprintf("%#02x", v)
+	}
+	return strings.Join(parts, ", ")
 }

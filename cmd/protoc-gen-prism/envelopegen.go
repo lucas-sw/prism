@@ -28,6 +28,9 @@ func renderEnvelopeGen(p *Protocol, appPkg, msgImport, msgPkg string) string {
 		}
 	}
 
+	// 供类型转换使用的包别名（enum 需要 pb.Pkg 前缀）。
+	ec.MessagePkg = msgPkg
+
 	var b strings.Builder
 	b.WriteString(header(appPkg))
 	b.WriteString("import (\n")
@@ -66,7 +69,7 @@ func renderDecodeHeader(b *strings.Builder, ec envelopeConfig, msgPkg string) {
 	b.WriteString("\t\treturn session.Header{}, nil, err\n")
 	b.WriteString("\t}\n")
 	b.WriteString("\th := session.Header{\n")
-	fmt.Fprintf(b, "\t\tCmd:       %s,\n", parseFieldPath(f.Cmd).goAccess("pkt"))
+	fmt.Fprintf(b, "\t\tCmd:       %s,\n", castToUint32(ec, parseFieldPath(f.Cmd).goAccess("pkt")))
 	fmt.Fprintf(b, "\t\t%s\n", reqIDDecodeExpr(ec, "pkt"))
 	fmt.Fprintf(b, "\t\tIsResp:    %s,\n", isRespExpr(ec))
 	b.WriteString("\t}\n")
@@ -106,7 +109,7 @@ func renderEncodeHeader(b *strings.Builder, ec envelopeConfig, msgPkg string) {
 	}
 	// 会话层只提供 Cmd/ReqID/IsResp；终端 ID 与状态码由上层 codec 按需填充。
 	for _, kv := range []struct{ path, expr string }{
-		{parseFieldPath(f.Cmd).goSet("pkt"), "h.Cmd"},
+		{parseFieldPath(f.Cmd).goSet("pkt"), castFromUint32(ec, "h.Cmd")},
 		{parseFieldPath(f.ReqID).goSet("pkt"), reqIDEncodeExpr(ec)},
 	} {
 		fmt.Fprintf(b, "\t%s = %s\n", kv.path, kv.expr)
@@ -249,4 +252,28 @@ func renderIdentityProvider(b *strings.Builder, ec envelopeConfig, msgPkg string
 	b.WriteString("\tif !ok {\n\t\treturn \"\"\n\t}\n")
 	fmt.Fprintf(b, "\treturn strconv.FormatUint(uint64(%s), 10)\n", parseFieldPath(f.SrcTermID).goAccess("pkt"))
 	b.WriteString("}\n\n")
+}
+
+// castToUint32 在命令号字段为 enum 或其他整型时插入转换。
+func castToUint32(ec envelopeConfig, expr string) string {
+	switch ec.CmdKind {
+	case "enum", "int32", "uint64", "int64":
+		return fmt.Sprintf("uint32(%s)", expr)
+	}
+	return expr
+}
+
+// castFromUint32 在写回命令号时插入到目标类型的转换。
+func castFromUint32(ec envelopeConfig, expr string) string {
+	switch ec.CmdKind {
+	case "enum":
+		return fmt.Sprintf("(%s.%s)(%s)", ec.MessagePkg, ec.CmdGoType, expr)
+	case "int32":
+		return fmt.Sprintf("int32(%s)", expr)
+	case "uint64":
+		return fmt.Sprintf("uint64(%s)", expr)
+	case "int64":
+		return fmt.Sprintf("int64(%s)", expr)
+	}
+	return expr
 }

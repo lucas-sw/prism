@@ -70,6 +70,13 @@ func validate(p *Protocol) error {
 		return err
 	}
 	p.Envelope = ec
+
+	// 传输外壳：与信封联合校验（命令号在 protobuf 里时必须配信封）。
+	tc, err := validateTransport(p.Transport, ec)
+	if err != nil {
+		return err
+	}
+	p.Transport = tc
 	return nil
 }
 
@@ -160,7 +167,7 @@ func requireProto3(syntax string) error {
 
 // knownKeys 是各 TOML 段允许的键集合，用于给出拼写建议。
 var knownKeys = map[string][]string{
-	"": {"prism", "service", "protocol", "log", "cache", "db", "command", "envelope"},
+	"": {"prism", "service", "protocol", "log", "cache", "db", "command", "envelope", "transport"},
 	// 生成期只认影响代码生成的键；运行期参数放工程根 prism.toml。
 	"prism":   {"roles", "framing"},
 	"service": {"role", "addr"},
@@ -170,6 +177,7 @@ var knownKeys = map[string][]string{
 	// 生成期只认影响代码生成的键；运行期参数放工程根 prism.toml。
 	"envelope":        {"message", "resp_cmd_mask", "payload_kind", "fields", "binary_header", "endian"},
 	"envelope.fields": {"cmd", "req_id", "src_term_id", "dst_term_id", "code", "payload"},
+	"transport":       {"kind", "magic", "tail", "strip", "cmd_in_protobuf"},
 }
 
 // suggestKey 在候选集中找与输入最接近的键（编辑距离 <= 2）。

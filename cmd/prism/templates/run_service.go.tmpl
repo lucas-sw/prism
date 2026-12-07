@@ -5,6 +5,12 @@
 		SetupPeer: {{.ProtoPkg}}.RegisterSeq,
 		// 信封编解码器：未配置 [envelope] 时为 nil，沿用既有收发格式。
 		Envelope:  {{.AppPkg}}.EnvelopeCodec(),
+{{- if .HasTransport}}
+		// 传输外壳：由 [transport] 生成，覆盖默认的 TCP + 长度前缀。
+		Transport: {{.AppPkg}}.Transport(),
+		Wirer:     {{.AppPkg}}.Wirer(),
+		Framer:    {{.AppPkg}}.Framer(),
+{{- end}}
 {{- if .Server}}
 		LoginCmd:  {{.ProtoPkg}}.LoginCmd,
 		LoginKey:  {{.ProtoPkg}}.BindKey,

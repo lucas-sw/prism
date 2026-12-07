@@ -47,6 +47,11 @@ type Blueprint struct {
 	SetupPeer   func(*session.Peer)
 	Middleware  []interaction.Middleware
 
+	// Wirer 非空时覆盖由 framing 推导出的外壳。
+	Wirer pnet.Wirer
+	// Framer 非空时覆盖由 framing 推导出的命令号定位方式。
+	Framer pframe.Framer
+
 	// Envelope 非空时启用信封收发：头部布局与关联号由它决定。
 	// 由生成的 envelope_gen.go 提供；未配置 [envelope] 时保持 nil。
 	Envelope session.EnvelopeCodec
@@ -134,13 +139,22 @@ func Build(cfg Config, bp Blueprint) (*Runtime, error) {
 		}
 		framing = f.Framing()
 	}
-	w, err := buildWirer(framing)
-	if err != nil {
-		return nil, fmt.Errorf("step build-transport: %w", err)
+	// 外壳：调用方显式提供时优先，否则按 framing 推导。
+	w := bp.Wirer
+	if w == nil {
+		var err error
+		w, err = buildWirer(framing)
+		if err != nil {
+			return nil, fmt.Errorf("step build-transport: %w", err)
+		}
 	}
-	f, err := buildFramer(framing)
-	if err != nil {
-		return nil, fmt.Errorf("step build-transport: %w", err)
+	f := bp.Framer
+	if f == nil {
+		var err error
+		f, err = buildFramer(framing)
+		if err != nil {
+			return nil, fmt.Errorf("step build-transport: %w", err)
+		}
 	}
 
 	// ③ build-pipeline

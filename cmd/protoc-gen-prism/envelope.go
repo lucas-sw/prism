@@ -117,6 +117,13 @@ func validateEnvelope(ec envelopeConfig, msgs map[string]*descriptorpb.Descripto
 		if err := checkFieldKind(ec.Message, path.String(), fd, spec.Kind); err != nil {
 			return ec, err
 		}
+		// 记录命令号的实际类型，供生成器插入类型转换。
+		if spec.Kind == kindCmd {
+			ec.CmdKind = typeCategory(fd.GetType())
+			if fd.GetType() == descriptorpb.FieldDescriptorProto_TYPE_ENUM {
+				ec.CmdGoType = goTypeNameFromProto(fd.GetTypeName())
+			}
+		}
 		// 记录关联号的实际类型，供生成器选择 ReqID 还是 ReqIDStr。
 		if spec.Kind == kindReqID {
 			if fd.GetType() == descriptorpb.FieldDescriptorProto_TYPE_STRING {
@@ -261,4 +268,34 @@ func isIntegerLike(t descriptorpb.FieldDescriptorProto_Type) bool {
 		return true
 	}
 	return false
+}
+
+// typeCategory 把 proto 类型归类为生成器可识别的类别。
+func typeCategory(t descriptorpb.FieldDescriptorProto_Type) string {
+	switch t {
+	case descriptorpb.FieldDescriptorProto_TYPE_ENUM:
+		return "enum"
+	case descriptorpb.FieldDescriptorProto_TYPE_UINT32:
+		return "uint32"
+	case descriptorpb.FieldDescriptorProto_TYPE_INT32,
+		descriptorpb.FieldDescriptorProto_TYPE_SINT32:
+		return "int32"
+	case descriptorpb.FieldDescriptorProto_TYPE_UINT64,
+		descriptorpb.FieldDescriptorProto_TYPE_FIXED64:
+		return "uint64"
+	case descriptorpb.FieldDescriptorProto_TYPE_INT64,
+		descriptorpb.FieldDescriptorProto_TYPE_SINT64,
+		descriptorpb.FieldDescriptorProto_TYPE_SFIXED64:
+		return "int64"
+	}
+	return "uint32"
+}
+
+// goTypeNameFromProto 从 ".pkg.EnumName" 取 Go 类型名部分。
+func goTypeNameFromProto(full string) string {
+	name := strings.TrimPrefix(full, ".")
+	if i := strings.LastIndex(name, "."); i >= 0 {
+		name = name[i+1:]
+	}
+	return goFieldName(name)
 }
