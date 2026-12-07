@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="760" viewBox="0 0 960 760" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans CJK SC','PingFang SC',sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#57606a"/>
+    </marker>
+    <marker id="arrowUp" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#0969da"/>
+    </marker>
+    <style>
+      .title   { font-size: 22px; font-weight: 700; fill: #1f2328; }
+      .sub     { font-size: 13px; fill: #656d76; }
+      .lay     { font-size: 12px; font-weight: 700; fill: #ffffff; }
+      .pkg     { font-size: 13px; font-weight: 600; fill: #1f2328; }
+      .desc    { font-size: 11.5px; fill: #57606a; }
+      .note    { font-size: 11.5px; fill: #656d76; }
+      .cap     { font-size: 12px; font-weight: 700; fill: #1f2328; }
+      .grp     { font-size: 11px; fill: #656d76; font-weight: 600; letter-spacing: .5px; }
+    </style>
+  </defs>
+
+  <rect width="960" height="760" fill="#ffffff"/>
+
+  <!-- 标题 -->
+  <text x="32" y="42" class="title">Prism 架构</text>
+  <text x="32" y="64" class="sub">L1–L7 单向分层 · 上层只依赖下层 · archtest 强制断言</text>
+
+  <!-- ============ 左：分层栈 ============ -->
+  <text x="32" y="96" class="grp">分层栈（L7 → L1）</text>
+
+  <!-- L7 业务 -->
+  <rect x="32" y="108" width="470" height="76" rx="8" fill="#eef6ff" stroke="#b6d7f7"/>
+  <rect x="32" y="108" width="62" height="76" rx="8" fill="#0969da"/>
+  <rect x="84" y="108" width="10" height="76" fill="#0969da"/>
+  <text x="63" y="140" class="lay" text-anchor="middle">L7</text>
+  <text x="63" y="158" class="lay" text-anchor="middle">业务</text>
+  <text x="106" y="132" class="pkg">apps/&lt;service&gt; · internal/gen/app</text>
+  <text x="106" y="153" class="desc">controller（协议入口）→ service（业务实现）</text>
+  <text x="106" y="172" class="desc">你只写 service/ 与 app.go</text>
+
+  <!-- L6 装配 -->
+  <rect x="32" y="192" width="470" height="70" rx="8" fill="#f2f7ff" stroke="#b6d7f7"/>
+  <rect x="32" y="192" width="62" height="70" rx="8" fill="#1f6feb"/>
+  <rect x="84" y="192" width="10" height="70" fill="#1f6feb"/>
+  <text x="63" y="222" class="lay" text-anchor="middle">L6</text>
+  <text x="63" y="240" class="lay" text-anchor="middle">装配</text>
+  <text x="106" y="216" class="pkg">pkg/assembly</text>
+  <text x="106" y="237" class="desc">配置 + 生成物 → Runtime；Build 不联网，副作用只在 Start</text>
+
+  <!-- L5 生成 -->
+  <rect x="32" y="270" width="470" height="70" rx="8" fill="#f5f9ff" stroke="#b6d7f7"/>
+  <rect x="32" y="270" width="62" height="70" rx="8" fill="#388bfd"/>
+  <rect x="84" y="270" width="10" height="70" fill="#388bfd"/>
+  <text x="63" y="300" class="lay" text-anchor="middle">L5</text>
+  <text x="63" y="318" class="lay" text-anchor="middle">生成</text>
+  <text x="106" y="294" class="pkg">cmd/protoc-gen-prism · cmd/prism</text>
+  <text x="106" y="315" class="desc">descriptor + TOML → controller / service / api / app_gen</text>
+
+  <!-- L4 交互 -->
+  <rect x="32" y="348" width="470" height="70" rx="8" fill="#f8fbff" stroke="#b6d7f7"/>
+  <rect x="32" y="348" width="62" height="70" rx="8" fill="#58a6ff"/>
+  <rect x="84" y="348" width="10" height="70" fill="#58a6ff"/>
+  <text x="63" y="378" class="lay" text-anchor="middle">L4</text>
+  <text x="63" y="396" class="lay" text-anchor="middle">交互</text>
+  <text x="106" y="372" class="pkg">pkg/interaction</text>
+  <text x="106" y="393" class="desc">Context · Pipeline · Egress · Scheduler · Hook</text>
+
+  <!-- L3 会话 -->
+  <rect x="32" y="426" width="470" height="70" rx="8" fill="#fbfdff" stroke="#b6d7f7"/>
+  <rect x="32" y="426" width="62" height="70" rx="8" fill="#79c0ff"/>
+  <rect x="84" y="426" width="10" height="70" fill="#79c0ff"/>
+  <text x="63" y="456" class="lay" text-anchor="middle">L3</text>
+  <text x="63" y="474" class="lay" text-anchor="middle">会话</text>
+  <text x="106" y="450" class="pkg">pkg/session</text>
+  <text x="106" y="471" class="desc">连接 · 身份绑定 · 请求/应答配对（cmd, seq）</text>
+
+  <!-- L2 分帧 -->
+  <rect x="32" y="504" width="470" height="70" rx="8" fill="#fdffff" stroke="#b6d7f7"/>
+  <rect x="32" y="504" width="62" height="70" rx="8" fill="#a5d6ff"/>
+  <rect x="84" y="504" width="10" height="70" fill="#a5d6ff"/>
+  <text x="63" y="534" class="lay" text-anchor="middle">L2</text>
+  <text x="63" y="552" class="lay" text-anchor="middle">分帧</text>
+  <text x="106" y="528" class="pkg">pkg/frame</text>
+  <text x="106" y="549" class="desc">帧体 → (cmd, payloadStart)，零拷贝 · 禁止 import protobuf</text>
+
+  <!-- L1 传输 -->
+  <rect x="32" y="582" width="470" height="70" rx="8" fill="#ffffff" stroke="#b6d7f7"/>
+  <rect x="32" y="582" width="62" height="70" rx="8" fill="#c8e6ff"/>
+  <rect x="84" y="582" width="10" height="70" fill="#c8e6ff"/>
+  <text x="63" y="612" class="lay" text-anchor="middle" fill="#1f2328">L1</text>
+  <text x="63" y="630" class="lay" text-anchor="middle" fill="#1f2328">传输</text>
+  <text x="106" y="606" class="pkg">pkg/net</text>
+  <text x="106" y="627" class="desc">字节流 ↔ 完整帧 · TCP / 进程内 · 不认识命令号</text>
+
+  <!-- 依赖方向箭头（右侧） -->
+  <line x1="516" y1="146" x2="516" y2="617" stroke="#0969da" stroke-width="2" marker-end="url(#arrowUp)"/>
+  <text x="524" y="376" class="note" transform="rotate(90 524 376)" text-anchor="middle">L(n) 只依赖 L(n-1)</text>
+
+  <!-- ============ 右：横向可选基础设施 ============ -->
+  <text x="596" y="96" class="grp">横向可选基础设施</text>
+
+  <rect x="596" y="108" width="332" height="120" rx="8" fill="#fffaf2" stroke="#f0d4a8"/>
+  <text x="614" y="133" class="cap">pkg/cache</text>
+  <text x="614" y="155" class="desc">分片 TTL 缓存</text>
+  <text x="614" y="175" class="desc">与通信栈平行，零框架耦合</text>
+  <text x="614" y="195" class="desc">L1–L5 不得 import 它</text>
+  <text x="614" y="215" class="desc">可独立复用</text>
+
+  <rect x="596" y="240" width="332" height="120" rx="8" fill="#fffaf2" stroke="#f0d4a8"/>
+  <text x="614" y="265" class="cap">pkg/db</text>
+  <text x="614" y="287" class="desc">SQLite 主备双连接池</text>
+  <text x="614" y="307" class="desc">PRAGMA / 事务 / 迁移</text>
+  <text x="614" y="327" class="desc">同样不得被 L1–L5 依赖</text>
+  <text x="614" y="347" class="desc">可独立复用</text>
+
+  <text x="596" y="392" class="note">仅 L6 装配层与 L7 业务层可按需使用</text>
+
+  <!-- ============ 右上：一次调用的链路 ============ -->
+  <text x="596" y="432" class="grp">一次调用链路</text>
+  <rect x="596" y="444" width="332" height="208" rx="8" fill="#f6f8fa" stroke="#d8dee4"/>
+  <text x="614" y="470" class="desc" font-family="ui-monospace,Menlo,monospace">业务 p.SvcX.Out.G()</text>
+  <text x="626" y="492" class="note">↓ Egress.Call（codec + seq）</text>
+  <text x="614" y="514" class="desc" font-family="ui-monospace,Menlo,monospace">L4 → L3 write</text>
+  <text x="626" y="536" class="note">↓</text>
+  <text x="614" y="558" class="desc" font-family="ui-monospace,Menlo,monospace">L2 → L1 frame → TCP</text>
+  <text x="626" y="580" class="note">↓</text>
+  <text x="614" y="602" class="desc" font-family="ui-monospace,Menlo,monospace">对端 L1 → L2 → L3</text>
+  <text x="626" y="624" class="note">↓ 应答唤醒 + Pipeline → Handler</text>
+  <text x="614" y="644" class="desc" font-family="ui-monospace,Menlo,monospace">decode → service → encode</text>
+
+  <!-- ============ 底部：红线圈 ============ -->
+  <rect x="32" y="672" width="896" height="64" rx="8" fill="#fff5f5" stroke="#f5c2c2"/>
+  <text x="48" y="696" class="cap">archtest 强制的红线</text>
+  <text x="48" y="718" class="desc">① 上层不得反向依赖下层　② L2/L3 禁止 import protobuf　③ cache/db 与通信栈双向隔离　④ 框架不含任何面板/页面实现</text>
+</svg>

@@ -196,8 +196,20 @@ func serveDocRaw(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "文档不存在: "+name, http.StatusNotFound)
 		return
 	}
-	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Header().Set("Content-Type", rawContentType(name))
 	_, _ = w.Write(md)
+}
+
+// rawContentType 按扩展名给出 Content-Type；
+// 收窄到实际嵌入的两类，避免回显任意类型。
+func rawContentType(name string) string {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".svg":
+		return "image/svg+xml"
+	case ".md":
+		return "text/markdown; charset=utf-8"
+	}
+	return "application/octet-stream"
 }
 
 // writeHTML 统一设置响应头并写出。

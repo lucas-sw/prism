@@ -8,5 +8,5 @@ import "embed"
 
 // FS 是嵌入的文档集合，路径前缀为 "docs/"。
 //
-//go:embed *.md
+//go:embed *.md *.svg
 var FS embed.FS

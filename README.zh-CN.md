@@ -127,6 +127,61 @@ func (c *Controller) EchoReq(ctx *interaction.Context, req *echopb.EchoReq) (*ec
 运行期配置（端口、重连、缓存、日志级别）在根目录 `prism.toml`，
 生成代码不写死任何部署参数。
 
+## 内置文档服务
+
+```bash
+prism doc web
+```
+
+```
+prism 文档服务已启动
+
+  打开   http://127.0.0.1:8099
+  停止   Ctrl+C
+```
+
+浏览器打开即阅读全部文档（使用手册、命令参考、工程范式、验收与发布流程）。
+
+- **文档已嵌入 `prism` 二进制** —— 不需要源码目录，不需要网络，内网离线可用
+- 自带极简 Markdown 渲染，零第三方依赖
+- 支持导出静态站点，可放到任意静态服务器
+
+| 命令 | 用途 |
+| --- | --- |
+| `prism doc web` | 本机 `8099` 启动 |
+| `prism doc web -addr 0.0.0.0:8099` | 允许同网段访问 |
+| `prism doc export ./site` | 导出静态站（`index.html` + 每篇一个 `.html`） |
+| `prism doc -h` | 查看帮助 |
+
+服务路由：
+
+| 路径 | 内容 |
+| --- | --- |
+| `/` | 文档首页（卡片导航） |
+| `/doc/<file>.md` | 渲染后的页面 |
+| `/raw/<file>.md` | Markdown 原文 |
+
+## 架构
+
+<p align="center">
+  <img src="docs/architecture.svg" alt="Prism 架构：L1–L7 单向分层" width="860">
+</p>
+
+七层**单向**依赖：L(n) 只依赖 L(n-1)，由 `archtest` 用 `go list -deps` 强制断言。
+
+| 层 | 包 | 职责 |
+| --- | --- | --- |
+| L1 传输 | `pkg/net` | 字节流 ↔ 完整帧，TCP / 进程内；不认识命令号 |
+| L2 分帧 | `pkg/frame` | 帧体 → `(cmd, payloadStart)`，零拷贝；禁止 import protobuf |
+| L3 会话 | `pkg/session` | 连接、身份绑定、请求/应答配对 |
+| L4 交互 | `pkg/interaction` | Context、Pipeline、Egress、Scheduler、Hook |
+| L5 生成 | `cmd/protoc-gen-prism` | descriptor + TOML → 协议胶水 |
+| L6 装配 | `pkg/assembly` | 配置 + 生成物 → Runtime（Build 不联网） |
+| L7 业务 | `apps/<service>` | 你的业务代码 |
+
+`pkg/cache` 与 `pkg/db` 是**横向可选**基础设施，与通信栈平行：
+L1–L5 不得 import 它们，它们也不得反向依赖通信核心，两者均可独立复用。
+
 ## 一次收发的链路
 
 ```text

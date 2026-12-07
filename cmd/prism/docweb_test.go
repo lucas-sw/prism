@@ -118,3 +118,28 @@ func TestRenderIndex(t *testing.T) {
 		}
 	}
 }
+
+// TestRawContentType 验证原始文件按扩展名给出正确的 Content-Type。
+func TestRawContentType(t *testing.T) {
+	cases := map[string]string{
+		"architecture.svg": "image/svg+xml",
+		"USAGE.md":         "text/markdown; charset=utf-8",
+		"unknown.bin":      "application/octet-stream",
+	}
+	for name, want := range cases {
+		if got := rawContentType(name); got != want {
+			t.Errorf("%s: 期望 %q，得到 %q", name, want, got)
+		}
+	}
+}
+
+// TestArchitectureSVGEmbedded 验证架构图已随二进制嵌入。
+func TestArchitectureSVGEmbedded(t *testing.T) {
+	data, err := docsFS.ReadFile("architecture.svg")
+	if err != nil {
+		t.Fatalf("architecture.svg 未嵌入: %v", err)
+	}
+	if !strings.HasPrefix(string(data), "<?xml") || !strings.Contains(string(data), "<svg") {
+		t.Fatal("architecture.svg 内容不像是合法的 SVG")
+	}
+}

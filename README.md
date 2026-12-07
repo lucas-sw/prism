@@ -130,6 +130,63 @@ func (c *Controller) EchoReq(ctx *interaction.Context, req *echopb.EchoReq) (*ec
 Runtime configuration (ports, reconnect, cache, log level) lives in `prism.toml`
 at the project root — generated code never hardcodes it.
 
+## Built-in Documentation Server
+
+```bash
+prism doc web
+```
+
+```
+prism doc server started
+
+  open   http://127.0.0.1:8099
+  stop   Ctrl+C
+```
+
+Open it in a browser to read every document — usage guide, CLI reference,
+engineering paradigm, verification and release process.
+
+- **Docs are embedded in the `prism` binary** — no source tree needed, works offline
+- Minimal built-in Markdown renderer, zero third-party dependencies
+- Exports to a static site you can host anywhere
+
+| Command | Purpose |
+| --- | --- |
+| `prism doc web` | Serve on `127.0.0.1:8099` |
+| `prism doc web -addr 0.0.0.0:8099` | Allow access from the local network |
+| `prism doc export ./site` | Export a static site (`index.html` + one `.html` per doc) |
+| `prism doc -h` | Show help |
+
+Routes:
+
+| Path | Content |
+| --- | --- |
+| `/` | Index with card navigation |
+| `/doc/<file>.md` | Rendered page |
+| `/raw/<file>.md` | Raw Markdown |
+
+## Architecture
+
+<p align="center">
+  <img src="docs/architecture.svg" alt="Prism architecture: L1-L7 unidirectional layering" width="860">
+</p>
+
+Seven layers with **one-way** dependencies: L(n) depends only on L(n-1),
+enforced by `archtest` through `go list -deps`.
+
+| Layer | Package | Responsibility |
+| --- | --- | --- |
+| L1 transport | `pkg/net` | Byte stream to complete frames, TCP / in-process; no knowledge of command codes |
+| L2 framing | `pkg/frame` | Frame to `(cmd, payloadStart)`, zero-copy; must not import protobuf |
+| L3 session | `pkg/session` | Connections, identity binding, request/response pairing |
+| L4 interaction | `pkg/interaction` | Context, Pipeline, Egress, Scheduler, Hook |
+| L5 generation | `cmd/protoc-gen-prism` | descriptor + TOML to protocol glue |
+| L6 assembly | `pkg/assembly` | Config + generated code to Runtime (Build never dials) |
+| L7 business | `apps/<service>` | Your business code |
+
+`pkg/cache` and `pkg/db` are **orthogonal, optional** infrastructure parallel to the
+communication stack: L1-L5 must not import them, and they must not depend back on the
+core, so both are reusable on their own.
 
 ## How a Call Flows
 
