@@ -164,7 +164,7 @@ var knownKeys = map[string][]string{
 	"db":      {"enabled", "ddl_dir"},
 	"command": {"group", "initiator", "req_cmd", "req_msg", "resp_cmd", "resp_msg", "no_reply", "bind_field", "seq_field", "periodic"},
 	// 生成期只认影响代码生成的键；运行期参数放工程根 prism.toml。
-	"envelope":        {"message", "resp_cmd_mask", "fields"},
+	"envelope":        {"message", "resp_cmd_mask", "payload_kind", "fields"},
 	"envelope.fields": {"cmd", "req_id", "src_term_id", "dst_term_id", "code", "payload"},
 }
 
