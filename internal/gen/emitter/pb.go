@@ -1,10 +1,12 @@
 package emitter
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 
+	"github.com/lucas-sw/prism/internal/gen/codegen"
 	"github.com/lucas-sw/prism/internal/gen/ir"
 )
 
@@ -19,11 +21,63 @@ func (PbEmitter) Name() string { return "pb" }
 
 // Emit 实现 Emitter。
 //
-// 注意：这里只登记需要编译的协议；真正的 protoc 调用由 Pipeline 的
-// PreStep 完成（因为它需要写盘才能拿到 .pb.go）。本方法返回空，
-// 保证 Emitter 本身是纯内存的。
+// .pb.go 由 protoc 直接写盘（Pipeline 的 Compile 步骤），
+// 这里只产出内存部分的 prism_pb.go：命令号常量与消息工厂。
 func (PbEmitter) Emit(p *ir.Project) ([]Artifact, error) {
-	return nil, nil
+	src, err := emitPBCommands(p)
+	if err != nil {
+		return nil, err
+	}
+	return []Artifact{{Path: "gen/pb/prism_pb.go", Content: src, Policy: Overwrite}}, nil
+}
+
+// emitPBCommands 把全部路由的命令号汇总成常量与消息工厂（纯内存）。
+func emitPBCommands(p *ir.Project) ([]byte, error) {
+	g := codegen.NewGoFile("pb", Header)
+	g.Use("google.golang.org/protobuf/proto")
+
+	g.L("// 命令号常量与消息工厂：由 proto/ 下的全部 [[route]] 汇总生成。")
+	g.L("const (")
+	seen := map[string]bool{}
+	for _, svc := range sortedService(p) {
+		for _, r := range svc.Routes {
+			id := ir.GoIdent(r.Name)
+			if r.HasCmd && !seen["Cmd"+id] {
+				seen["Cmd"+id] = true
+				g.L("\tCmd%s uint32 = 0x%02X", id, r.Cmd)
+			}
+			if r.HasResp && !seen["Cmd"+id+"Ans"] {
+				seen["Cmd"+id+"Ans"] = true
+				g.L("\tCmd%sAns uint32 = 0x%02X", id, r.RespCmd)
+			}
+		}
+	}
+	g.L(")")
+	g.L("")
+
+	g.L("// NewMessage 按命令号构造空消息。")
+	g.L("func NewMessage(cmd uint32) proto.Message {")
+	g.L("\tswitch cmd {")
+	cases := map[string]bool{}
+	for _, svc := range sortedService(p) {
+		for _, r := range svc.Routes {
+			if r.HasCmd && !cases[fmt.Sprintf("0x%02X", r.Cmd)] {
+				cases[fmt.Sprintf("0x%02X", r.Cmd)] = true
+				g.L("\tcase 0x%02X:", r.Cmd)
+				g.L("\t\treturn &%s{}", r.Req)
+			}
+			if r.HasResp && !cases[fmt.Sprintf("0x%02X", r.RespCmd)] {
+				cases[fmt.Sprintf("0x%02X", r.RespCmd)] = true
+				g.L("\tcase 0x%02X:", r.RespCmd)
+				g.L("\t\treturn &%s{}", r.Resp)
+			}
+		}
+	}
+	g.L("\t}")
+	g.L("\treturn nil")
+	g.L("}")
+
+	return g.Bytes()
 }
 
 // ProtoModule 返回消息包的 import 路径。

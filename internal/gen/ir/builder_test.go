@@ -1,0 +1,258 @@
+package ir_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lucas-sw/prism/internal/gen/ir"
+)
+
+// project 在临时目录里搭一个最小工程。
+func project(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	write(t, filepath.Join(root, "go.mod"), "module example.com/demo\n\ngo 1.21\n")
+	for rel, body := range files {
+		write(t, filepath.Join(root, rel), body)
+	}
+	return root
+}
+
+func write(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const basicProto = `syntax = "proto3";
+package echo;
+message PingReq { uint64 seq = 1; string msg = 2; }
+message PingAns { uint64 seq = 1; string msg = 2; }
+`
+
+// TestDefaults 验证省略的键被归一化成默认值。
+func TestDefaults(t *testing.T) {
+	root := project(t, map[string]string{
+		"proto/echo/echo.proto": basicProto,
+		"proto/echo/echo.server.toml": `
+listen = "tcp://127.0.0.1:19700"
+[[route]]
+from = "client"
+req  = "PingReq"
+resp = "PingAns"
+req_cmd = 0x01
+resp_cmd = 0x81
+`,
+	})
+	p, err := ir.Build(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := p.Services[0]
+	if svc.Name != "echo_server" {
+		t.Fatalf("省略 name 应由文件名推导，得到 %q", svc.Name)
+	}
+	if svc.Role != ir.RoleServer || svc.Scheme != "tcp" || svc.Addr != "127.0.0.1:19700" {
+		t.Fatalf("端点推导错误: %+v", svc)
+	}
+	if svc.Reconnect != 2*time.Second || svc.Timeout != 5*time.Second {
+		t.Fatalf("默认时长错误: reconnect=%v timeout=%v", svc.Reconnect, svc.Timeout)
+	}
+	if svc.Codec.Type != "cmd16" {
+		t.Fatalf("默认 codec 应为 cmd16，得到 %q", svc.Codec.Type)
+	}
+	if r := svc.Routes[0]; r.Name != "Ping" {
+		t.Fatalf("方法名应由 req 推导，得到 %q", r.Name)
+	}
+}
+
+// TestUnaryWhenRespOmitted 验证省略 resp 判为单向通知。
+func TestUnaryWhenRespOmitted(t *testing.T) {
+	root := project(t, map[string]string{
+		"proto/echo/echo.proto": basicProto,
+		"proto/echo/echo.server.toml": `
+listen = "tcp://127.0.0.1:1"
+[[route]]
+from = "client"
+req  = "PingAns"
+req_cmd = 0x02
+`,
+	})
+	p, err := ir.Build(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Services[0].Routes[0].Unary() {
+		t.Fatal("省略 resp 应为单向通知")
+	}
+}
+
+// TestUseSingleLevel 验证 1 层 use：标量本地覆盖、路由追加。
+func TestUseSingleLevel(t *testing.T) {
+	root := project(t, map[string]string{
+		"proto/echo/echo.proto": basicProto,
+		"proto/echo/echo.spec.toml": `
+codec = "cmd32"
+timeout = "9s"
+[[route]]
+from = "client"
+req  = "PingReq"
+resp = "PingAns"
+req_cmd = 0x01
+resp_cmd = 0x81
+`,
+		"proto/echo/echo.server.toml": `
+use    = "echo.spec.toml"
+listen = "tcp://127.0.0.1:1"
+timeout = "3s"
+[[route]]
+from = "server"
+req  = "PingAns"
+req_cmd = 0x02
+`,
+	})
+	p, err := ir.Build(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := p.Services[0]
+	if svc.Codec.Type != "cmd32" {
+		t.Fatalf("codec 应继承 spec，得到 %q", svc.Codec.Type)
+	}
+	if svc.Timeout != 3*time.Second {
+		t.Fatalf("标量应本地覆盖，得到 %v", svc.Timeout)
+	}
+	if len(svc.Routes) != 2 {
+		t.Fatalf("路由应追加合并，得到 %d 条", len(svc.Routes))
+	}
+}
+
+// TestUseRecursiveRejected 验证 2 层 use 被拒绝。
+func TestUseRecursiveRejected(t *testing.T) {
+	root := project(t, map[string]string{
+		"proto/echo/echo.spec.toml": `
+use = "other.spec.toml"
+[[route]]
+from = "client"
+req  = "PingReq"
+req_cmd = 0x01
+`,
+		"proto/echo/echo.server.toml": `
+use    = "echo.spec.toml"
+listen = "tcp://127.0.0.1:1"
+`,
+	})
+	if _, err := ir.Build(root); err == nil || !strings.Contains(err.Error(), "1 层继承") {
+		t.Fatalf("递归 use 应被拒绝，得到 %v", err)
+	}
+}
+
+// TestUnknownKeyRejected 验证未知顶层键报错。
+func TestUnknownKeyRejected(t *testing.T) {
+	root := project(t, map[string]string{
+		"proto/echo/echo.server.toml": `
+listen = "tcp://127.0.0.1:1"
+timout = "5s"
+`,
+	})
+	if _, err := ir.Build(root); err == nil || !strings.Contains(err.Error(), "未知顶层键") {
+		t.Fatalf("未知键应报错，得到 %v", err)
+	}
+}
+
+// TestEndpointConflictRejected 验证同端口冲突。
+func TestEndpointConflictRejected(t *testing.T) {
+	root := project(t, map[string]string{
+		"proto/a/a.proto": basicProto,
+		"proto/a/a.server.toml": `
+name = "a_server"
+listen = "tcp://127.0.0.1:19700"
+[[route]]
+from = "client"
+req  = "PingReq"
+req_cmd = 0x01
+`,
+		"proto/b/b.server.toml": `
+name = "b_server"
+listen = "tcp://127.0.0.1:19700"
+[[route]]
+from = "client"
+req  = "PingReq"
+req_cmd = 0x01
+`,
+	})
+	if _, err := ir.Build(root); err == nil || !strings.Contains(err.Error(), "都监听") {
+		t.Fatalf("端口冲突应报错，得到 %v", err)
+	}
+}
+
+// TestCmdOutOfRange 验证 cmd16 命令号越界。
+func TestCmdOutOfRange(t *testing.T) {
+	root := project(t, map[string]string{
+		"proto/echo/echo.proto": basicProto,
+		"proto/echo/echo.server.toml": `
+listen = "tcp://127.0.0.1:1"
+[[route]]
+from = "client"
+req  = "PingReq"
+req_cmd = 0x7FFFFFFF
+`,
+	})
+	// 命令号本身在 ir 层合法（uint32），越界由 codec 驱动校验。
+	p, err := ir.Build(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Services[0].Routes[0].Cmd != 0x7FFFFFFF {
+		t.Fatal("ir 层应保留原始命令号")
+	}
+}
+
+// TestBindOnlyFromClient 验证 bind 只能由 client 发起。
+func TestBindOnlyFromClient(t *testing.T) {
+	root := project(t, map[string]string{
+		"proto/echo/echo.proto": basicProto,
+		"proto/echo/echo.server.toml": `
+listen = "tcp://127.0.0.1:1"
+[[route]]
+from = "server"
+req  = "PingReq"
+req_cmd = 0x01
+bind = "msg"
+`,
+	})
+	if _, err := ir.Build(root); err == nil || !strings.Contains(err.Error(), "登录绑定") {
+		t.Fatalf("server 发起 bind 应报错，得到 %v", err)
+	}
+}
+
+// TestIntervalParsed 验证 interval 被解析为时长。
+func TestIntervalParsed(t *testing.T) {
+	root := project(t, map[string]string{
+		"proto/echo/echo.proto": basicProto,
+		"proto/echo/echo.client.toml": `
+dial = "tcp://127.0.0.1:1"
+[[route]]
+from = "client"
+req  = "PingReq"
+resp = "PingAns"
+req_cmd = 0x01
+resp_cmd = 0x81
+interval = "3s"
+`,
+	})
+	p, err := ir.Build(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Services[0].Routes[0].Interval != 3*time.Second {
+		t.Fatalf("interval 解析错误: %v", p.Services[0].Routes[0].Interval)
+	}
+}

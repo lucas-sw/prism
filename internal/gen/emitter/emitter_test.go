@@ -1,0 +1,283 @@
+package emitter_test
+
+import (
+	"go/parser"
+	"go/token"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lucas-sw/prism/internal/gen/codec"
+	"github.com/lucas-sw/prism/internal/gen/emitter"
+	"github.com/lucas-sw/prism/internal/gen/ir"
+)
+
+// svc 构造一个服务。
+func svc(role ir.Role, codecType string) ir.Service {
+	s := ir.Service{
+		Name: "echo_" + string(role), Role: role, Scheme: "tcp", Addr: "127.0.0.1:19700",
+		Reconnect: 2 * time.Second, Timeout: 5 * time.Second, Proto: "/p/echo.proto",
+		Codec: ir.CodecSpec{Type: codecType},
+	}
+	return s
+}
+
+// route 构造一条路由。
+func route(name string, from ir.Role, unary bool, cmd, resp uint32) ir.Route {
+	r := ir.Route{Name: name, From: from, Req: name + "Req", Cmd: cmd, HasCmd: true}
+	if !unary {
+		r.Resp = name + "Ans"
+		r.RespCmd = resp
+		r.HasResp = true
+	}
+	return r
+}
+
+// desc 构造协议描述。
+func desc() *codec.ProtoDesc {
+	return &codec.ProtoDesc{
+		Package: "echo",
+		Messages: map[string]*codec.Message{
+			"Packet": {
+				Name: "Packet",
+				Fields: []codec.Field{
+					{Name: "seq", Number: 1, Type: "UINT64"},
+					{Name: "ping_req", Number: 2, Type: "message", TypeName: ".echo.PingReq", Oneof: "body"},
+					{Name: "ping_ans", Number: 3, Type: "message", TypeName: ".echo.PingAns", Oneof: "body"},
+				},
+				Oneofs: map[string][]string{"body": {"ping_req", "ping_ans"}},
+			},
+			"PingReq": {Name: "PingReq", Fields: []codec.Field{{Name: "msg", Number: 2, Type: "STRING"}}},
+			"PingAns": {Name: "PingAns", Fields: []codec.Field{{Name: "msg", Number: 2, Type: "STRING"}}},
+			"KickReq": {Name: "KickReq", Fields: []codec.Field{{Name: "reason", Number: 2, Type: "STRING"}}},
+		},
+	}
+}
+
+// emit 运行指定发射器。
+func emit(t *testing.T, e emitter.Emitter, p *ir.Project) map[string]string {
+	t.Helper()
+	files, err := e.Emit(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, f := range files {
+		out[f.Path] = string(f.Content)
+	}
+	return out
+}
+
+// assertParses 断言产物是合法 Go。
+func assertParses(t *testing.T, path, src string) {
+	t.Helper()
+	if !strings.HasSuffix(path, ".go") {
+		return
+	}
+	if _, err := parser.ParseFile(token.NewFileSet(), path, src, parser.AllErrors); err != nil {
+		t.Fatalf("%s 语法非法: %v\n%s", path, err, src)
+	}
+}
+
+// TestCodecAssembly 验证三种 codec 的装配选择。
+func TestCodecAssembly(t *testing.T) {
+	cases := []struct {
+		codec string
+		want  []string
+	}{
+		{"cmd16", []string{`wirerFor("tcp", "cmd16")`, `framerFor("cmd16")`, `pnet.LengthPrefixWirer{}`, `pframe.CmdPrefixFramer{}`}},
+		{"cmd32", []string{`wirerFor("tcp", "cmd32")`, `pnet.LengthPrefix32Wirer{}`, `pframe.FixedHeaderFramer{}`}},
+		{"envelope", []string{`framerFor("envelope")`, `pframe.WholeBodyFramer{}`, `Envelope:  EnvelopeCodec()`}},
+	}
+	for _, c := range cases {
+		t.Run(c.codec, func(t *testing.T) {
+			s := svc(ir.RoleServer, c.codec)
+			s.Routes = []ir.Route{route("Ping", ir.RoleClient, false, 0x01, 0x81)}
+			if c.codec == "envelope" {
+				// envelope 需要信封消息名才能生成 codec。
+				s.Codec.Options = map[string]any{"msg": "Packet"}
+			}
+			p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{s}, Protos: []string{"/p/echo.proto"}}
+			files := emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
+			run := files["gen/boot/echo_server/run.go"]
+			if run == "" {
+				t.Fatal("缺少 run.go")
+			}
+			assertParses(t, "run.go", run)
+			for _, want := range c.want {
+				if !strings.Contains(run, want) {
+					t.Fatalf("%s 的 run.go 缺少 %q", c.codec, want)
+				}
+			}
+		})
+	}
+}
+
+// TestUnarySignature 验证单向通知生成无返回值签名。
+func TestUnarySignature(t *testing.T) {
+	s := svc(ir.RoleServer, "cmd16")
+	s.Routes = []ir.Route{route("Kick", ir.RoleClient, true, 0x02, 0)}
+	p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{s}, Protos: []string{"/p/echo.proto"}}
+	descs := map[string]*codec.ProtoDesc{"echo": desc()}
+
+	boot := emit(t, emitter.BootEmitter{Descs: descs}, p)
+	handlers := boot["gen/boot/echo_server/handlers.go"]
+	assertParses(t, "handlers.go", handlers)
+	if !strings.Contains(handlers, "Kick(ctx context.Context, req *pb.KickReq) error") {
+		t.Fatalf("单向应生成无返回值签名:\n%s", handlers)
+	}
+	if strings.Contains(handlers, "*pb.KickAns") {
+		t.Fatal("单向不应出现应答类型")
+	}
+
+	skel := emit(t, emitter.SkeletonEmitter{Descs: descs}, p)
+	handler := skel["services/echo_server/handler.go"]
+	assertParses(t, "handler.go", handler)
+	if !strings.Contains(handler, "func (s *Service) Kick(ctx context.Context, req *pb.KickReq) error") {
+		t.Fatalf("handler.go 单向签名错误:\n%s", handler)
+	}
+}
+
+// TestHandlerHasNoProtocolDetails 验证 services/handler.go 不含命令号与类型断言。
+func TestHandlerHasNoProtocolDetails(t *testing.T) {
+	s := svc(ir.RoleServer, "cmd16")
+	s.Routes = []ir.Route{route("Ping", ir.RoleClient, false, 0x01, 0x81)}
+	p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{s}, Protos: []string{"/p/echo.proto"}}
+	skel := emit(t, emitter.SkeletonEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
+	handler := skel["services/echo_server/handler.go"]
+	for _, forbidden := range []string{"0x", "interaction.Context", "c.Req.(*pb.", "map[uint32]"} {
+		if strings.Contains(handler, forbidden) {
+			t.Fatalf("services/handler.go 不得包含 %q:\n%s", forbidden, handler)
+		}
+	}
+}
+
+// TestBootHasDispatch 验证 boot 里有强类型接口与分发胶水。
+func TestBootHasDispatch(t *testing.T) {
+	s := svc(ir.RoleServer, "cmd16")
+	s.Routes = []ir.Route{route("Ping", ir.RoleClient, false, 0x01, 0x81)}
+	p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{s}, Protos: []string{"/p/echo.proto"}}
+	boot := emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
+	h := boot["gen/boot/echo_server/handlers.go"]
+	for _, want := range []string{"type Handler interface", "Ping(ctx context.Context", "func Handlers(h Handler)", "m[CmdPing]", "c.Req.(*pb.PingReq)"} {
+		if !strings.Contains(h, want) {
+			t.Fatalf("handlers.go 缺少 %q:\n%s", want, h)
+		}
+	}
+}
+
+// TestBindGlue 验证 bind 生成身份提取胶水。
+func TestBindGlue(t *testing.T) {
+	s := svc(ir.RoleServer, "cmd16")
+	r := route("Ping", ir.RoleClient, false, 0x01, 0x81)
+	r.Bind = "msg"
+	s.Routes = []ir.Route{r}
+	p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{s}, Protos: []string{"/p/echo.proto"}}
+	boot := emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
+	bind := boot["gen/boot/echo_server/bind.go"]
+	if bind == "" {
+		t.Fatal("声明 bind 后应生成 bind.go")
+	}
+	assertParses(t, "bind.go", bind)
+	for _, want := range []string{"const LoginCmd uint32 = 0x01", "func LoginKey(m proto.Message) string"} {
+		if !strings.Contains(bind, want) {
+			t.Fatalf("bind.go 缺少 %q:\n%s", want, bind)
+		}
+	}
+	if !strings.Contains(boot["gen/boot/echo_server/run.go"], "LoginKey:  LoginKey") {
+		t.Fatal("run.go 应注入 LoginKey")
+	}
+}
+
+// TestIntervalOnlyOnInitiator 验证 interval 只在发起端生成任务。
+func TestIntervalOnlyOnInitiator(t *testing.T) {
+	cli := svc(ir.RoleClient, "cmd16")
+	r := route("Ping", ir.RoleClient, false, 0x01, 0x81)
+	r.Interval = 2 * time.Second
+	cli.Routes = []ir.Route{r}
+
+	srv := svc(ir.RoleServer, "cmd16")
+	srv.Routes = []ir.Route{route("Ping", ir.RoleClient, false, 0x01, 0x81)}
+
+	p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{cli, srv}, Protos: []string{"/p/echo.proto"}}
+	boot := emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
+
+	if !strings.Contains(boot["gen/boot/echo_client/run.go"], "interaction.FuncTask") {
+		t.Fatal("发起端应生成周期任务")
+	}
+	if strings.Contains(boot["gen/boot/echo_server/run.go"], "FuncTask") {
+		t.Fatal("接收端不应生成周期任务")
+	}
+}
+
+// TestFacadeNoServicesImport 验证 gen/p 不 import services，且 memCache 有锁。
+func TestFacadeNoServicesImport(t *testing.T) {
+	p := &ir.Project{
+		Module:   "example.com/demo",
+		Services: []ir.Service{svc(ir.RoleServer, "cmd16")},
+		Facades: []ir.Facade{{
+			Service: "echo_server", Type: "API",
+			Methods: []ir.Method{
+				{Name: "Notify", Params: "id string", Results: ""},
+				{Name: "Version", Params: "", Results: "string"},
+			},
+		}},
+	}
+	files := emit(t, emitter.FacadeEmitter{}, p)
+
+	base := files["gen/p/base.go"]
+	assertParses(t, "base.go", base)
+	for _, want := range []string{"sync.RWMutex", "c.mu.RLock()", "c.mu.Lock()"} {
+		if !strings.Contains(base, want) {
+			t.Fatalf("base.go 缺少锁保护 %q:\n%s", want, base)
+		}
+	}
+
+	global := files["gen/p/global.go"]
+	assertParses(t, "global.go", global)
+	// 只检查 import 块（注释里会出现 services/* 字样）。
+	if f, err := parser.ParseFile(token.NewFileSet(), "global.go", global, parser.ImportsOnly); err == nil {
+		for _, imp := range f.Imports {
+			if strings.Contains(imp.Path.Value, "/services/") {
+				t.Fatalf("gen/p 不得 import services: %s", imp.Path.Value)
+			}
+		}
+	} else {
+		t.Fatalf("global.go 解析失败: %v", err)
+	}
+	// 无返回值方法必须出现在接口里。
+	if !strings.Contains(global, "Notify(id string)") {
+		t.Fatalf("无返回值方法应进入接口:\n%s", global)
+	}
+}
+
+// TestCreateIfMissingPolicy 验证手写骨架的策略标记。
+func TestCreateIfMissingPolicy(t *testing.T) {
+	s := svc(ir.RoleServer, "cmd16")
+	s.Routes = []ir.Route{route("Ping", ir.RoleClient, false, 0x01, 0x81)}
+	p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{s}, Protos: []string{"/p/echo.proto"}}
+
+	files, err := emitter.SkeletonEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}.Emit(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) == 0 {
+		t.Fatal("应产出骨架文件")
+	}
+	for _, f := range files {
+		if f.Policy != emitter.CreateIfMissing {
+			t.Fatalf("%s 的策略应为 CreateIfMissing（手写代码不可覆盖），实际 %v", f.Path, f.Policy)
+		}
+	}
+
+	// 生成物必须是 Overwrite。
+	boot, err := emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}.Emit(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range boot {
+		if f.Policy != emitter.Overwrite {
+			t.Fatalf("%s 的策略应为 Overwrite，实际 %v", f.Path, f.Policy)
+		}
+	}
+}

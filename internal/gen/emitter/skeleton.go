@@ -76,9 +76,7 @@ func (e SkeletonEmitter) emitHandler(p *ir.Project, svc ir.Service) ([]byte, err
 	g.Use("context")
 	if len(incoming) > 0 {
 		pb = g.Use(ProtoModule(p))
-		g.Use("fmt")
 	}
-	g.Use("github.com/lucas-sw/prism/pkg/interaction")
 
 	g.L("// Service 是服务 %s 的协议接入实现。", svc.Name)
 	g.L("type Service struct {")
@@ -89,44 +87,23 @@ func (e SkeletonEmitter) emitHandler(p *ir.Project, svc ir.Service) ([]byte, err
 	g.L("func New() *Service { return &Service{Logic: NewLogic()} }")
 	g.L("")
 
-	if len(incoming) == 0 {
-		g.L("// Handlers 返回入站处理表（本端没有入站命令）。")
-		g.L("func (s *Service) Handlers() map[uint32]interaction.Handler {")
-		g.L("\treturn map[uint32]interaction.Handler{}")
-		g.L("}")
-		g.L("")
-	} else {
-		g.L("// Handlers 返回入站处理表。")
-		g.L("func (s *Service) Handlers() map[uint32]interaction.Handler {")
-		g.L("\th := map[uint32]interaction.Handler{}")
-		for _, r := range incoming {
-			g.L("\th[0x%02X] = s.%s", r.Cmd, r.Name)
-		}
-		g.L("\treturn h")
-		g.L("}")
-		g.L("")
-
-		for _, r := range incoming {
-			g.L("// %s 处理 %s。", r.Name, r.Req)
-			g.L("func (s *Service) %s(c *interaction.Context) error {", r.Name)
-			g.L("\treq, ok := c.Req.(*%s.%s)", pb, r.Req)
-			g.L("\tif !ok {")
-			g.L("\t\treturn fmt.Errorf(\"unexpected request for %s\")", r.Req)
-			g.L("\t}")
-			if r.Unary() {
-				g.L("\treturn s.Logic.%s(c.Ctx(), req)", r.Name)
-			} else {
-				g.L("\tres, err := s.Logic.%s(c.Ctx(), req)", r.Name)
-				g.L("\tif err != nil {")
-				g.L("\t\tc.Err = err")
-				g.L("\t\treturn err")
-				g.L("\t}")
-				g.L("\tc.Resp = res")
-				g.L("\treturn nil")
-			}
+	// 入站命令的强类型方法：签名由契约决定，不含任何协议细节。
+	//
+	// 命令号映射、interaction.Handler 适配与类型断言全部在 gen/boot/<svc>/
+	// 生成（见 emitHandlers），services/ 只承载业务。
+	for _, r := range incoming {
+		g.L("// %s 处理 %s 请求。", r.Name, r.Req)
+		if r.Unary() {
+			g.L("func (s *Service) %s(ctx context.Context, req *%s.%s) error {", r.Name, pb, r.Req)
+			g.L("\treturn s.Logic.%s(ctx, req)", r.Name)
 			g.L("}")
-			g.L("")
+		} else {
+			g.L("func (s *Service) %s(ctx context.Context, req *%s.%s) (*%s.%s, error) {", r.Name, pb, r.Req, pb, r.Resp)
+			// 默认委托给 Logic，保持骨架开箱即可回显。
+			g.L("\treturn s.Logic.%s(ctx, req)", r.Name)
+			g.L("}")
 		}
+		g.L("")
 	}
 
 	if svc.Role == ir.RoleServer {

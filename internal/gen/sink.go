@@ -78,7 +78,9 @@ func scanFacades(root string, services []ir.Service) ([]ir.Facade, error) {
 		facade := ir.Facade{Service: svc.Name, Type: "API"}
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Recv == nil || !fn.Name.IsExported() || fn.Type.Results == nil {
+			// 不再过滤无返回值的方法：api.go 里 func (a *API) Notify(id string)
+			// 这类方法同样要进入 gen/p 的接口定义。
+			if !ok || fn.Recv == nil || !fn.Name.IsExported() {
 				continue
 			}
 			if recvName(fn.Recv) != "API" {
@@ -139,60 +141,9 @@ func formatNode(buf *bytes.Buffer, fset *token.FileSet, node ast.Node) error {
 	return format.Node(buf, fset, node)
 }
 
-// emitPBCommands 把全部路由的命令号汇总成 gen/pb 下的常量与消息工厂。
-func emitPBCommands(root string, proj *ir.Project) error {
-	var b strings.Builder
-	b.WriteString(emitter.Header)
-	b.WriteString("\n\n// 命令号常量与消息工厂：由 proto/ 下的全部 [[route]] 汇总生成。\npackage pb\n\n")
-	b.WriteString("import \"google.golang.org/protobuf/proto\"\n\n")
-
-	b.WriteString("// 命令号常量。\nconst (\n")
-	seen := map[string]bool{}
-	for _, svc := range proj.Services {
-		for _, r := range svc.Routes {
-			id := ir.GoIdent(r.Name)
-			if r.HasCmd && !seen["Cmd"+id] {
-				seen["Cmd"+id] = true
-				fmt.Fprintf(&b, "\tCmd%s uint32 = 0x%02X\n", id, r.Cmd)
-			}
-			if r.HasResp && !seen["Cmd"+id+"Ans"] {
-				seen["Cmd"+id+"Ans"] = true
-				fmt.Fprintf(&b, "\tCmd%sAns uint32 = 0x%02X\n", id, r.RespCmd)
-			}
-		}
-	}
-	b.WriteString(")\n\n")
-
-	b.WriteString("// NewMessage 按命令号构造空消息。\nfunc NewMessage(cmd uint32) proto.Message {\n\tswitch cmd {\n")
-	cases := map[string]bool{}
-	for _, svc := range proj.Services {
-		for _, r := range svc.Routes {
-			if r.HasCmd && !cases[fmt.Sprintf("0x%02X", r.Cmd)] {
-				cases[fmt.Sprintf("0x%02X", r.Cmd)] = true
-				fmt.Fprintf(&b, "\tcase 0x%02X:\n\t\treturn &%s{}\n", r.Cmd, r.Req)
-			}
-			if r.HasResp && !cases[fmt.Sprintf("0x%02X", r.RespCmd)] {
-				cases[fmt.Sprintf("0x%02X", r.RespCmd)] = true
-				fmt.Fprintf(&b, "\tcase 0x%02X:\n\t\treturn &%s{}\n", r.RespCmd, r.Resp)
-			}
-		}
-	}
-	b.WriteString("\t}\n\treturn nil\n}\n")
-
-	path := filepath.Join(root, "gen", "pb", "prism_pb.go")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	_ = os.Chmod(path, 0o644)
-	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
-		return err
-	}
-	return os.Chmod(path, 0o444)
-}
-
 // pruneStale 删除不再产出的 prism 生成物（保留手写文件）。
 func pruneStale(root string, proj *ir.Project, files []emitter.Artifact) error {
-	produced := map[string]bool{"gen/pb/prism_pb.go": true}
+	produced := map[string]bool{}
 	for _, f := range files {
 		produced[filepath.ToSlash(f.Path)] = true
 	}

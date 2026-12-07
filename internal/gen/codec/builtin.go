@@ -154,3 +154,6 @@ func init() {
 	register(Cmd32{})
 	register(Envelope{})
 }
+
+// TrimPkg 去掉类型名的包前缀（供 emitter 复用）。
+func TrimPkg(typeName, pkg string) string { return trimPkg(typeName, pkg) }

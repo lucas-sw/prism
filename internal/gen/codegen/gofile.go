@@ -49,7 +49,11 @@ func (g *GoFile) Use(importPath string) string {
 		return alias
 	}
 	base := path.Base(importPath)
-	// 标准库路径不需要别名，直接用包名。
+	// 版本化路径（.../v2）：Go 包的声明名通常仍是父目录名。
+	if len(base) > 1 && base[0] == 'v' && isDigits(base[1:]) {
+		base = path.Base(path.Dir(importPath))
+	}
+	base = sanitizeIdent(base)
 	alias := base
 	for i := 2; g.used[alias]; i++ {
 		alias = fmt.Sprintf("%s%d", base, i)
@@ -157,6 +161,51 @@ func (g *GoFile) importLines() []string {
 		return append(append(std, ""), other...)
 	}
 	return append(std, other...)
+}
+
+// sanitizeIdent 把 import 路径末段清洗成合法 Go 标识符。
+//
+// 处理两类真实情况：
+//   - 含 '-' 的包名（如 go-spew → gospew 不可用，保留 spew 语义用下划线替换后去非法字符）；
+//   - 以 /vN 结尾的版本化路径（go.mod 路径末段是 v2，包名通常仍是父目录名）。
+func sanitizeIdent(base string) string {
+	// 版本后缀 /v2 /v3：取父目录名。
+	if len(base) > 1 && base[0] == 'v' && isDigits(base[1:]) {
+		return "v" + base[1:] // 由调用方 UseAs 处理；此处保留原样但不作为包名
+	}
+	name := strings.ReplaceAll(base, "-", "_")
+	name = strings.ReplaceAll(name, ".", "_")
+	var b strings.Builder
+	for i, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r == '_':
+			b.WriteRune(r)
+		case r >= '0' && r <= '9':
+			if i == 0 {
+				b.WriteByte('p')
+			}
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	if b.Len() == 0 {
+		return "pkg"
+	}
+	return b.String()
+}
+
+// isDigits 判断字符串是否全为数字。
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // isStdLib 判断 import 是否属于标准库（首段不含点号）。

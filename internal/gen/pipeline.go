@@ -68,11 +68,6 @@ func Run(root string) error {
 		return err
 	}
 
-	// ⑦ 命令号常量汇总到 gen/pb（services 与 boot 共用）。
-	if err := emitPBCommands(root, proj); err != nil {
-		return err
-	}
-
 	// ⑧ 清理不再产出的生成物（切换 codec 后遗留的文件）。
 	if err := pruneStale(root, proj, files); err != nil {
 		return err

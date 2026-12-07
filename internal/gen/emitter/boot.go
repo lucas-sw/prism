@@ -69,7 +69,21 @@ func (e BootEmitter) emitService(p *ir.Project, svc ir.Service) ([]Artifact, err
 		out = append(out, Artifact{Path: dir + "/bind.go", Content: bindFile, Policy: Overwrite})
 	}
 
-	// ③ run.go：启停编排。
+	// ③ handlers.go：强类型 Handler 接口 + 分发胶水（仅本端有入站命令时）。
+	if hs, ok, err := e.emitHandlers(p, svc); err != nil {
+		return nil, err
+	} else if ok {
+		out = append(out, Artifact{Path: dir + "/handlers.go", Content: hs, Policy: Overwrite})
+	}
+
+	// ④ envelope.go：信封 codec（仅 envelope 模式）。
+	if env, ok, err := e.emitEnvelope(p, svc); err != nil {
+		return nil, err
+	} else if ok {
+		out = append(out, Artifact{Path: dir + "/envelope.go", Content: env, Policy: Overwrite})
+	}
+
+	// ⑤ run.go：启停编排。
 	runFile, err := e.emitRun(p, svc)
 	if err != nil {
 		return nil, err
@@ -205,6 +219,9 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("\t\tTransport: transportFor(%s),", quote(svc.Scheme))
 	g.L("\t\tWirer:     wirerFor(%s, %s),", quote(svc.Scheme), quote(svc.Codec.Type))
 	g.L("\t\tFramer:    framerFor(%s),", quote(svc.Codec.Type))
+	if svc.Codec.Type == "envelope" {
+		g.L("\t\tEnvelope:  EnvelopeCodec(),")
+	}
 	if svc.HasBind() && svc.Role == ir.RoleServer {
 		g.L("\t\tLoginCmd:  LoginCmd,")
 		g.L("\t\tLoginKey:  LoginKey,")
@@ -222,9 +239,9 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 		}
 		g.L("\t}")
 	}
-	g.L("\tif hs := impl.Handlers(); len(hs) > 0 {")
-	g.L("\t\tbp.Handlers = hs")
-	g.L("\t}")
+	if len(svc.IncomingRoutes()) > 0 {
+		g.L("\tbp.Handlers = Handlers(impl)")
+	}
 	if svc.Role == ir.RoleServer {
 		g.L("\tif impl.OnOnline != nil {")
 		g.L("\t\tbp.OnOnline = impl.OnOnline")
@@ -344,9 +361,24 @@ func emitBootEntry(p *ir.Project) ([]byte, error) {
 	for _, svc := range sortedService(p) {
 		g.UseAs(p.Module+"/gen/boot/"+svc.Name, bootAlias(svc.Name))
 	}
+	// 门面注入需要各服务的 api 包（p.<Service> 的实现方）。
+	hasFacade := len(p.Facades) > 0
+	if hasFacade {
+		g.Use(p.Module + "/gen/p")
+		for _, f := range p.Facades {
+			g.UseAs(p.Module+"/services/"+f.Service, facadeAlias(f.Service))
+		}
+	}
 
 	g.L("// Run 拉起全部服务，直到 ctx 取消或某个服务失败。")
 	g.L("func Run(ctx context.Context, logger *slog.Logger) error {")
+	if hasFacade {
+		g.L("\t// 先注入跨服务门面：服务启动前 p.<Service> 必须可解析。")
+		for _, f := range p.Facades {
+			g.L("\tp.%s = %s.NewAPI(nil)", ir.GoIdent(f.Service), facadeAlias(f.Service))
+		}
+		g.L("")
+	}
 	g.L("\terrCh := make(chan error, %d)", len(p.Services))
 	g.L("\tgo func() { errCh <- %s.Run(ctx, logger) }()", bootAlias(p.Services[0].Name))
 	for _, svc := range sortedService(p)[1:] {
@@ -386,6 +418,11 @@ func formatDur(d time.Duration) string { return d.String() }
 // bootAlias 返回 gen/boot/<svc> 的 import 别名。
 func bootAlias(name string) string {
 	return "svc" + ir.GoIdent(name)
+}
+
+// facadeAlias 返回 services/<svc> 的 import 别名。
+func facadeAlias(name string) string {
+	return "svcapi" + ir.GoIdent(name)
 }
 
 // seqFn 是一条请求的载荷级流水号提取器。
@@ -471,4 +508,201 @@ func stringFields(desc *codec.ProtoDesc, msg string) []string {
 		}
 	}
 	return out
+}
+
+// emitHandlers 生成 gen/boot/<svc>/handlers.go：强类型 Handler 接口 + 分发胶水。
+//
+// 协议细节（命令号、interaction.Handler 适配、ctx.Req 断言）全部收口在这里，
+// services/<svc>/handler.go 只保留强类型业务方法。
+func (e BootEmitter) emitHandlers(p *ir.Project, svc ir.Service) ([]byte, bool, error) {
+	incoming := svc.IncomingRoutes()
+	if len(incoming) == 0 {
+		return nil, false, nil
+	}
+
+	g := goFile("boot")
+	pb := g.Use(ProtoModule(p))
+	inter := g.Use("github.com/lucas-sw/prism/pkg/interaction")
+	g.Use("context")
+	g.Use("fmt")
+
+	// ① 强类型 Handler 接口。
+	g.L("// Handler 是本服务的协议入口：方法签名由契约决定。")
+	g.L("type Handler interface {")
+	for _, r := range incoming {
+		if r.Unary() {
+			g.L("\t%s(ctx context.Context, req *%s.%s) error", r.Name, pb, r.Req)
+			continue
+		}
+		g.L("\t%s(ctx context.Context, req *%s.%s) (*%s.%s, error)", r.Name, pb, r.Req, pb, r.Resp)
+	}
+	g.L("}")
+	g.L("")
+
+	// ② 分发胶水：命令号 → interaction.Handler，含类型断言。
+	g.L("// Handlers 把强类型 Handler 适配成命令号分发表。")
+	g.L("func Handlers(h Handler) map[uint32]%s.Handler {", inter)
+	g.L("\tm := map[uint32]%s.Handler{}", inter)
+	for _, r := range incoming {
+		g.L("\tm[Cmd%s] = func(c *%s.Context) error {", ir.GoIdent(r.Name), inter)
+		g.L("\t\treq, ok := c.Req.(*%s.%s)", pb, r.Req)
+		g.L("\t\tif !ok {")
+		g.L("\t\t\treturn fmt.Errorf(\"unexpected request for %s\")", r.Req)
+		g.L("\t\t}")
+		if r.Unary() {
+			g.L("\t\treturn h.%s(c.Ctx(), req)", r.Name)
+		} else {
+			g.L("\t\tres, err := h.%s(c.Ctx(), req)", r.Name)
+			g.L("\t\tif err != nil {")
+			g.L("\t\t\tc.Err = err")
+			g.L("\t\t\treturn err")
+			g.L("\t\t}")
+			g.L("\t\tc.Resp = res")
+			g.L("\t\treturn nil")
+		}
+		g.L("\t}")
+	}
+	g.L("\treturn m")
+	g.L("}")
+
+	src, err := g.Bytes()
+	if err != nil {
+		return nil, false, err
+	}
+	return src, true, nil
+}
+
+// emitEnvelope 生成 gen/boot/<svc>/envelope.go：信封 codec。
+//
+// 仅在 codec = envelope 时产出。命令号来自 oneof 分支字段号。
+func (e BootEmitter) emitEnvelope(p *ir.Project, svc ir.Service) ([]byte, bool, error) {
+	if svc.Codec.Type != "envelope" {
+		return nil, false, nil
+	}
+	desc := e.descFor(svc)
+	msg, _ := svc.Codec.Options["msg"].(string)
+	if desc == nil || msg == "" {
+		return nil, false, fmt.Errorf("[codec:envelope] 缺少 msg 或协议描述")
+	}
+	m, ok := desc.Messages[msg]
+	if !ok {
+		return nil, false, fmt.Errorf("[codec:envelope] 找不到信封消息 %q", msg)
+	}
+
+	// 收集 oneof 分支：消息名 → 字段号 + 分支字段名。
+	type branch struct {
+		msg    string
+		number int32
+		field  string
+	}
+	var branches []branch
+	for _, fields := range m.Oneofs {
+		for _, name := range fields {
+			f, ok := m.Field(name)
+			if !ok || f.TypeName == "" {
+				continue
+			}
+			branches = append(branches, branch{
+				msg:    codec.TrimPkg(f.TypeName, desc.Package),
+				number: f.Number,
+				field:  f.Name,
+			})
+		}
+	}
+	if len(branches) == 0 {
+		return nil, false, fmt.Errorf("[codec:envelope] 信封消息 %q 没有 oneof 分支", msg)
+	}
+
+	// 应答消息集合：用于 Decode 标记 IsResp。
+	reply := map[string]bool{}
+	for _, r := range svc.Routes {
+		if r.Resp != "" {
+			reply[r.Resp] = true
+		}
+	}
+
+	g := goFile("boot")
+	pb := g.Use(ProtoModule(p))
+	sess := g.Use("github.com/lucas-sw/prism/pkg/session")
+	g.Use("fmt")
+	g.Use("google.golang.org/protobuf/proto")
+
+	g.L("// EnvelopeCodec 返回基于 %s + oneof 的信封编解码器。", msg)
+	g.L("func EnvelopeCodec() %s.EnvelopeCodec { return envelopeCodec{} }", sess)
+	g.L("")
+	g.L("type envelopeCodec struct{}")
+	g.L("")
+	g.L("// Decode 把整帧解成 Envelope。")
+	g.L("func (envelopeCodec) Decode(frame []byte) (%s.Envelope, error) {", sess)
+	g.L("\tpkt := &%s.%s{}", pb, msg)
+	g.L("\tif err := proto.Unmarshal(frame, pkt); err != nil {")
+	g.L("\t\treturn %s.Envelope{}, err", sess)
+	g.L("\t}")
+	g.L("\tenv := %s.Envelope{ReqID: uint32(pkt.GetSeq()), Raw: pkt}", sess)
+	g.L("\tswitch body := pkt.Body.(type) {")
+	for _, b := range branches {
+		g.L("\tcase *%s.%s_%s:", pb, msg, ir.GoIdent(b.msg))
+		g.L("\t\tenv.Cmd = 0x%02X", b.number)
+		g.L("\t\tenv.Body.Msg = body.%s", ir.GoIdent(b.msg))
+		g.L("\t\tif raw, err := proto.Marshal(body.%s); err == nil {", ir.GoIdent(b.msg))
+		g.L("\t\t\tenv.Body.Raw = raw")
+		g.L("\t\t}")
+		if reply[b.msg] {
+			g.L("\t\tenv.IsResp = true")
+		}
+	}
+	g.L("\tdefault:")
+	g.L("\t\treturn %s.Envelope{}, fmt.Errorf(\"envelope: unknown body %%T\", body)", sess)
+	g.L("\t}")
+	g.L("\treturn env, nil")
+	g.L("}")
+	g.L("")
+	g.L("// Encode 把 Envelope 编回整帧。")
+	g.L("func (envelopeCodec) Encode(env %s.Envelope) ([]byte, error) {", sess)
+	g.L("\tpkt := &%s.%s{Seq: uint64(env.ReqID)}", pb, msg)
+	g.L("\tmsg := envelopeMessage(env)")
+	g.L("\tif msg == nil {")
+	g.L("\t\treturn nil, fmt.Errorf(\"envelope: unknown cmd 0x%%02X\", env.Cmd)")
+	g.L("\t}")
+	g.L("\tswitch m := msg.(type) {")
+	for _, b := range branches {
+		g.L("\tcase *%s.%s:", pb, b.msg)
+		g.L("\t\tpkt.Body = &%s.%s_%s{%s: m}", pb, msg, ir.GoIdent(b.msg), ir.GoIdent(b.msg))
+	}
+	g.L("\tdefault:")
+	g.L("\t\treturn nil, fmt.Errorf(\"envelope: 无法编码 %%T\", msg)")
+	g.L("\t}")
+	g.L("\treturn proto.Marshal(pkt)")
+	g.L("}")
+	g.L("")
+	g.L("// BuildReply 以请求为模板构造应答。")
+	g.L("func (envelopeCodec) BuildReply(req %s.Envelope, payload []byte) %s.Envelope {", sess, sess)
+	g.L("\treply := req")
+	g.L("\treply.IsResp = true")
+	g.L("\treply.Body = %s.EnvelopeBody{Raw: payload}", sess)
+	g.L("\treturn reply")
+	g.L("}")
+	g.L("")
+	g.L("// envelopeMessage 把载荷交给编码器。")
+	g.L("func envelopeMessage(env %s.Envelope) proto.Message {", sess)
+	g.L("\tif m, ok := env.Body.Msg.(proto.Message); ok {")
+	g.L("\t\treturn m")
+	g.L("\t}")
+	g.L("\tmsg := %s.NewMessage(env.Cmd)", pb)
+	g.L("\tif msg == nil {")
+	g.L("\t\treturn nil")
+	g.L("\t}")
+	g.L("\tif len(env.Body.Raw) > 0 {")
+	g.L("\t\tif err := proto.Unmarshal(env.Body.Raw, msg); err != nil {")
+	g.L("\t\t\treturn nil")
+	g.L("\t\t}")
+	g.L("\t}")
+	g.L("\treturn msg")
+	g.L("}")
+
+	src, err := g.Bytes()
+	if err != nil {
+		return nil, false, err
+	}
+	return src, true, nil
 }
