@@ -13,10 +13,13 @@ import (
 	"syscall"
 	"time"
 
+	ceis "example.com/multi-service/apps/ceis"
 	svcCeis "example.com/multi-service/apps/ceis"
 	ceispb "example.com/multi-service/apps/ceis/proto"
+	ogcp "example.com/multi-service/apps/ogcp"
 	svcOgcp "example.com/multi-service/apps/ogcp"
 	ogcppb "example.com/multi-service/apps/ogcp/proto"
+	ogcpbackup "example.com/multi-service/apps/ogcp_backup"
 	svcOgcpBackup "example.com/multi-service/apps/ogcp_backup"
 	"example.com/multi-service/internal/gen/p"
 	"github.com/BurntSushi/toml"
@@ -140,9 +143,11 @@ func Run(ctx context.Context, opts ...Option) error {
 	rCeisRT, err := assembly.Build(buildConfig(cfg, "ceis", "server"), assembly.Blueprint{
 		Protocol:  ceispb.Protocol{},
 		SetupPeer: ceispb.RegisterSeq,
-		LoginCmd:  ceispb.LoginCmd,
-		LoginKey:  ceispb.BindKey,
-		Logger:    logger,
+		// 信封编解码器：未配置 [envelope] 时为 nil，沿用既有收发格式。
+		Envelope: ceis.EnvelopeCodec(),
+		LoginCmd: ceispb.LoginCmd,
+		LoginKey: ceispb.BindKey,
+		Logger:   logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build ceis: %w", err)
@@ -166,7 +171,9 @@ func Run(ctx context.Context, opts ...Option) error {
 	rOgcpRT, err := assembly.Build(buildConfig(cfg, "ogcp", "client"), assembly.Blueprint{
 		Protocol:  ogcppb.Protocol{},
 		SetupPeer: ogcppb.RegisterSeq,
-		Logger:    logger,
+		// 信封编解码器：未配置 [envelope] 时为 nil，沿用既有收发格式。
+		Envelope: ogcp.EnvelopeCodec(),
+		Logger:   logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build ogcp: %w", err)
@@ -185,7 +192,9 @@ func Run(ctx context.Context, opts ...Option) error {
 	rOgcpBackupRT, err := assembly.Build(buildConfig(cfg, "ogcp_backup", "client"), assembly.Blueprint{
 		Protocol:  ogcppb.Protocol{},
 		SetupPeer: ogcppb.RegisterSeq,
-		Logger:    logger,
+		// 信封编解码器：未配置 [envelope] 时为 nil，沿用既有收发格式。
+		Envelope: ogcpbackup.EnvelopeCodec(),
+		Logger:   logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build ogcp_backup: %w", err)

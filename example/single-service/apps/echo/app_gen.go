@@ -12,6 +12,7 @@ import (
 	sessionSvc "example.com/single-service/apps/echo/service/session"
 	telemetrySvc "example.com/single-service/apps/echo/service/telemetry"
 	"github.com/lucas-sw/prism/pkg/interaction"
+	"github.com/lucas-sw/prism/pkg/session"
 )
 
 // build 构造全部分组的业务实现与控制器，并组装 API。
@@ -46,4 +47,11 @@ func build() (API, map[uint32]interaction.Handler, error) {
 	}
 
 	return api, handlers, nil
+}
+
+// EnvelopeCodec 返回本 app 的信封编解码器。
+//
+// 未配置 [envelope] 时返回 nil，运行期保持既有收发格式。
+func EnvelopeCodec() session.EnvelopeCodec {
+	return nil
 }

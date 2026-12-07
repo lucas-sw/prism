@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	echo "example.com/single-service/apps/echo"
 	svcEcho "example.com/single-service/apps/echo"
 	echopb "example.com/single-service/apps/echo/proto"
 	"example.com/single-service/internal/gen/p"
@@ -136,9 +137,11 @@ func Run(ctx context.Context, opts ...Option) error {
 	rEchoRT, err := assembly.Build(buildConfig(cfg, "echo", "server"), assembly.Blueprint{
 		Protocol:  echopb.Protocol{},
 		SetupPeer: echopb.RegisterSeq,
-		LoginCmd:  echopb.LoginCmd,
-		LoginKey:  echopb.BindKey,
-		Logger:    logger,
+		// 信封编解码器：未配置 [envelope] 时为 nil，沿用既有收发格式。
+		Envelope: echo.EnvelopeCodec(),
+		LoginCmd: echopb.LoginCmd,
+		LoginKey: echopb.BindKey,
+		Logger:   logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build echo: %w", err)
