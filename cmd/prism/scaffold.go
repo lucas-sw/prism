@@ -69,6 +69,10 @@ func scaffoldInit(root, module string) error {
 	if err := os.MkdirAll(filepath.Join(root, "apps"), 0o755); err != nil {
 		return err
 	}
+	// configs/ 是推荐的输入入口：一个协议一个目录。
+	if err := os.MkdirAll(filepath.Join(root, "configs"), 0o755); err != nil {
+		return err
+	}
 
 	if existed {
 		fmt.Printf("✓ 工程已存在，未覆盖任何已有文件：%s\n", abs)
@@ -100,10 +104,14 @@ func scaffoldInit(root, module string) error {
 	}
 	fmt.Println()
 	fmt.Println("  下一步：")
-	fmt.Println("    1) prism add <service> --role=server    创建服务目录")
-	fmt.Println("    2) 编辑 apps/<service>/proto/<service>.{proto,toml}   消息 + 命令表")
-	fmt.Println("    3) prism gen                            生成协议胶水")
-	fmt.Println("    4) go get github.com/lucas-sw/prism@v0.0.1  解析 prism 依赖（首次）")
+	fmt.Println("    1) 在 configs/<group>/ 下写三个文件（推荐）：")
+	fmt.Println("         <group>.proto          消息定义")
+	fmt.Println("         <group>.server.toml   server 命令表 + port")
+	fmt.Println("         <group>.client.toml   client 命令表 + port + target")
+	fmt.Println("       或：prism add <service> --role=server   改用 apps/ 布局")
+	fmt.Println("    2) prism gen                            生成协议胶水与四层目录")
+	fmt.Println("    3) go get github.com/lucas-sw/prism@v0.0.2   解析 prism 依赖（首次）")
+	fmt.Println("    4) prism doc web                        打开文档 http://127.0.0.1:8099")
 	fmt.Println("    5) go run .                             启动")
 	return nil
 }
@@ -220,7 +228,6 @@ func scaffoldAdd(root, name, role string, cache bool, addr, baseProto string) er
 		fmt.Printf("    2) go mod edit -replace github.com/lucas-sw/prism=%s\n", prismModuleDir())
 		fmt.Println("       go mod tidy                         首次需补依赖")
 	}
-	fmt.Printf("    3) prism gen                            生成协议胶水\n")
 	fmt.Printf("    4) 编辑 apps/%s/service/<group>/service.go   实现业务（prism gen 后生成）\n", name)
 	return nil
 }

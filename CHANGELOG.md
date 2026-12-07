@@ -3,6 +3,51 @@
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 模块路径 `github.com/lucas-sw/prism`，托管于内网 GitLab。
 
+## [v0.1.0] - 2026-12-07
+
+### 新增
+
+**`configs/<group>/` 布局** —— 一个协议一个目录，作为推荐的输入入口：
+
+```text
+configs/group/
+├── group.proto          消息定义
+├── group.server.toml    server 命令表 + port
+└── group.client.toml    client 命令表 + port + target
+```
+
+- `group` 即用户的 service 名，**不再受白名单限制**（仅校验 Go 包名合法性）
+- client / server 的命令由用户各自维护；框架只做并集去重，不校验两端一致性
+- `[[group]]` 未声明时按 proto 文件名推导
+- 文件名推导：`group.server.toml` → app `group-server`、type `server`、proto `group.proto`
+- `prism config check` 校验七项：字段合法性、app 名唯一、`(type, port)` 唯一、
+  proto 存在、client 的 target 指向 server、depends 有效、depends 无环
+- 通过时输出拓扑排序后的启动顺序
+
+**双端协议产物**
+
+```text
+protocol/group/
+├── group.pb.go                 消息（package grouppb）
+├── group.toml                  合成的命令表
+├── server/group_prism.go       ServerService（独立 package）
+└── client/group_prism.go       ClientService（独立 package）
+```
+
+双端胶水分包，避免 `NewMessage` / `Cmd*` 在同 package 重复声明。
+
+**其他**
+
+- `prism init` 创建 `configs/` 并在提示中优先引导新布局
+- 隔离红线放行 `protocol/` 共享协议包
+- `prism doc web` 内置文档服务（`/`、`/doc/<file>.md`、`/raw/<file>.md`）
+- 版本号由 git 自动注入（`make cli` 带 commit/built）
+- `docs/RELEASE.md` 发布流程
+
+### 兼容性
+
+`apps/<svc>/proto/<svc>.toml` 旧布局继续可用，`prism gen` 在 `configs/` 为空时回退到扫描 `apps/`。
+
 ## [v0.0.1] - 2026-12-07
 
 首个发布版本。包含完整的「声明式协议 → 代码生成 → 单进程多服务装配」链路。
