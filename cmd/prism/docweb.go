@@ -150,19 +150,10 @@ func cmdDocExport(dir string) int {
 //
 // 顺序即导航顺序：先上手，再概念，最后参考。
 func docPages() []docPage {
+	// V1 文档收敛为一篇主手册：关键字、目录、线格式与常见问题都在其中，
+	// 避免多篇文档互相漂移。
 	return []docPage{
-		{"GUIDE.md", "用户指南（先看这个）"},
-		{"TOML.md", "TOML 关键字"},
-		{"TEMPLATES.md", "示范模板"},
-		{"USAGE.md", "使用手册（主文档）"},
-		{"INSTALL.md", "安装"},
-		{"CLI.md", "命令参考"},
-		{"PARADIGM.md", "工程范式"},
-		{"LAYOUT.md", "目录结构"},
-		{"ARCHITECTURE.md", "架构"},
-		{"PATTERNS.md", "实战模式"},
-		{"RELEASE.md", "发布流程"},
-		{"VERIFY.md", "验收流程"},
+		{"USAGE.md", "使用手册"},
 	}
 }
 

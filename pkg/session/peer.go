@@ -18,6 +18,10 @@ var (
 	ErrInFlight = errors.New("prism/session: duplicate in-flight request")
 	// ErrNoReply 表示该命令没有声明的应答。
 	ErrNoReply = errors.New("prism/session: command has no reply")
+	// ErrCmdOutOfRange 表示命令号超出该线格式的头部宽度（如 cmd16 的 1 字节）。
+	ErrCmdOutOfRange = errors.New("prism/session: command number out of range")
+	// ErrUnsupportedFraming 表示该 Framer 没有配套的 WireCodec。
+	ErrUnsupportedFraming = errors.New("prism/session: unsupported framing")
 )
 
 // SeqExtractor 从载荷中提取流水号（wire 扫描，不反序列化）。
@@ -59,6 +63,9 @@ type Peer struct {
 	conn stdnet.Conn
 	w    pnet.Wirer
 	f    pframe.Framer
+	// wire 是与 f 配套的定长头编解码：入站拆包与出站封包共用一个实现。
+	// nil 表示未提供（仅信封模式或测试用裸 Peer）。
+	wire WireCodec
 	m    Matcher
 
 	writeMu sync.Mutex
@@ -89,10 +96,15 @@ func (p *Peer) UseEnvelope(c EnvelopeCodec) {
 }
 
 func newPeer(conn stdnet.Conn, w pnet.Wirer, f pframe.Framer, m Matcher) *Peer {
+	var wire WireCodec
+	if wc, err := WireCodecFor(f); err == nil {
+		wire = wc
+	}
 	return &Peer{
 		conn:       conn,
 		w:          w,
 		f:          f,
+		wire:       wire,
 		m:          m,
 		extractors: make(map[uint32]SeqExtractor),
 		waiting:    make(map[waitKey]chan []byte),
@@ -193,13 +205,18 @@ func (p *Peer) readLoop() {
 			return
 		}
 
-		cmd, start, err := p.f.Locate(body)
-		if err != nil || start < 0 || start > len(body) {
+		// 定长头格式（cmd16/cmd32）：头部与 WireCodec 共用同一份布局，
+		// 因此 seq 可能直接来自头部（cmd32），也可能落在载荷字段里（cmd16）。
+		headCmd, headSeq, payload, err := p.locate(body)
+		if err != nil {
 			continue
 		}
-		payload := body[start:]
+		cmd := headCmd
 
-		seq := p.extract(cmd, payload)
+		seq := uint64(headSeq)
+		if seq == 0 {
+			seq = p.extract(cmd, payload)
+		}
 		if p.m.IsReply(cmd) {
 			p.mu.Lock()
 			obs := p.observer
@@ -221,11 +238,31 @@ func (p *Peer) readLoop() {
 	}
 }
 
+// locate 把帧体拆成 (cmd, seq, payload)。
+//
+// 有 WireCodec 时由它解析（与出站 Encode 完全对称）；
+// 否则回退到 Framer，seq 交给载荷级 SeqExtractor。
+func (p *Peer) locate(body []byte) (uint32, uint32, []byte, error) {
+	if p.wire != nil {
+		return p.wire.Decode(body)
+	}
+	cmd, seq, start, err := p.f.Locate(body)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	if start < 0 || start > len(body) {
+		return 0, 0, nil, ErrUnsupportedFraming
+	}
+	return cmd, seq, body[start:], nil
+}
+
 func (p *Peer) deliver(replyCmd uint32, seq uint64, sid string, payload []byte) {
 	k := keyOf(replyCmd, seq, sid)
 	p.mu.Lock()
 	ch := p.waiting[k]
-	if ch == nil && sid == "" && seq != 0 {
+	// 关联号为 0（单向通知或信封未带 seq）时回落按命令号单在途匹配，
+	// 信封与非信封模式行为必须一致，否则应答永远无法唤醒等待方。
+	if ch == nil && sid == "" {
 		// 无关联号的命令：按命令号单在途匹配。
 		ch = p.waiting[keyOf(replyCmd, 0, "")]
 		k = keyOf(replyCmd, 0, "")
@@ -270,6 +307,13 @@ func (p *Peer) write(cmd uint32, seq uint64, sid string, payload []byte) error {
 			return err
 		}
 		body = raw
+	} else if p.wire != nil {
+		// 与入站 locate 对称：cmd 与 seq 都写进头部（cmd32 携带 4 字节 seq）。
+		raw, err := p.wire.Encode(cmd, uint32(seq), payload)
+		if err != nil {
+			return err
+		}
+		body = raw
 	} else {
 		body = make([]byte, 1+len(payload))
 		body[0] = byte(cmd)
@@ -286,12 +330,17 @@ func (p *Peer) writeReply(cmd uint32, seq uint64, req *Envelope, payload []byte)
 	if p.envelope == nil {
 		return p.write(cmd, seq, "", payload)
 	}
-	// 以原始请求信封为模板：codec 可据此交换源/目的地址、回填状态码。
+	// 以原始请求信封为模板（交换源/目的地址、回填状态码），
+	// 但命令号与关联号必须换成应答的，否则 codec 会按请求消息编码应答载荷。
 	base := Envelope{Cmd: cmd, ReqID: uint32(seq)}
 	if req != nil {
 		base = *req
+		base.Cmd = cmd
+		base.ReqID = uint32(seq)
 	}
 	reply := p.envelope.BuildReply(base, payload)
+	reply.Cmd = cmd
+	reply.ReqID = uint32(seq)
 	raw, err := p.envelope.Encode(reply)
 	if err != nil {
 		return err

@@ -149,29 +149,11 @@ func runDoctor(install bool) int {
 	return 0
 }
 
-// probeModuleSource 展示 prism 自身模块来源，并给出可用性判断。
-// 该项不阻断 doctor：未配置时只说明默认走 GitHub。
+// probeModuleSource 展示 prism 自身模块来源。
+//
+// V1 已删除 `prism proxy`：模块来源固定为默认 GitHub。
 func probeModuleSource() (string, error) {
-	src, err := loadProxy()
-	if err != nil {
-		return "", err
-	}
-	if src == "" {
-		return "默认 GitHub (github.com/lucas-sw/prism)", nil
-	}
-	if isLocalDir(src) {
-		if !fileExists(filepath.Join(src, "go.mod")) {
-			return src, fmt.Errorf("本地目录缺少 go.mod")
-		}
-		return "本地目录 " + src, nil
-	}
-	if isModuleProxyURL(src) {
-		if err := probeHTTP(src); err != nil {
-			return src, fmt.Errorf("不可达: %v", err)
-		}
-		return src + "（可达）", nil
-	}
-	return src, fmt.Errorf("取值无法识别（既不是本地目录，也不是 http(s) 地址）")
+	return "默认 GitHub (github.com/lucas-sw/prism)", nil
 }
 
 // probeHTTP 对模块代理做一次轻量探测；任意 HTTP 状态码都视为可达。

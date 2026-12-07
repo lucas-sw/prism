@@ -541,6 +541,11 @@ func buildWirer(framing string) (pnet.Wirer, error) {
 	switch framing {
 	case "cmd16", "length16":
 		return pnet.LengthPrefixWirer{}, nil
+	case "cmd32":
+		return pnet.LengthPrefix32Wirer{}, nil
+	case "envelope":
+		// 信封模式整帧就是一个消息：外层仍是长度前缀（TCP 需要边界）。
+		return pnet.LengthPrefixWirer{}, nil
 	default:
 		return nil, fmt.Errorf("unsupported framing %q", framing)
 	}
@@ -550,6 +555,10 @@ func buildFramer(framing string) (pframe.Framer, error) {
 	switch framing {
 	case "cmd16", "length16":
 		return pframe.CmdPrefixFramer{}, nil
+	case "cmd32":
+		return pframe.FixedHeaderFramer{}, nil
+	case "envelope":
+		return pframe.WholeBodyFramer{}, nil
 	default:
 		return nil, fmt.Errorf("unsupported framing %q", framing)
 	}

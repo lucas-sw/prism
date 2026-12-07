@@ -283,7 +283,7 @@ func (c Config) Validate() error {
 	}
 	// 空值表示「由协议描述符 Protocol.Framing() 决定」，Build 阶段解析。
 	switch c.Protocol.Framing {
-	case "", "cmd16", "length16":
+	case "", "cmd16", "length16", "cmd32", "envelope":
 	default:
 		return fmt.Errorf("prism/assembly: validate: unsupported framing %q", c.Protocol.Framing)
 	}

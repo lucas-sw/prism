@@ -91,7 +91,17 @@ func (p *Pipeline) run(c *Context) error {
 	if c.Resp == nil {
 		return nil
 	}
-	out, err := p.codec.Encode(c.Cmd, c.Resp)
+	// 应答按「应答命令号」编码：信封模式按命令号选择 oneof 分支，
+	// 沿用请求的命令号会得到错误的分支类型（应答载荷丢失）。
+	replyCmd := c.Cmd
+	if r, ok := p.codec.(interface {
+		ReplyOf(reqCmd uint32) (uint32, bool)
+	}); ok {
+		if rc, found := r.ReplyOf(c.Cmd); found {
+			replyCmd = rc
+		}
+	}
+	out, err := p.codec.Encode(replyCmd, c.Resp)
 	if err != nil {
 		return err
 	}

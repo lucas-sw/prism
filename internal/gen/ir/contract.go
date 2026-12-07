@@ -1,0 +1,250 @@
+package ir
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+)
+
+// 本文件只做一件事：把 TOML 解析成 RawService / RawSpec。
+//
+// 归一化（默认值、方向、时长解析、命令号）全部在 builder.go 完成，
+// 保证「解析」与「决策」两层互不越界。
+
+// RawService 是一份端点契约的原始解析结果。
+type RawService struct {
+	Source    string
+	Dir       string
+	Name      string
+	Listen    string
+	Dial      string
+	Reconnect string
+	Timeout   string
+	Proto     string
+	CodecName string
+	CodecOpts map[string]any
+	Seq       string
+	Routes    []RawRoute
+	UsedSpec  string
+}
+
+// RawSpec 是一份纯契约文件（被 use 复用）。
+type RawSpec struct {
+	Source    string
+	Proto     string
+	CodecName string
+	CodecOpts map[string]any
+	Seq       string
+	Routes    []RawRoute
+}
+
+// RawRoute 是一条原始路由（命令号可为 int 或 string）。
+type RawRoute struct {
+	From     string
+	Name     string
+	Cmd      any
+	RespCmd  any
+	Req      string
+	Resp     string
+	Seq      string
+	Bind     string
+	Interval string
+}
+
+// routeRaw 是 [[route]] 的 TOML 形态。
+type routeRaw struct {
+	From     string `toml:"from"`
+	Name     string `toml:"name"`
+	Req      string `toml:"req"`
+	Resp     string `toml:"resp"`
+	Cmd      any    `toml:"req_cmd"`
+	RespCmd  any    `toml:"resp_cmd"`
+	Seq      string `toml:"seq"`
+	Bind     string `toml:"bind"`
+	Interval string `toml:"interval"`
+}
+
+// fileRaw 是一份 TOML 的解析形态。
+type fileRaw struct {
+	Name      string     `toml:"name"`
+	Use       string     `toml:"use"`
+	Listen    string     `toml:"listen"`
+	Dial      string     `toml:"dial"`
+	Reconnect string     `toml:"reconnect"`
+	Timeout   string     `toml:"timeout"`
+	Proto     string     `toml:"proto"`
+	Codec     any        `toml:"codec"`
+	Seq       string     `toml:"seq"`
+	Route     []routeRaw `toml:"route"`
+}
+
+// specForbidden 是被 use 的文件禁止出现的键。
+var specForbidden = []string{"use", "listen", "dial"}
+
+// ParseService 解析一份端点契约（含 1 层 use 合并），不做默认值处理。
+func ParseService(path string) (*RawService, error) {
+	raw, err := decodeFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if raw.Listen == "" && raw.Dial == "" {
+		// 纯契约文件：由调用方决定是跳过还是报错。
+		return nil, ErrNoEndpoint
+	}
+	if raw.Listen != "" && raw.Dial != "" {
+		return nil, fmt.Errorf("[contract:endpoint] %s: listen 与 dial 不能同时出现 -> Hint: server 用 listen，client 用 dial", rel(path))
+	}
+
+	svc := &RawService{
+		Source:    path,
+		Dir:       filepath.Dir(path),
+		Name:      raw.Name,
+		Listen:    raw.Listen,
+		Dial:      raw.Dial,
+		Reconnect: raw.Reconnect,
+		Timeout:   raw.Timeout,
+		Proto:     raw.Proto,
+		Seq:       raw.Seq,
+	}
+
+	if raw.Use != "" {
+		spec, err := parseSpec(filepath.Join(filepath.Dir(path), raw.Use))
+		if err != nil {
+			return nil, err
+		}
+		svc.UsedSpec = spec.Source
+		// 标量以本地为准：先套 spec，再被本地值覆盖。
+		if svc.Proto == "" {
+			svc.Proto = spec.Proto
+		}
+		svc.CodecName, svc.CodecOpts = spec.CodecName, spec.CodecOpts
+		if svc.Seq == "" {
+			svc.Seq = spec.Seq
+		}
+		svc.Routes = append(svc.Routes, spec.Routes...)
+	}
+
+	if raw.Codec != nil {
+		svc.CodecName, svc.CodecOpts = parseCodec(path, raw.Codec)
+	}
+	for i, r := range raw.Route {
+		svc.Routes = append(svc.Routes, toRawRoute(path, i, r))
+	}
+	return svc, nil
+}
+
+// ErrNoEndpoint 表示该 TOML 不含端点（纯契约文件）。
+var ErrNoEndpoint = fmt.Errorf("[contract:endpoint] 该 TOML 不含 listen/dial")
+
+// parseSpec 解析纯契约文件：禁止递归 use 与端点。
+func parseSpec(path string) (*RawSpec, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("[contract:read] %s: %w", rel(path), err)
+	}
+	// 递归 use 必须在解析前判定，才能给出准确提示（而不是「未知键」）。
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if line == "use" || strings.HasPrefix(line, "use ") || strings.HasPrefix(line, "use=") {
+			return nil, fmt.Errorf("[contract:use] %s: 被 use 的文件不得再声明 use（只支持 1 层继承）-> Hint: 把底层契约的 [[route]] 直接并入本文件", rel(path))
+		}
+	}
+
+	raw, err := decodeFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if raw.Listen != "" {
+		return nil, fmt.Errorf("[contract:use] %s: 被 use 的文件不得声明 listen", rel(path))
+	}
+	if raw.Dial != "" {
+		return nil, fmt.Errorf("[contract:use] %s: 被 use 的文件不得声明 dial", rel(path))
+	}
+
+	spec := &RawSpec{Source: path, Proto: raw.Proto, Seq: raw.Seq}
+	if raw.Codec != nil {
+		spec.CodecName, spec.CodecOpts = parseCodec(path, raw.Codec)
+	}
+	for i, r := range raw.Route {
+		spec.Routes = append(spec.Routes, toRawRoute(path, i, r))
+	}
+	return spec, nil
+}
+
+// decodeFile 严格解析一份 TOML：出现未定义的顶层键立即失败。
+func decodeFile(path string) (*fileRaw, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("[contract:read] %s: %w", rel(path), err)
+	}
+	var raw fileRaw
+	md, err := toml.Decode(string(data), &raw)
+	if err != nil {
+		return nil, fmt.Errorf("[contract:parse] %s: %w", rel(path), err)
+	}
+	var keys []string
+	for _, k := range md.Undecoded() {
+		name := k.String()
+		// [codec] 的子键是驱动的自由参数。
+		if name == "codec" || strings.HasPrefix(name, "codec.") {
+			continue
+		}
+		if strings.HasPrefix(name, "route.") {
+			return nil, fmt.Errorf("[contract:route] %s: 未知路由键 %q -> Hint: [[route]] 支持 from/req/resp/req_cmd/resp_cmd/name/seq/bind/interval",
+				rel(path), name)
+		}
+		keys = append(keys, name)
+	}
+	if len(keys) > 0 {
+		sort.Strings(keys)
+		return nil, fmt.Errorf("[contract:parse] %s: 未知顶层键 %v -> Hint: 可用键为 name/use/listen/dial/reconnect/timeout/proto/codec/seq/route",
+			rel(path), keys)
+	}
+	return &raw, nil
+}
+
+// parseCodec 解析 codec = "cmd16" 或 [codec] { type, ... }。
+func parseCodec(path string, v any) (string, map[string]any) {
+	switch t := v.(type) {
+	case string:
+		return t, nil
+	case map[string]any:
+		name, _ := t["type"].(string)
+		opts := make(map[string]any, len(t))
+		for k, val := range t {
+			if k == "type" {
+				continue
+			}
+			opts[k] = val
+		}
+		return name, opts
+	}
+	return fmt.Sprintf("%v", v), nil
+}
+
+// toRawRoute 转换单条路由（只做形态转换，不做语义校验）。
+func toRawRoute(path string, i int, raw routeRaw) RawRoute {
+	return RawRoute{
+		From: raw.From, Name: raw.Name,
+		Cmd: raw.Cmd, RespCmd: raw.RespCmd,
+		Req: raw.Req, Resp: raw.Resp,
+		Seq: raw.Seq, Bind: raw.Bind, Interval: raw.Interval,
+	}
+}
+
+// rel 返回相对当前目录的展示路径。
+func rel(path string) string {
+	if wd, err := os.Getwd(); err == nil {
+		if r, err := filepath.Rel(wd, path); err == nil && !strings.HasPrefix(r, "..") {
+			return r
+		}
+	}
+	return path
+}
