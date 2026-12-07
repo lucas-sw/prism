@@ -595,6 +595,80 @@ func (BinaryHeaderCodec) ReplyHeader(req session.Header, code int32) session.Hea
 | `magic` 的 value 超出宽度 | `[gen:envelope] value 超出 u16 范围` |
 | `endian` 非法 | `[gen:envelope] endian = "x" 无效` |
 
+#### 字段路径：支持嵌套
+
+`[envelope.fields]` 的每个值都支持**点分路径**，用于「头再包一层」的协议：
+
+```toml
+[envelope]
+message = "Packet"
+
+[envelope.fields]
+cmd         = "header.cmd"
+req_id      = "header.req_id"
+src_term_id = "header.src_term_id"
+dst_term_id = "header.dst_term_id"
+code        = "header.code"
+payload     = "body"
+```
+
+对应 proto：
+
+```proto
+message Header {
+  uint32 cmd = 1;
+  uint32 req_id = 2;
+  uint32 src_term_id = 3;
+  uint32 dst_term_id = 4;
+  int32  code = 5;
+}
+message Packet {
+  Header header = 1;
+  bytes  body   = 2;
+}
+```
+
+生成零反射的点路径访问：
+
+```go
+// 解码
+Cmd:   pkt.GetHeader().GetCmd(),
+ReqID: pkt.GetHeader().GetReqId(),
+
+// 编码（自动初始化中间层）
+pkt := &nestedpb.Packet{}
+pkt.Header = &nestedpb.Header{}
+pkt.Header.Cmd = h.Cmd
+pkt.Header.ReqId = h.ReqID
+pkt.Body = payload
+```
+
+路径校验：中间层必须是 message 类型，叶子类型需与字段语义匹配；
+任一段不存在都在生成期报错并指出是哪一级。
+
+#### 分层说明
+
+`pkg/session`（L3 会话层）只认识 `Cmd` / `ReqID` / `IsResp` 三个字段：
+
+```go
+type Header struct {
+    Cmd    uint32
+    ReqID  uint32
+    IsResp bool
+}
+```
+
+终端 ID、状态码等业务概念属于上层，经 `interaction.EnvelopeMeta` 透传：
+
+```go
+type EnvelopeMeta struct {
+    Cmd, ReqID, SrcTermID, DstTermID uint32
+    Code int32
+}
+```
+
+这样 L3 不认识任何具体业务协议，换协议不影响会话层。
+
 #### 业务层零耦合
 
 `service/<group>/` 里**不出现任何 `Packet` 引用**。需要命令号/关联号/终端 ID 时：

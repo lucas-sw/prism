@@ -19,6 +19,14 @@ import (
 // msgImport 指向消息包，msgPkg 是它的包名（如 grouppb）。
 func renderEnvelopeGen(p *Protocol, appPkg, msgImport, msgPkg string) string {
 	ec := p.Envelope
+	// 与校验期一致的推断：未声明 payload_kind 时按 payload 字段是否存在决定。
+	if ec.PayloadKind == "" {
+		if ec.Fields.Payload == "" {
+			ec.PayloadKind = payloadNone
+		} else {
+			ec.PayloadKind = payloadBytes
+		}
+	}
 
 	var b strings.Builder
 	b.WriteString(header(appPkg))
@@ -52,12 +60,9 @@ func renderDecodeHeader(b *strings.Builder, ec envelopeConfig, msgPkg string) {
 	b.WriteString("\t\treturn session.Header{}, nil, err\n")
 	b.WriteString("\t}\n")
 	b.WriteString("\th := session.Header{\n")
-	fmt.Fprintf(b, "\t\tCmd:       pkt.Get%s(),\n", goFieldName(f.Cmd))
-	fmt.Fprintf(b, "\t\tReqID:     pkt.Get%s(),\n", goFieldName(f.ReqID))
+	fmt.Fprintf(b, "\t\tCmd:       %s,\n", parseFieldPath(f.Cmd).goAccess("pkt"))
+	fmt.Fprintf(b, "\t\tReqID:     %s,\n", parseFieldPath(f.ReqID).goAccess("pkt"))
 	fmt.Fprintf(b, "\t\tIsResp:    %s,\n", isRespExpr(ec))
-	fmt.Fprintf(b, "\t\tSrcTermID: pkt.Get%s(),\n", goFieldName(f.SrcTermID))
-	fmt.Fprintf(b, "\t\tDstTermID: pkt.Get%s(),\n", goFieldName(f.DstTermID))
-	fmt.Fprintf(b, "\t\tCode:      pkt.Get%s(),\n", goFieldName(f.Code))
 	b.WriteString("\t}\n")
 	b.WriteString("\treturn h, " + decodePayloadExpr(ec) + ", nil\n")
 	b.WriteString("}\n\n")
@@ -69,7 +74,7 @@ func renderDecodeHeader(b *strings.Builder, ec envelopeConfig, msgPkg string) {
 // 形态 B/C：载荷不是独立字节流，返回 nil；上层从 Packet 自身取用。
 func decodePayloadExpr(ec envelopeConfig) string {
 	if ec.PayloadKind == payloadBytes {
-		return fmt.Sprintf("pkt.Get%s()", goFieldName(ec.Fields.Payload))
+		return parseFieldPath(ec.Fields.Payload).goAccess("pkt")
 	}
 	return "nil"
 }
@@ -79,17 +84,20 @@ func renderEncodeHeader(b *strings.Builder, ec envelopeConfig, msgPkg string) {
 	f := ec.Fields
 	b.WriteString("// EncodeHeader 拼回帧体。\n")
 	fmt.Fprintf(b, "func (%sHeaderCodec) EncodeHeader(h session.Header, payload []byte) ([]byte, error) {\n", ec.Message)
-	fmt.Fprintf(b, "\tpkt := %s.%s{\n", msgPkg, ec.Message)
-	fmt.Fprintf(b, "\t\t%s: h.Cmd,\n", goFieldName(f.Cmd))
-	fmt.Fprintf(b, "\t\t%s: h.ReqID,\n", goFieldName(f.ReqID))
-	fmt.Fprintf(b, "\t\t%s: h.SrcTermID,\n", goFieldName(f.SrcTermID))
-	fmt.Fprintf(b, "\t\t%s: h.DstTermID,\n", goFieldName(f.DstTermID))
-	fmt.Fprintf(b, "\t\t%s: h.Code,\n", goFieldName(f.Code))
-	b.WriteString("\t}\n")
-	if ec.PayloadKind == payloadBytes {
-		fmt.Fprintf(b, "\tif len(payload) > 0 {\n\t\tpkt.%s = payload\n\t}\n", goFieldName(f.Payload))
+	fmt.Fprintf(b, "\tpkt := &%s.%s{}\n", msgPkg, ec.Message)
+	// 逐字段赋值：嵌套路径需要先保证中间层非 nil。
+	initNested(b, ec, msgPkg)
+	// 会话层只提供 Cmd/ReqID/IsResp；终端 ID 与状态码由上层 codec 按需填充。
+	for _, kv := range []struct{ path, expr string }{
+		{parseFieldPath(f.Cmd).goSet("pkt"), "h.Cmd"},
+		{parseFieldPath(f.ReqID).goSet("pkt"), "h.ReqID"},
+	} {
+		fmt.Fprintf(b, "\t%s = %s\n", kv.path, kv.expr)
 	}
-	b.WriteString("\treturn proto.Marshal(&pkt)\n")
+	if ec.PayloadKind == payloadBytes {
+		fmt.Fprintf(b, "\tif len(payload) > 0 {\n\t\t%s = payload\n\t}\n", parseFieldPath(f.Payload).goSet("pkt"))
+	}
+	b.WriteString("\treturn proto.Marshal(pkt)\n")
 	b.WriteString("}\n\n")
 }
 
@@ -99,7 +107,7 @@ func renderReplyHeader(b *strings.Builder, ec envelopeConfig) {
 	if ec.RespCmdMask != 0 {
 		fmt.Fprintf(b, "//\n// 应答命令号按 req | %#02x 计算（来自 [envelope].resp_cmd_mask）。\n", ec.RespCmdMask)
 	}
-	fmt.Fprintf(b, "func (%sHeaderCodec) ReplyHeader(req session.Header, code int32) session.Header {\n", ec.Message)
+	fmt.Fprintf(b, "func (%sHeaderCodec) ReplyHeader(req session.Header) session.Header {\n", ec.Message)
 	b.WriteString("\treturn session.Header{\n")
 	if ec.RespCmdMask != 0 {
 		fmt.Fprintf(b, "\t\tCmd:       req.Cmd | %#02x,\n", ec.RespCmdMask)
@@ -108,9 +116,6 @@ func renderReplyHeader(b *strings.Builder, ec envelopeConfig) {
 	}
 	b.WriteString("\t\tReqID:     req.ReqID,\n")
 	b.WriteString("\t\tIsResp:    true,\n")
-	b.WriteString("\t\tSrcTermID: req.DstTermID,\n")
-	b.WriteString("\t\tDstTermID: req.SrcTermID,\n")
-	b.WriteString("\t\tCode:      code,\n")
 	b.WriteString("\t}\n")
 	b.WriteString("}\n\n")
 }
@@ -135,4 +140,29 @@ func renderEnvelopeFallback(appPkg string) string {
 	b.WriteString("//\n// 如需自定义信封，在 configs 的 toml 中增加 [envelope] 段后重新 prism gen。\n")
 	b.WriteString("const envelopeConfigured = false\n")
 	return b.String()
+}
+
+// initNested 为嵌套路径的中间层生成初始化代码。
+//
+// 例如 header.cmd 需要先 pkt.Header = &pb.Header{}，
+// 否则后续赋值会写入 nil 指针。
+func initNested(b *strings.Builder, ec envelopeConfig, msgPkg string) {
+	done := map[string]bool{}
+	paths := []string{ec.Fields.Cmd, ec.Fields.ReqID, ec.Fields.SrcTermID,
+		ec.Fields.DstTermID, ec.Fields.Code}
+	if ec.Fields.Payload != "" {
+		paths = append(paths, ec.Fields.Payload)
+	}
+	for _, raw := range paths {
+		p := parseFieldPath(raw)
+		if len(p.Segments) <= 1 {
+			continue
+		}
+		parent := goFieldName(p.Segments[0])
+		if done[parent] {
+			continue
+		}
+		done[parent] = true
+		fmt.Fprintf(b, "\tpkt.%s = &%s.%s{}\n", parent, msgPkg, parent)
+	}
 }

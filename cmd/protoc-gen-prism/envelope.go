@@ -99,25 +99,25 @@ func validateEnvelope(ec envelopeConfig, msgs map[string]*descriptorpb.Descripto
 			return ec, fmt.Errorf(
 				"[gen:envelope] [envelope.fields] 未填写全部固定字段 -> Hint: cmd/req_id/src_term_id/dst_term_id/code 都要给出对应的字段名")
 		}
-		fd, ok := byName[spec.Name]
-		if !ok {
-			return ec, fmt.Errorf(
-				"[gen:envelope] 消息 %s 中不存在字段 %q -> Hint: 检查 [envelope.fields] 里的字段名是否与 proto 一致",
-				ec.Message, spec.Name)
+		// 支持点分路径：沿 descriptor 逐级解析。
+		path := parseFieldPath(spec.Name)
+		fd, err := resolvePath(ec.Message, md, path, msgs)
+		if err != nil {
+			return ec, err
 		}
-		if err := checkFieldKind(ec.Message, fd, spec.Kind); err != nil {
+		if err := checkFieldKind(ec.Message, path.String(), fd, spec.Kind); err != nil {
 			return ec, err
 		}
 	}
 
-	if err := validatePayload(ec, md, byName); err != nil {
+	if err := validatePayload(ec, md, msgs); err != nil {
 		return ec, err
 	}
 	return ec, nil
 }
 
 // validatePayload 按载荷形态校验 payload 字段。
-func validatePayload(ec envelopeConfig, md *descriptorpb.DescriptorProto, byName map[string]*descriptorpb.FieldDescriptorProto) error {
+func validatePayload(ec envelopeConfig, md *descriptorpb.DescriptorProto, msgs map[string]*descriptorpb.DescriptorProto) error {
 	switch ec.PayloadKind {
 	case payloadNone:
 		if ec.Fields.Payload != "" {
@@ -132,25 +132,23 @@ func validatePayload(ec envelopeConfig, md *descriptorpb.DescriptorProto, byName
 				"[gen:envelope] payload_kind = %s 时必须给出 [envelope.fields].payload -> Hint: 填上承载业务消息的字段名",
 				ec.PayloadKind)
 		}
-		fd, ok := byName[ec.Fields.Payload]
-		if !ok {
+		path := parseFieldPath(ec.Fields.Payload)
+		fd, err := resolvePath(ec.Message, md, path, msgs)
+		if err != nil {
 			// oneof 不在 field 列表里，单独在 oneof_decl 中查找。
 			if ec.PayloadKind == payloadOneof && hasOneof(md, ec.Fields.Payload) {
 				return nil
 			}
-			return fmt.Errorf(
-				"[gen:envelope] 消息 %s 中不存在字段 %q -> Hint: 检查 [envelope.fields].payload 是否与 proto 一致",
-				ec.Message, ec.Fields.Payload)
+			return err
 		}
-		return checkPayloadType(ec, fd)
+		return checkPayloadType(ec, path.String(), fd)
 	}
 	return nil
 }
 
 // checkPayloadType 校验指定形态下 payload 字段的类型是否匹配。
-func checkPayloadType(ec envelopeConfig, fd *descriptorpb.FieldDescriptorProto) error {
+func checkPayloadType(ec envelopeConfig, name string, fd *descriptorpb.FieldDescriptorProto) error {
 	actual := fd.GetType()
-	name := fd.GetName()
 
 	switch ec.PayloadKind {
 	case payloadBytes:
@@ -187,9 +185,8 @@ func hasAnyEnvelopeField(f envelopeFieldMap) bool {
 }
 
 // checkFieldKind 校验单个固定字段的 proto 类型是否与 Envelope 期望兼容。
-func checkFieldKind(msg string, fd *descriptorpb.FieldDescriptorProto, want envelopeFieldKind) error {
+func checkFieldKind(msg, fieldName string, fd *descriptorpb.FieldDescriptorProto, want envelopeFieldKind) error {
 	actual := fd.GetType()
-	fieldName := fd.GetName()
 
 	switch want {
 	case kindUint32:

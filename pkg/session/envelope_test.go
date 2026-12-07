@@ -45,6 +45,10 @@ func (c crcHeaderCodec) DecodeHeader(frame []byte) (session.Header, []byte, erro
 	return c.FlatHeaderCodec.DecodeHeader(frame[4:])
 }
 
+func (c crcHeaderCodec) ReplyHeader(req session.Header) session.Header {
+	return c.FlatHeaderCodec.ReplyHeader(req)
+}
+
 func (c crcHeaderCodec) EncodeHeader(h session.Header, payload []byte) ([]byte, error) {
 	body, err := c.FlatHeaderCodec.EncodeHeader(h, payload)
 	if err != nil {
@@ -61,7 +65,7 @@ func (c crcHeaderCodec) EncodeHeader(h session.Header, payload []byte) ([]byte, 
 // TestFlatHeaderCodecRoundTrip 验证定长头的编解码往返。
 func TestFlatHeaderCodecRoundTrip(t *testing.T) {
 	c := session.NewFlatHeaderCodec(0x80)
-	h := session.Header{Cmd: 0x11, ReqID: 7, SrcTermID: 100, DstTermID: 200}
+	h := session.Header{Cmd: 0x11, ReqID: 7}
 
 	raw, err := c.EncodeHeader(h, []byte("hi"))
 	if err != nil {
@@ -92,17 +96,14 @@ func TestFlatHeaderCodecShort(t *testing.T) {
 // TestReplyHeader 验证应答头的命令号与终端交换。
 func TestReplyHeader(t *testing.T) {
 	c := session.NewFlatHeaderCodec(0x80)
-	req := session.Header{Cmd: 0x11, ReqID: 9, SrcTermID: 100, DstTermID: 200}
+	req := session.Header{Cmd: 0x11, ReqID: 9}
 
-	reply := c.ReplyHeader(req, 0)
+	reply := c.ReplyHeader(req)
 	if reply.Cmd != 0x91 {
 		t.Fatalf("应答命令号应为 0x91，得到 0x%02X", reply.Cmd)
 	}
 	if !reply.IsResp {
 		t.Fatal("应答必须标记 IsResp")
-	}
-	if reply.SrcTermID != 200 || reply.DstTermID != 100 {
-		t.Fatalf("终端 ID 应互换: %+v", reply)
 	}
 }
 
@@ -213,14 +214,11 @@ func TestPipelineSwappableHeader(t *testing.T) {
 // TestPipelineBuildReply 验证应答构造走 HeaderCodec 的规则。
 func TestPipelineBuildReply(t *testing.T) {
 	p := session.NewEnvelopePipeline(session.NewFlatHeaderCodec(0x80), nil)
-	req := session.Envelope{Cmd: 0x11, ReqID: 3, SrcTermID: 1, DstTermID: 2}
+	req := session.Envelope{Cmd: 0x11, ReqID: 3}
 
-	reply := p.BuildReply(req, []byte("ok"), 0)
+	reply := p.BuildReply(req, []byte("ok"))
 	if reply.Cmd != 0x91 || !reply.IsResp {
 		t.Fatalf("应答不符: %+v", reply)
-	}
-	if reply.SrcTermID != 2 || reply.DstTermID != 1 {
-		t.Fatalf("终端 ID 应互换: %+v", reply)
 	}
 }
 

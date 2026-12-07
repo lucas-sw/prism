@@ -17,19 +17,19 @@ import (
 //   - CRC 校验帧只换 HeaderCodec；
 //   - oneof 内联载荷只换 MessageCodec。
 
-// Header 是从一帧中解析出的传输头字段。
+// Header 是会话层（L3）需要的传输头字段。
 //
-// 字段含义由具体 HeaderCodec 决定，核心逻辑只依赖下列语义：
+// 只保留会话管理真正依赖的三项语义：
 //   - Cmd 决定路由；
 //   - ReqID 用于 pending Call 匹配（不等同业务层 taskID）；
 //   - IsResp 决定该帧走「唤醒等待方」还是「上抛业务处理」。
+//
+// 终端 ID、状态码等业务协议概念不属于会话层，
+// 由上层 codec 自行解析后经 interaction.EnvelopeMeta 透传给业务。
 type Header struct {
-	Cmd       uint32
-	ReqID     uint32
-	IsResp    bool
-	SrcTermID uint32
-	DstTermID uint32
-	Code      int32
+	Cmd    uint32
+	ReqID  uint32
+	IsResp bool
 }
 
 // HeaderCodec 只做「帧体 ↔ 头 + 剩余字节」，不认识任何业务消息类型。
@@ -41,7 +41,7 @@ type HeaderCodec interface {
 	// EncodeHeader 把头部与载荷拼回帧体。
 	EncodeHeader(h Header, payload []byte) ([]byte, error)
 	// ReplyHeader 以请求头为模板构造应答头（命令号规则由本实现决定）。
-	ReplyHeader(req Header, code int32) Header
+	ReplyHeader(req Header) Header
 }
 
 // HeaderWire 是 FlatHeaderCodec 的定长头布局：
@@ -50,14 +50,14 @@ type HeaderCodec interface {
 //	0       1      flags（bit0 = IsResp）
 //	1       4      cmd
 //	5       4      req_id
-//	9       4      src_term_id
-//	13      4      dst_term_id
-//	17      4      code
-//	21      ...    payload
+//	9       ...    payload
+//
+// 只含会话层需要的字段。业务协议如需终端 ID、状态码、校验和等，
+// 应实现自己的 HeaderCodec（如 [envelope.binary_header] 生成的那份）。
 //
 // 全部大端序，与 wire format 的 2 字节长度前缀一致。
 const (
-	headerLen   = 21
+	headerLen   = 9
 	flagIsReply = 0x01
 )
 
@@ -81,12 +81,9 @@ func (c FlatHeaderCodec) DecodeHeader(frame []byte) (Header, []byte, error) {
 			len(frame), headerLen)
 	}
 	h := Header{
-		Cmd:       binary.BigEndian.Uint32(frame[1:5]),
-		ReqID:     binary.BigEndian.Uint32(frame[5:9]),
-		IsResp:    frame[0]&flagIsReply != 0,
-		SrcTermID: binary.BigEndian.Uint32(frame[9:13]),
-		DstTermID: binary.BigEndian.Uint32(frame[13:17]),
-		Code:      int32(binary.BigEndian.Uint32(frame[17:21])),
+		Cmd:    binary.BigEndian.Uint32(frame[1:5]),
+		ReqID:  binary.BigEndian.Uint32(frame[5:9]),
+		IsResp: frame[0]&flagIsReply != 0,
 	}
 	var payload []byte
 	if len(frame) > headerLen {
@@ -103,27 +100,19 @@ func (c FlatHeaderCodec) EncodeHeader(h Header, payload []byte) ([]byte, error) 
 	}
 	binary.BigEndian.PutUint32(out[1:5], h.Cmd)
 	binary.BigEndian.PutUint32(out[5:9], h.ReqID)
-	binary.BigEndian.PutUint32(out[9:13], h.SrcTermID)
-	binary.BigEndian.PutUint32(out[13:17], h.DstTermID)
-	binary.BigEndian.PutUint32(out[17:21], uint32(h.Code))
 	copy(out[headerLen:], payload)
 	return out, nil
 }
 
-// ReplyHeader 以请求头为模板构造应答头，交换终端 ID。
-func (c FlatHeaderCodec) ReplyHeader(req Header, code int32) Header {
+// ReplyHeader 以请求头为模板构造应答头。
+//
+// 终端 ID 的交换由上层 codec 依据自己的协议字段完成。
+func (c FlatHeaderCodec) ReplyHeader(req Header) Header {
 	replyCmd := req.Cmd
 	if c.RespCmdMask != 0 {
 		replyCmd = req.Cmd | c.RespCmdMask
 	}
-	return Header{
-		Cmd:       replyCmd,
-		ReqID:     req.ReqID,
-		IsResp:    true,
-		SrcTermID: req.DstTermID,
-		DstTermID: req.SrcTermID,
-		Code:      code,
-	}
+	return Header{Cmd: replyCmd, ReqID: req.ReqID, IsResp: true}
 }
 
 // ValidateHeaderCodec 在装配期校验头编解码器。

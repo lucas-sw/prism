@@ -137,16 +137,6 @@ func renderBHDecode(b *strings.Builder, ec envelopeConfig) {
 			fmt.Fprintf(b, "\th.ReqID = %s\n", readExpr(f, o))
 		case bhIsResp:
 			fmt.Fprintf(b, "\th.IsResp = %s != 0\n", readExpr(f, o))
-		case bhSrcTerm:
-			fmt.Fprintf(b, "\th.SrcTermID = %s\n", readExpr(f, o))
-		case bhDstTerm:
-			fmt.Fprintf(b, "\th.DstTermID = %s\n", readExpr(f, o))
-		case bhCode:
-			if f.Type == btI32 {
-				fmt.Fprintf(b, "\th.Code = %s\n", readExpr(f, o))
-			} else {
-				fmt.Fprintf(b, "\th.Code = int32(%s)\n", readExpr(f, o))
-			}
 		}
 	}
 	b.WriteString("\treturn h, frame[headerLen:], nil\n")
@@ -193,12 +183,8 @@ func renderBHEncode(b *strings.Builder, ec envelopeConfig) {
 			fmt.Fprintf(b, "\t%s.PutUint%d(out[off%s:], uint%d(h.Cmd))\n", o, fieldWidth(f)*8, name, fieldWidth(f)*8)
 		case bhReqID:
 			fmt.Fprintf(b, "\t%s.PutUint%d(out[off%s:], uint%d(h.ReqID))\n", o, fieldWidth(f)*8, name, fieldWidth(f)*8)
-		case bhSrcTerm:
-			fmt.Fprintf(b, "\t%s.PutUint%d(out[off%s:], uint%d(h.SrcTermID))\n", o, fieldWidth(f)*8, name, fieldWidth(f)*8)
-		case bhDstTerm:
-			fmt.Fprintf(b, "\t%s.PutUint%d(out[off%s:], uint%d(h.DstTermID))\n", o, fieldWidth(f)*8, name, fieldWidth(f)*8)
-		case bhCode:
-			fmt.Fprintf(b, "\t%s.PutUint%d(out[off%s:], uint%d(h.Code))\n", o, fieldWidth(f)*8, name, fieldWidth(f)*8)
+		case bhSrcTerm, bhDstTerm, bhCode:
+			// 业务字段：由上层 codec 按需写入，会话层不提供。
 		case bhIsResp:
 			b.WriteString("\tif h.IsResp {\n")
 			fmt.Fprintf(b, "\t\tout[off%s] = 1\n", name)
@@ -230,7 +216,7 @@ func renderBHReply(b *strings.Builder, ec envelopeConfig) {
 	if ec.RespCmdMask != 0 {
 		fmt.Fprintf(b, "//\n// 应答命令号按 req | %#02x 计算。\n", ec.RespCmdMask)
 	}
-	b.WriteString("func (BinaryHeaderCodec) ReplyHeader(req session.Header, code int32) session.Header {\n")
+	b.WriteString("func (BinaryHeaderCodec) ReplyHeader(req session.Header) session.Header {\n")
 	b.WriteString("\treturn session.Header{\n")
 	if ec.RespCmdMask != 0 {
 		fmt.Fprintf(b, "\t\tCmd:       req.Cmd | %#02x,\n", ec.RespCmdMask)
@@ -239,9 +225,6 @@ func renderBHReply(b *strings.Builder, ec envelopeConfig) {
 	}
 	b.WriteString("\t\tReqID:     req.ReqID,\n")
 	b.WriteString("\t\tIsResp:    true,\n")
-	b.WriteString("\t\tSrcTermID: req.DstTermID,\n")
-	b.WriteString("\t\tDstTermID: req.SrcTermID,\n")
-	b.WriteString("\t\tCode:      code,\n")
 	b.WriteString("\t}\n")
 	b.WriteString("}\n\n")
 }

@@ -9,12 +9,14 @@ import "context"
 
 // EnvelopeMeta 是从信封中提取的只读元信息。
 //
-// 字段含义由具体信封协议决定，此处只暴露跨协议通用的部分。
+// 会话层（L3）只关心 Cmd/ReqID/IsResp；终端 ID 与状态码属于业务协议概念，
+// 由上层 codec 解析后经本结构透传给业务，避免污染 L3。
 type EnvelopeMeta struct {
 	Cmd       uint32
 	ReqID     uint32
 	SrcTermID uint32
 	DstTermID uint32
+	Code      int32
 }
 
 type envelopeMetaKey struct{}

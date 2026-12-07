@@ -13,15 +13,15 @@ import "fmt"
 //
 // 拆开的好处：CRC 帧只需换 HeaderCodec，oneof 内联载荷只需换 MessageCodec。
 
-// Envelope 是一条信封化的报文。
+// Envelope 是一条信封化的报文，只承载会话层关心的字段。
+//
+// 终端 ID、状态码等业务元信息不进本结构：
+// 由上层 codec 解析后经 interaction.EnvelopeMeta 透传。
 type Envelope struct {
-	Cmd       uint32
-	ReqID     uint32
-	IsResp    bool
-	SrcTermID uint32
-	DstTermID uint32
-	Code      int32
-	Body      EnvelopeBody
+	Cmd    uint32
+	ReqID  uint32
+	IsResp bool
+	Body   EnvelopeBody
 	// Raw 可选：原始信封对象，供特殊审计中间件读取；核心逻辑不得依赖它。
 	Raw any
 }
@@ -59,7 +59,7 @@ type MessageCodec interface {
 type EnvelopeCodec interface {
 	Decode(frame []byte) (Envelope, error)
 	Encode(env Envelope) ([]byte, error)
-	BuildReply(req Envelope, payload []byte, code int32) Envelope
+	BuildReply(req Envelope, payload []byte) Envelope
 }
 
 // EnvelopePipeline 把 HeaderCodec 与可选的 MessageCodec 组合成 EnvelopeCodec。
@@ -90,13 +90,10 @@ func (p *EnvelopePipeline) Decode(frame []byte) (Envelope, error) {
 	}
 
 	env := Envelope{
-		Cmd:       h.Cmd,
-		ReqID:     h.ReqID,
-		IsResp:    h.IsResp,
-		SrcTermID: h.SrcTermID,
-		DstTermID: h.DstTermID,
-		Code:      h.Code,
-		Body:      EnvelopeBody{Raw: payload},
+		Cmd:    h.Cmd,
+		ReqID:  h.ReqID,
+		IsResp: h.IsResp,
+		Body:   EnvelopeBody{Raw: payload},
 	}
 	if len(payload) == 0 {
 		return env, nil
@@ -136,33 +133,26 @@ func (p *EnvelopePipeline) Encode(env Envelope) ([]byte, error) {
 		payload = raw
 	}
 	return p.Header.EncodeHeader(Header{
-		Cmd:       env.Cmd,
-		ReqID:     env.ReqID,
-		IsResp:    env.IsResp,
-		SrcTermID: env.SrcTermID,
-		DstTermID: env.DstTermID,
-		Code:      env.Code,
+		Cmd:    env.Cmd,
+		ReqID:  env.ReqID,
+		IsResp: env.IsResp,
 	}, payload)
 }
 
 // BuildReply 以请求为模板构造应答，命令号规则由 HeaderCodec 决定。
-func (p *EnvelopePipeline) BuildReply(req Envelope, payload []byte, code int32) Envelope {
+//
+// 终端 ID 的交换与状态码的写入属于业务协议，由上层 codec 处理。
+func (p *EnvelopePipeline) BuildReply(req Envelope, payload []byte) Envelope {
 	h := p.Header.ReplyHeader(Header{
-		Cmd:       req.Cmd,
-		ReqID:     req.ReqID,
-		IsResp:    req.IsResp,
-		SrcTermID: req.SrcTermID,
-		DstTermID: req.DstTermID,
-		Code:      req.Code,
-	}, code)
+		Cmd:    req.Cmd,
+		ReqID:  req.ReqID,
+		IsResp: req.IsResp,
+	})
 	return Envelope{
-		Cmd:       h.Cmd,
-		ReqID:     h.ReqID,
-		IsResp:    h.IsResp,
-		SrcTermID: h.SrcTermID,
-		DstTermID: h.DstTermID,
-		Code:      h.Code,
-		Body:      EnvelopeBody{Raw: payload},
+		Cmd:    h.Cmd,
+		ReqID:  h.ReqID,
+		IsResp: h.IsResp,
+		Body:   EnvelopeBody{Raw: payload},
 	}
 }
 
