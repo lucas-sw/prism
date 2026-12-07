@@ -3,6 +3,61 @@
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 模块路径 `github.com/lucas-sw/prism`，托管于内网 GitLab。
 
+## [v0.2.0] - 2026-12-08
+
+V1 架构重写：从「模板渲染 + 目录约定」改为**编译器式管线**，并把契约收敛成
+一个 TOML = 一个服务。
+
+### 架构
+
+- 生成链路：`IR → CodecDriver → Emitter（纯内存）→ Artifact → Sink（唯一落盘点）`
+- 目录定型：`proto/<group>/`（手写契约）→ `gen/`（生成）→ `services/<svc>/`（手写）
+- 报文按分组装配：一个 `.proto` 一个包 `gen/pb/<group>/`，同名消息跨组不冲突
+- 跨服务只经 `gen/p`：`services/A` 禁止 import `services/B`，`prism check` 强制
+
+### 服务四层
+
+```
+services/<svc>/
+├── api.go                 对外契约（p.<Service> 的实现方）
+├── reqctx/reqctx.go       请求上下文：interaction.Context + Store + To + 身份方法
+├── store/store.go         服务独占的 cache / db
+└── handler/
+    ├── z_handler.go       统一注册表（每次覆盖）
+    ├── lifecycle.go       OnStart/OnStop/OnOnline/OnOffline/OnReply
+    └── <file>.go          业务方法，按契约 handler 键拆分
+```
+
+### 契约
+
+- 顶层键：`name use listen dial reconnect timeout proto codec cache db route`
+- 路由键：`from req resp req_cmd resp_cmd name bind bind_method interval handler`
+- `[cache]` / `[db]` 服务级装配：`pkg/cache`、`pkg/db` 真实生效，未启用则不生成代码
+- `bind` 只声明身份字段，取值来自运行时 `ClientID`（`SetClientID` 可改）
+
+### 业务模型
+
+四种模型由「谁发起 × 要不要回」决定，与 `interval` 正交：
+`send-recv` / `send-only` / `recv-send` / `recv-only`。
+一个服务可挂任意多条 `interval`，各自独立计时。
+
+### 传输与线格式
+
+- 传输：`tcp://` / `udp://`，业务无感
+- 线格式：`cmd16` / `cmd32` / `envelope(Packet+oneof)`
+- `seq` 归还传输层：连接分配关联号，业务不可见（`cmd16` 无槽位，单命令单在途）
+
+### CLI
+
+`prism init` / `gen` / `check` / `tree` / `doctor` / `doc` / `version`。
+本地构建的 CLI 会在 `init` 时直接写 `replace`，三步即可跑通。
+
+### 移除
+
+- 旧布局 `apps/<app>/`、`contracts/`、`configs/`、`templates/*.tmpl`
+- 反射式错误应答（`fillErrorFields`）
+- `example/` 目录（框架稳定前不再维护示例）
+
 ## [v0.1.0-opss.2] - 2026-12-07
 
 针对 OPSS 改造申请（基线 ee0bed1）的框架侧支持。
