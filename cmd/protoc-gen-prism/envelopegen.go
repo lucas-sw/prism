@@ -33,6 +33,7 @@ func renderEnvelopeGen(p *Protocol, appPkg, msgImport, msgPkg string) string {
 	b.WriteString("import (\n")
 	fmt.Fprintf(&b, "\t%q\n\n", msgImport)
 	b.WriteString("\t\"google.golang.org/protobuf/proto\"\n\n")
+	b.WriteString("\t\"strconv\"\n\n")
 	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/interaction\"\n")
 	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/session\"\n")
 	b.WriteString(")\n\n")
@@ -47,6 +48,8 @@ func renderEnvelopeGen(p *Protocol, appPkg, msgImport, msgPkg string) string {
 	renderReplyHeader(&b, ec)
 
 	renderMetaProvider(&b, ec, msgPkg)
+
+	renderIdentityProvider(&b, ec, msgPkg)
 
 	b.WriteString("// envelopeConfigured 表示本 app 启用了自定义信封。\n")
 	b.WriteString("const envelopeConfigured = true\n")
@@ -228,4 +231,22 @@ func renderMetaProvider(b *strings.Builder, ec envelopeConfig, msgPkg string) {
 		fmt.Fprintf(b, "\t\tCode: int32(%s),\n", parseFieldPath(f.Code).goAccess("pkt"))
 	}
 	b.WriteString("\t}, true\n}\n\n")
+}
+
+// renderIdentityProvider 生成从信封取身份的函数。
+//
+// DCPS 等协议的身份是终端号（在 Packet 外层），不在登录请求里。
+// 由 codec 提供提取函数，装配层通过 LoginKeyFrame 使用。
+func renderIdentityProvider(b *strings.Builder, ec envelopeConfig, msgPkg string) {
+	f := ec.Fields
+	if f.SrcTermID == "" {
+		return
+	}
+	b.WriteString("// Identity 从信封中取出对端身份（终端号）。\n")
+	b.WriteString("//\n// 供装配层作为 LoginKeyFrame 使用：身份来自信封而非业务消息。\n")
+	fmt.Fprintf(b, "func (%sHeaderCodec) Identity(raw any) string {\n", ec.Message)
+	fmt.Fprintf(b, "\tpkt, ok := raw.(*%s.%s)\n", msgPkg, ec.Message)
+	b.WriteString("\tif !ok {\n\t\treturn \"\"\n\t}\n")
+	fmt.Fprintf(b, "\treturn strconv.FormatUint(uint64(%s), 10)\n", parseFieldPath(f.SrcTermID).goAccess("pkt"))
+	b.WriteString("}\n\n")
 }
