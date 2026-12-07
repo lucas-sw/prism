@@ -34,9 +34,9 @@ gateway/
 
 | 工具 | 版本 | 检查命令 |
 | --- | --- | --- |
-| Go | ≥ 1.21 | `go version` |
-| protoc | ≥ 3.21 | `protoc --version` |
-| protoc-gen-go | v1.31.0（建议与仓库一致） | `protoc-gen-go --version` |
+| Go | ≥ 1.21（更高版本同样可用） | `go version` |
+| protoc | ≥ 3.21（更高版本同样可用） | `protoc --version` |
+| protoc-gen-go | ≥ v1.31.0（更高版本同样可用） | `protoc-gen-go --version` |
 
 ### 内网速查（先看这四条）
 
@@ -70,7 +70,7 @@ prism doctor
 sudo apt install -y protobuf-compiler     # Ubuntu/Debian
 
 # protoc-gen-go：需要能访问模块代理（见「第三方依赖：GOPROXY」）
-go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.31.0
+go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.31.0   # 最低版本，可装更新版本
 ```
 
 ### 模块来源：`prism proxy`
@@ -693,6 +693,7 @@ go run ./cmd/probe
 | `code 0x100 ... exceeds framing "cmd16" limit` | 命令号超过 1 字节 | 命令号必须在 `0x00–0xFF` 之间 |
 | `[gen:minimal-unit] ... 没有 bind_field` | server 端没有登录绑定命令 | 给登录命令加 `bind_field = "<req 里的 string 字段>"` |
 | `[gen:minimal-unit] ... 只保留一条` | 多条命令声明了 `bind_field` | 只留登录那一条 |
+| `[gen:syntax] proto2 不受支持` | 用了 proto2 语法 | 改为 `syntax = "proto3"`，去掉 `required` |
 | `initiator must be client or server` | `initiator` 写错 | 只能填 `client` / `server` |
 | `seq_field must be integer` / `bind_field must be string` | 字段类型不符 | 换类型正确的字段，或改 proto 字段类型 |
 | `protoc-gen-prism: command not found` | `.bin` 不在 PATH | `export PATH="$PWD/.bin:$PATH"` |

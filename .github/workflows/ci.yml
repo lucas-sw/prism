@@ -9,12 +9,17 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.21', 'stable']
     steps:
       - uses: actions/checkout@v4
 
+      # 只定义下限：1.21 是最低要求，更高版本同样必须通过。
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.21'
+          go-version: ${{ matrix.go }}
           cache: true
 
       - name: Install protoc
@@ -48,9 +53,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 只定义下限：1.21 是最低要求，更高版本同样必须通过。
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.21'
+          go-version: ${{ matrix.go }}
           cache: true
 
       - name: Install protoc

@@ -69,6 +69,10 @@ func validate(p *Protocol) error {
 // 且它必须由 client 发起。缺少时不能生成工程——否则会产出引用
 // LoginCmd/BindKey 但符号不存在的代码，错误被推迟到编译期且难以定位。
 func validateMinimalUnit(p *Protocol) error {
+	if err := protoSyntaxMin(p.Syntax); err != nil {
+		return fmt.Errorf("%s: %w", p.Source, err)
+	}
+
 	// periodic 与角色无关：只校验「周期任务只能由 client 发起」。
 	// 生成期仅在 role == "client" 时装配周期任务，写在 server 发起命令上会静默失效。
 	for _, c := range p.Commands {
@@ -114,4 +118,27 @@ func hasRole(roles []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// 版本下限：仓库只声明「至少需要什么」，不锁定上限。
+// 用户的 Go / protoc 可以更新，只要不低于这里的最小值即可。
+const (
+	minProtoSyntax = "proto3"  // 生成器按 proto3 标量语义生成（string 而非 *string）
+	minProtocGenGo = "v1.31.0" // protoc-gen-go 需支持 edition 之前的稳定 proto3 产物
+)
+
+// protoSyntaxMin 返回生成器支持的 proto 语法下限；当前仅支持 proto3。
+//
+// 选择 proto3 作为下限的原因：proto2 的标量字段是指针（*string / *bool），
+// 而生成代码按 proto3 语义直接取值，会产生编译错误。
+func protoSyntaxMin(syntax string) error {
+	switch syntax {
+	case "proto3":
+		return nil
+	case "", "proto2":
+		// protobuf 规范：descriptor 中 syntax 为空即 proto2（proto3 会显式写 "proto3"）。
+		return fmt.Errorf("[gen:syntax] proto2 不受支持 -> Hint: 将文件首行改为 syntax = \"proto3\"，并把 required/optional 改为普通字段（proto3 默认 optional 语义）")
+	default:
+		return fmt.Errorf("[gen:syntax] 未知的 proto 语法 %q -> Hint: 使用 syntax = \"proto3\"", syntax)
+	}
 }

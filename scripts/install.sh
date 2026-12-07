@@ -31,7 +31,7 @@ echo
 blue "① 检查依赖"
 need "go (1.21+)"       go             "https://go.dev/dl/"
 need "protoc"           protoc         "brew install protobuf  或  apt install protobuf-compiler"
-need "protoc-gen-go"    protoc-gen-go  "go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.31.0"
+need "protoc-gen-go"    protoc-gen-go  "go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.31.0   # 最低要求，更高版本同样可用"
 
 if ! command -v go >/dev/null 2>&1; then
   red "缺少 Go，无法继续。"

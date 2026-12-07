@@ -8,6 +8,7 @@ stages:
   - test
   - example
 
+# 只定义下限：1.21 是最低要求；example 阶段用固定镜像避免重复构建。
 default:
   image: golang:1.21
   # Go 构建缓存按分支隔离，避免跨分支互相污染。

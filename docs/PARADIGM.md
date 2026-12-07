@@ -223,6 +223,7 @@ type Deps struct {
 | 9 | bind 命令必须由 `client` 发起 | `initiator = "server"` 却写了 `bind_field` |
 | 10 | `periodic` 命令必须由 `client` 发起 | 周期任务只装配到 client 端，写在 server 发起命令上会静默失效 |
 | 11 | **client 角色必须声明 `client_id`** | 空身份会导致对端无法绑定、`To()` 找不到 peer |
+| 12 | **协议必须是 proto3** | 生成器按 proto3 标量语义生成；proto2 的 `*string` 会导致编译失败 |
 
 ## 7. 增量生成规则
 

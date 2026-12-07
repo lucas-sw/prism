@@ -27,7 +27,14 @@ func checks() []check {
 			hint:     "安装 Go 1.21+：https://go.dev/dl/",
 			probe: func() (string, error) {
 				out, err := exec.Command("go", "version").Output()
-				return strings.TrimSpace(string(out)), err
+				if err != nil {
+					return "", err
+				}
+				ver := strings.TrimSpace(string(out))
+				if err := checkVersionAtLeast(ver, minGoVersion, "go"); err != nil {
+					return ver, err
+				}
+				return ver, nil
 			},
 		},
 		{
@@ -36,7 +43,14 @@ func checks() []check {
 			hint:     "安装 protobuf 编译器：brew install protobuf / apt install protobuf-compiler",
 			probe: func() (string, error) {
 				out, err := exec.Command("protoc", "--version").Output()
-				return strings.TrimSpace(string(out)), err
+				if err != nil {
+					return "", err
+				}
+				ver := strings.TrimSpace(string(out))
+				if err := checkVersionAtLeast(ver, minProtocVersion, "protoc"); err != nil {
+					return ver, err
+				}
+				return ver, nil
 			},
 		},
 		{
@@ -47,6 +61,13 @@ func checks() []check {
 				p, err := exec.LookPath("protoc-gen-go")
 				if err != nil {
 					return "", err
+				}
+				out, _ := exec.Command(p, "--version").Output()
+				if ver := strings.TrimSpace(string(out)); ver != "" {
+					if err := checkVersionAtLeast(ver, minProtocGenGoVer, "protoc-gen-go"); err != nil {
+						return ver + "  " + p, err
+					}
+					return ver + "  " + p, nil
 				}
 				return p, nil
 			},
@@ -171,4 +192,74 @@ func probeHTTP(u string) error {
 	}
 	defer resp.Body.Close()
 	return nil
+}
+
+// 版本下限：只声明最低要求，不限制上限。
+const (
+	minGoVersion      = "1.21"
+	minProtocVersion  = "3.21"
+	minProtocGenGoVer = "v1.31.0"
+)
+
+// parseVersion 提取版本号中第一段形如 1.21 / 3.21.12 / v1.31.0 的数字序列。
+// 支持 go1.21.5、libprotoc 3.21.12、protoc-gen-go v1.31.0 等写法。
+func parseVersion(s string) []int {
+	for _, tok := range strings.Fields(s) {
+		tok = strings.TrimPrefix(tok, "v")
+		tok = strings.TrimPrefix(tok, "go")
+		var nums []int
+		for _, part := range strings.Split(tok, ".") {
+			n := 0
+			digits := 0
+			for _, r := range part {
+				if r < '0' || r > '9' {
+					break
+				}
+				n = n*10 + int(r-'0')
+				digits++
+			}
+			if digits == 0 {
+				nums = nil
+				break
+			}
+			nums = append(nums, n)
+		}
+		if len(nums) >= 2 {
+			return nums
+		}
+	}
+	return nil
+}
+
+// versionAtLeast 判断 got 是否 >= want（按点分段比较，缺失段视为 0）。
+func versionAtLeast(got []int, want string) bool {
+	w := parseVersion(want)
+	if len(got) == 0 || len(w) == 0 {
+		return false
+	}
+	for i := 0; i < len(w); i++ {
+		g := 0
+		if i < len(got) {
+			g = got[i]
+		}
+		if g > w[i] {
+			return true
+		}
+		if g < w[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// checkVersionAtLeast 返回版本过低的错误；解析不出时按通过处理（不误伤自定义版本串）。
+func checkVersionAtLeast(raw, min, tool string) error {
+	got := parseVersion(raw)
+	if len(got) == 0 {
+		return nil
+	}
+	if versionAtLeast(got, min) {
+		return nil
+	}
+	return fmt.Errorf("%s 版本低于最低要求 %s", tool, min)
 }

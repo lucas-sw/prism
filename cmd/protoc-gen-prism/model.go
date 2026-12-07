@@ -112,6 +112,8 @@ type Protocol struct {
 	Source  string
 	Roles   []string
 	Framing string
+	// Syntax 是 .proto 首行声明的语法版本（proto3 为默认）。生成器只支持 >= proto3。
+	Syntax string
 
 	PkgName string
 	PkgPath string
@@ -294,6 +296,7 @@ func buildModel(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*Protocol
 			Timeout: r.Timeout, LogLevel: r.LogLevel, UIAddr: r.UIAddr,
 			Client: r.ClientRole, Server: r.ServerRole,
 		},
+		Syntax:       fd.GetSyntax(),
 		CacheEnabled: cfg.Cache.Enabled,
 		DBEnabled:    cfg.DB.Enabled,
 		DDLDir:       defaultDDLDir(cfg.DB.DDLDir),

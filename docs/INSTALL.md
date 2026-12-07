@@ -81,7 +81,7 @@ protoc --version    # libprotoc 3.21.x 或更高
 protoc 生成 proto 消息代码用的官方插件：
 
 ```bash
-go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.31.0
+go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.31.0   # 最低版本，可装更新版本
 ```
 
 ### 4. 安装 protoc-gen-prism

@@ -89,3 +89,35 @@ func TestProbeModuleSource(t *testing.T) {
 		t.Fatal("不可达代理应报错")
 	}
 }
+
+// TestVersionFloors 验证版本下限比较：达到或高于下限通过，低于下限报错。
+func TestVersionFloors(t *testing.T) {
+	cases := []struct {
+		raw, min string
+		ok       bool
+	}{
+		{"go version go1.21.5 linux/amd64", "1.21", true},
+		{"go version go1.25.1 linux/amd64", "1.21", true},
+		{"go version go1.20.9 linux/amd64", "1.21", false},
+		{"libprotoc 3.21.12", "3.21", true},
+		{"libprotoc 3.19.4", "3.21", false},
+		{"libprotoc 4.25.0", "3.21", true},
+		{"protoc-gen-go v1.31.0", "v1.31.0", true},
+		{"protoc-gen-go v1.36.11", "v1.31.0", true},
+		{"protoc-gen-go v1.30.0", "v1.31.0", false},
+	}
+	for _, c := range cases {
+		err := checkVersionAtLeast(c.raw, c.min, "tool")
+		if c.ok && err != nil {
+			t.Fatalf("%q >= %q 应通过，得到 %v", c.raw, c.min, err)
+		}
+		if !c.ok && err == nil {
+			t.Fatalf("%q < %q 应报错", c.raw, c.min)
+		}
+	}
+
+	// 无法解析的版本串不误伤
+	if err := checkVersionAtLeast("devel", "1.21", "tool"); err != nil {
+		t.Fatalf("无法解析的版本不应报错: %v", err)
+	}
+}

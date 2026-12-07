@@ -10,6 +10,8 @@ func protoWith(cmds ...Command) *Protocol {
 	p := &Protocol{
 		Source: "test.proto",
 		Roles:  []string{"client", "server"},
+		// 测试基准用 proto3（descriptor 中 syntax 为空表示 proto2）。
+		Syntax: "proto3",
 
 		PkgName:  "testv1",
 		PkgPath:  "github.com/lucas-sw/prism/internal/pb/testv1",
@@ -183,5 +185,41 @@ func TestValidatePeriodicRequiresClientInitiator(t *testing.T) {
 	ok.Roles = []string{"client"}
 	if err := validate(ok); err != nil {
 		t.Fatalf("client 发起 + periodic 应通过: %v", err)
+	}
+}
+
+// TestProtoSyntaxMin 验证 proto 语法下限：只接受 proto3。
+// 注意 proto2 的 descriptor 不写 syntax 字段，空值必须视为 proto2。
+func TestProtoSyntaxMin(t *testing.T) {
+	for _, syntax := range []string{"proto3"} {
+		if err := protoSyntaxMin(syntax); err != nil {
+			t.Fatalf("%q 应被接受: %v", syntax, err)
+		}
+	}
+	for _, syntax := range []string{"", "proto2", "proto4"} {
+		err := protoSyntaxMin(syntax)
+		if err == nil {
+			t.Fatalf("%q 应被拒绝", syntax)
+		}
+		if !strings.Contains(err.Error(), "Hint:") {
+			t.Fatalf("%q 的错误应含 Hint: %v", syntax, err)
+		}
+	}
+}
+
+// TestValidateRejectsProto2 验证 proto2 协议在 validate 阶段被拦下。
+func TestValidateRejectsProto2(t *testing.T) {
+	p := protoWith(
+		Command{Name: "LoginReq", Code: 0x01, Initiator: "client", Group: "session", Bind: "client_id"},
+	)
+	p.Roles = []string{"server"}
+	p.Syntax = "proto2"
+	if err := validate(p); err == nil || !strings.Contains(err.Error(), "proto2") {
+		t.Fatalf("proto2 应被拒绝，得到 %v", err)
+	}
+
+	p.Syntax = "proto3"
+	if err := validate(p); err != nil {
+		t.Fatalf("proto3 应通过: %v", err)
 	}
 }
