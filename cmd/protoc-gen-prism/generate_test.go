@@ -161,7 +161,7 @@ func TestRunGenBadConfig(t *testing.T) {
 	desc, _, dir := fixture(t)
 	cases := map[string]string{
 		"unknown_key": fixtureToml + "\nunknown = 1\n",
-		"bad_group":   strings.Replace(fixtureToml, `group = "session"`, `group = "scheduler"`, 1),
+		"bad_group":   strings.Replace(fixtureToml, `group = "session"`, `group = "Bad-Group"`, 1),
 		"bad_msg":     strings.Replace(fixtureToml, `req_msg = "LoginReq"`, `req_msg = "Nope"`, 1),
 		"bad_seq":     strings.Replace(fixtureToml, `seq_field = "msg_id"`, `seq_field = "nope"`, 1),
 

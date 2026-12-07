@@ -203,6 +203,7 @@ demo/
 | [docs/LAYOUT.md](docs/LAYOUT.md) | 目录逐文件清单与所有权速查 |
 | [docs/PATTERNS.md](docs/PATTERNS.md) | 实战模式：双端协议、临时对接 X/Y 与下线清单 |
 | [docs/RELEASE.md](docs/RELEASE.md) | 发布流程：验收、CHANGELOG、打 tag、验证 |
+| [docs/VERIFY.md](docs/VERIFY.md) | 验收流程：`make verify` 的八类检查 |
 | [CHANGELOG.md](CHANGELOG.md) | 版本更新记录 |
 
 ## 开发与测试

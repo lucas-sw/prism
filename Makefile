@@ -11,7 +11,7 @@ COMMIT    ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS   := -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildTime=$(BUILD_TIME)
 
-.PHONY: all build test arch plugin cli doctor clean
+.PHONY: all build test arch plugin cli doctor clean verify verify-fast
 
 all: build test
 
@@ -40,6 +40,14 @@ $(BIN)/prism: $(wildcard cmd/prism/*.go) $(wildcard cmd/prism/templates/*.tmpl) 
 
 doctor: $(BIN)/prism
 	@$(BIN)/prism doctor
+
+# 每次改动后的完整验收：小白流程 + 功能修改 + 架构演进 + example 同步
+verify:
+	@GOCACHE=$(GOCACHE) ./scripts/verify.sh
+
+# 本地快速迭代（跳过 example 检查）
+verify-fast:
+	@GOCACHE=$(GOCACHE) ./scripts/verify.sh --fast
 
 clean:
 	rm -rf $(BIN)
