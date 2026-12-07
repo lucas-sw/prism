@@ -691,6 +691,8 @@ go run ./cmd/probe
 | `group "xxx" not allowed (session\|telemetry\|order\|remote_cmd)` | `group` 不在白名单 | 改成这四个之一 |
 | `req_msg "Xxx" not found in xxx.proto` | toml 里写的消息名，proto 里没有 | 名字必须完全一致 |
 | `code 0x100 ... exceeds framing "cmd16" limit` | 命令号超过 1 字节 | 命令号必须在 `0x00–0xFF` 之间 |
+| `[gen:minimal-unit] ... 没有 bind_field` | server 端没有登录绑定命令 | 给登录命令加 `bind_field = "<req 里的 string 字段>"` |
+| `[gen:minimal-unit] ... 只保留一条` | 多条命令声明了 `bind_field` | 只留登录那一条 |
 | `initiator must be client or server` | `initiator` 写错 | 只能填 `client` / `server` |
 | `seq_field must be integer` / `bind_field must be string` | 字段类型不符 | 换类型正确的字段，或改 proto 字段类型 |
 | `protoc-gen-prism: command not found` | `.bin` 不在 PATH | `export PATH="$PWD/.bin:$PATH"` |

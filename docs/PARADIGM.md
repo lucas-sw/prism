@@ -198,7 +198,16 @@ type Deps struct {
 
 ## 6. 写文件前的一次性校验
 
-全部通过才落盘，失败不留半成品：
+全部通过才落盘，失败不留半成品。
+
+**关于最小运行单元**：没有 `bind_field` 就无法绑定对端身份，因此 server 端协议
+必须声明恰好一条登录命令。这条规则在**生成期**拦截，而不是等到编译期才报
+`undefined: LoginCmd`——错误信息形如：
+
+```
+[gen:minimal-unit] echo.proto: 声明了 server 角色但没有 bind_field，无法绑定对端身份
+  -> Hint: 给登录命令加 bind_field = "<LoginReq 中的 string 字段>"
+```
 
 | # | 校验 | 失败示例 |
 | --- | --- | --- |
@@ -209,6 +218,8 @@ type Deps struct {
 | 5 | `depends` 指向存在的 app | `depends = ["typo"]` |
 | 6 | `depends` 无环 | `A→B→A` |
 | 7 | 每个 TOML 至少一个 group | `[[group]]` 缺失 |
+| 8 | **server 角色必须恰好一条 `bind_field` 命令** | 没有登录命令 / 两条都声明了 bind |
+| 9 | bind 命令必须由 `client` 发起 | `initiator = "server"` 却写了 `bind_field` |
 
 ## 7. 增量生成规则
 

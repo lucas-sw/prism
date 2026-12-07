@@ -1,6 +1,9 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // validate 执行四项编译期阻断校验。
 func validate(p *Protocol) error {
@@ -54,5 +57,52 @@ func validate(p *Protocol) error {
 			}
 		}
 	}
+	if err := validateMinimalUnit(p); err != nil {
+		return err
+	}
 	return nil
+}
+
+// validateMinimalUnit 校验协议是否满足「最小运行单元」规范。
+//
+// server 端必须能绑定对端身份，因此要求恰好一条登录命令（带 bind_field），
+// 且它必须由 client 发起。缺少时不能生成工程——否则会产出引用
+// LoginCmd/BindKey 但符号不存在的代码，错误被推迟到编译期且难以定位。
+func validateMinimalUnit(p *Protocol) error {
+	if !hasRole(p.Roles, "server") {
+		return nil
+	}
+
+	var binds []string
+	for _, c := range p.Commands {
+		if c.Bind == "" {
+			continue
+		}
+		if c.Initiator != "client" {
+			return fmt.Errorf("[gen:minimal-unit] %s: 命令 %s 声明了 bind_field 但 initiator=%s -> Hint: 登录绑定只能由 client 发起，改为 initiator = \"client\"",
+				p.Source, c.Name, c.Initiator)
+		}
+		binds = append(binds, c.Name)
+	}
+
+	switch len(binds) {
+	case 0:
+		return fmt.Errorf("[gen:minimal-unit] %s: 声明了 server 角色但没有 bind_field，无法绑定对端身份 -> Hint: 给登录命令加 bind_field = \"<LoginReq 中的 string 字段>\"",
+			p.Source)
+	case 1:
+		return nil
+	default:
+		return fmt.Errorf("[gen:minimal-unit] %s: 有 %d 条命令声明了 bind_field（%s）-> Hint: 只保留一条登录命令的 bind_field，其余删除",
+			p.Source, len(binds), strings.Join(binds, ", "))
+	}
+}
+
+// hasRole 判断角色列表中是否包含指定角色。
+func hasRole(roles []string, want string) bool {
+	for _, r := range roles {
+		if r == want {
+			return true
+		}
+	}
+	return false
 }

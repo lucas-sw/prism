@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func protoWith(cmds ...Command) *Protocol {
 	p := &Protocol{
@@ -85,10 +88,75 @@ func TestValidateCodeExceedsCmd16(t *testing.T) {
 	}
 
 	ok := protoWith(
-		Command{Name: "Max", Code: 0xFF, Initiator: "client", Group: "session"},
+		Command{Name: "Max", Code: 0xFF, Initiator: "client", Group: "session", Bind: "client_id"},
 	)
 	ok.Framing = "cmd16"
 	if err := validate(ok); err != nil {
 		t.Fatalf("0xFF 应当合法: %v", err)
 	}
+}
+
+// TestValidateMinimalUnit 验证「最小运行单元」规范：
+// server 端必须恰好一条由 client 发起的 bind 命令。
+func TestValidateMinimalUnit(t *testing.T) {
+	serverProtocol := func(cmds ...Command) *Protocol {
+		p := protoWith(cmds...)
+		p.Source = "echo.proto"
+		return p
+	}
+
+	t.Run("server 无 bind 报错", func(t *testing.T) {
+		p := serverProtocol(
+			Command{Name: "EchoReq", Code: 0x10, Initiator: "client", Group: "telemetry"},
+			Command{Name: "EchoAns", Code: 0x90, Initiator: "server", Group: "telemetry", IsReply: true, ReplyOf: 0x10},
+		)
+		err := validate(p)
+		if err == nil || !strings.Contains(err.Error(), "minimal-unit") {
+			t.Fatalf("应报 minimal-unit 错误，得到 %v", err)
+		}
+		if !strings.Contains(err.Error(), "Hint:") {
+			t.Fatalf("错误应包含 Hint: %v", err)
+		}
+	})
+
+	t.Run("server 有 bind 通过", func(t *testing.T) {
+		p := serverProtocol(
+			Command{Name: "LoginReq", Code: 0x01, Initiator: "client", Group: "session", Bind: "client_id"},
+			Command{Name: "LoginAns", Code: 0x81, Initiator: "server", Group: "session", IsReply: true, ReplyOf: 0x01},
+		)
+		if err := validate(p); err != nil {
+			t.Fatalf("不应报错: %v", err)
+		}
+	})
+
+	t.Run("两条 bind 报错", func(t *testing.T) {
+		p := serverProtocol(
+			Command{Name: "LoginReq", Code: 0x01, Initiator: "client", Group: "session", Bind: "client_id"},
+			Command{Name: "LoginAns", Code: 0x81, Initiator: "server", Group: "session", IsReply: true, ReplyOf: 0x01},
+			Command{Name: "AuthReq", Code: 0x02, Initiator: "client", Group: "session", Bind: "token"},
+			Command{Name: "AuthAns", Code: 0x82, Initiator: "server", Group: "session", IsReply: true, ReplyOf: 0x02},
+		)
+		if err := validate(p); err == nil || !strings.Contains(err.Error(), "只保留一条") {
+			t.Fatalf("应报多条 bind 错误，得到 %v", err)
+		}
+	})
+
+	t.Run("bind 由 server 发起报错", func(t *testing.T) {
+		p := serverProtocol(
+			Command{Name: "LoginReq", Code: 0x01, Initiator: "server", Group: "session", Bind: "client_id"},
+		)
+		if err := validate(p); err == nil || !strings.Contains(err.Error(), "只能由 client 发起") {
+			t.Fatalf("应报 initiator 错误，得到 %v", err)
+		}
+	})
+
+	t.Run("client-only 协议不需要 bind", func(t *testing.T) {
+		p := protoWith(
+			Command{Name: "EchoReq", Code: 0x10, Initiator: "client", Group: "telemetry"},
+		)
+		p.Roles = []string{"client"}
+		if err := validate(p); err != nil {
+			t.Fatalf("client-only 不应要求 bind: %v", err)
+		}
+	})
 }
