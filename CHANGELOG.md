@@ -3,6 +3,55 @@
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 模块路径 `github.com/lucas-sw/prism`，托管于内网 GitLab。
 
+## [v0.1.0-opss.2] - 2026-12-07
+
+针对 OPSS 改造申请（基线 ee0bed1）的框架侧支持。
+
+### 新增
+
+**`[transport]` 传输外壳** —— 支持自带魔数/尾标记/整帧消息的协议：
+
+| 键 | 取值 | 说明 |
+| --- | --- | --- |
+| `kind` | `tcp` / `udp` | UDP 为一报文一帧 |
+| `magic` / `tail` | 字节数组 | 首尾固定标记，不匹配丢弃 |
+| `strip` | 布尔 | 交付前剥离标记 |
+| `cmd_in_protobuf` | 布尔 | 整帧即消息，命令号由 `[envelope]` 解析 |
+
+生成 `apps/<app>/transport_gen.go`，暴露 `Transport()` / `Wirer()` / `Framer()`。
+
+**UDP 传输** `pkg/net`：
+
+- `pnet.UDP`：`Listen`/`Dial`，`Accept` 绑定单对端，`Read` 只接受已绑定来源
+- `pnet.DatagramWirer`：一次读写即一报文，支持首尾魔数校验与剥离
+- `pframe.WholeBodyFramer`：整帧即消息（命令号不在首字节）
+
+**会话生命周期**：
+
+- `Runtime.Invalidate(ctx)`：主动作废会话，保留重连循环
+- `Runtime.SetClientID(id)`：运行期变更本端身份，下次拨号生效
+- `Blueprint.LoginKeyFrame func(session.Frame) string`：身份来自信封而非业务消息
+
+**信封增强**：
+
+- `Header.ReqIDStr`：字符串关联号（如 DCPS 的 `requestId`）
+- `Frame.Envelope`：携带原始信封，回复时原样交回 codec
+- `interaction.EnvelopeMetaProvider`：codec 向业务透传终端地址/状态码
+- `[envelope.fields].cmd` 接受 enum 与全部整型
+- `[envelope.fields].code` 改为可选
+
+### 修复
+
+- **重连后 `OnOnline` 缺失、断连时 `OnOffline` 永不触发**：
+  `reconnectLoop` 的断连分支补调 `onDisconnect`，重连成功补调 `onLogin`
+- enum 命令号缺少类型转换，导致生成代码无法编译
+- `prism proxy` 在只读配置目录下只报裸错误：现在给出 `XDG_CONFIG_HOME` 提示
+
+### 文档
+
+- USAGE：`[transport]` 章节；`group` 规则更正（已无白名单，仅要求合法 Go 包名）；
+  周期任务注册时机与 `SetInterval` 覆盖优先语义；主动作废会话与身份热重载流程
+
 ## [v0.0.5] - 2026-12-07
 
 ### 新增

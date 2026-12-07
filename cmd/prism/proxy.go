@@ -26,7 +26,8 @@ type proxyConfig struct {
 func configPath() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
-		return "", fmt.Errorf("无法定位用户配置目录: %w", err)
+		return "", fmt.Errorf(
+			"[proxy:config] 无法定位用户配置目录: %w -> Hint: 设置 XDG_CONFIG_HOME（Linux）或 HOME 环境变量", err)
 	}
 	return filepath.Join(dir, "prism", "config.toml"), nil
 }
@@ -54,7 +55,9 @@ func saveProxy(value string) error {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
+		return fmt.Errorf(
+			"[proxy:write] 无法创建配置目录 %s: %w -> Hint: 该目录不可写时设置 XDG_CONFIG_HOME 指向可写目录，例如 XDG_CONFIG_HOME=$HOME/.config 或 /tmp/prism-config",
+			filepath.Dir(path), err)
 	}
 	c := proxyConfig{Proxy: value}
 	var b strings.Builder

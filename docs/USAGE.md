@@ -684,6 +684,132 @@ if meta, ok := interaction.EnvelopeMetaFrom(ctx); ok {
 > **分层约束**：`pkg/session` 不 import 任何序列化库，因此
 > `EnvelopeBody.Msg` 的类型是 `any`——上层按自己的协议断言。
 
+### 2.w 主动作废会话与身份热重载
+
+**升级补报的标准流程**
+
+OTA 安装后需要「会话代号 +1 → 重新登录 → 按序补报」：
+
+```go
+// 1. 主动断开会话（触发 OnOffline、暂停周期任务）
+if err := rt.Invalidate(ctx); err != nil {
+    return err
+}
+// 2. 重连循环自动拨号 + 重新登录
+// 3. 登录成功后触发 OnOnline、恢复周期任务
+// 4. 在 OnOnline 回调里按序补发队列
+
+rt := ... // Blueprint
+OnOnline: func(clientID string) {
+    // 会话已重建，补发队列
+},
+OnOffline: func(clientID string) {
+    // 会话失效，暂停补发
+},
+```
+
+**回调一致性**
+
+| 事件 | `OnOffline` | `OnOnline` | 周期任务 |
+| --- | --- | --- | --- |
+| 首连断开 | ✅ | — | 暂停 |
+| 重连成功 | — | ✅ | 恢复 |
+| `Invalidate` 后断开 | ✅ | — | 暂停 |
+| `Invalidate` 后重连成功 | — | ✅ | 恢复 |
+
+**身份热重载**
+
+板级配置变更后终端号变化时：
+
+```go
+rt.SetClientID(newTerminalID)   // 下一次拨号生效
+rt.Invalidate(ctx)              // 触发重连，以新身份登录
+```
+
+`SetClientID` 仅客户端可用；空值报错。服务端身份由对端登录确定。
+
+### 2.y 周期任务：注册时机与间隔语义
+
+`periodic = "30s"` 声明周期任务。以下语义影响业务写法：
+
+**注册时机**
+
+任务必须在 `Start` 之前注册完毕：
+
+```go
+rt.RegisterTasks(tasks...)   // 必须在 Start 前
+rt.Start(ctx)
+```
+
+生成器把契约里的 `periodic` 固化进 `Interval()` 返回值，并在 `Build` 阶段 `sched.Add` 注册。
+
+**间隔优先级**
+
+| 来源 | 优先级 |
+| --- | --- |
+| `sched.SetInterval(name, d)` 覆盖值 | **高** |
+| `Task.Interval()` 返回值 | 低 |
+
+- 每轮调度都会重新调用 `Interval()`，因此可实现动态间隔；
+- 设置了覆盖值后 `Interval()` 不再被使用；
+- `SetInterval(name, 0)` 或负数表示**取消覆盖**，回到 `Interval()`；
+- 任务名不存在时返回 `ErrNoTask`。
+
+**运行期调整间隔的标准写法**
+
+```go
+// 心跳间隔来自板级配置（联调 1s / 现场 30s）
+if err := rt.Scheduler().SetInterval("HeartbeatReq", heartbeatInterval); err != nil {
+    // 任务名写错或尚未注册
+}
+```
+
+**暂停语义**
+
+客户端配置了 `OnReconnect` 时，`Start` 后会先 `Pause()`，
+登录成功（含重连后重新登录）才 `Resume()`——登录前不跑周期任务。
+
+### 2.z `[transport]` —— 传输外壳
+
+默认是 TCP + 2 字节大端长度前缀，命令号在帧首字节。若协议自带外壳（魔数、尾标记、
+校验和）或整帧就是一个 protobuf 消息，用本节声明：
+
+```toml
+[transport]
+kind = "udp"                      # tcp（默认）| udp
+magic = [0xFE]                    # 首部固定字节
+tail  = [0x52, 0x47, 0x4B, 0x41]  # 尾部标记 "RGKA"
+strip = false                     # 交付上层前是否剥掉首尾
+cmd_in_protobuf = true            # 命令号在 protobuf 字段里
+```
+
+| 键 | 取值 | 说明 |
+| --- | --- | --- |
+| `kind` | `tcp` / `udp` | UDP 为一报文一帧 |
+| `magic` | 字节数组 | 首部魔数，不匹配则丢弃该帧 |
+| `tail` | 字节数组 | 尾部标记，不匹配则丢弃该帧 |
+| `strip` | 布尔 | `true` 时把首尾标记剥离后再交付 |
+| `cmd_in_protobuf` | 布尔 | 整帧即消息，命令号由 `[envelope]` 解析 |
+
+**生成物**：`apps/<app>/transport_gen.go`
+
+```go
+func Transport() pnet.Transport { return pnet.UDP{} }
+func Wirer()     pnet.Wirer     { return pnet.DatagramWirer{Magic: []byte{0xfe}, Tail: []byte{...}} }
+func Framer()    pframe.Framer  { return pframe.WholeBodyFramer{} }   // cmd_in_protobuf 时
+```
+
+`cmd_in_protobuf = true` 时**必须同时配置 `[envelope]`**，
+否则框架无从得知命令号在哪个字段。
+
+**校验**：
+
+| 情况 | 报错 |
+| --- | --- |
+| `kind` 非法 | `[gen:transport] kind = "x" 无效` |
+| `cmd_in_protobuf` 但无 `[envelope]` | `[gen:transport] cmd_in_protobuf = true 但未配置 [envelope]` |
+| `strip = true` 但没有标记 | `[gen:transport] strip = true 但没有配置 magic 或 tail` |
+
 ### `[cache]` —— 是否生成本地缓存层
 
 | 键 | 必填 | 说明 |
@@ -708,7 +834,7 @@ enabled = true
 
 | 键 | 必填 | 取值与校验 | 说明 |
 | --- | --- | --- | --- |
-| `group` | ✅ | `session` / `telemetry` / `order` / `remote_cmd` | 命令分组，决定 `Register<Group>Handler` |
+| `group` | ✅ | 任意合法 Go 包名（小写字母、数字、下划线，不以数字开头） | 命令分组，即你的 service 名，决定 `controller/<group>/` 与 `service/<group>/` |
 | `initiator` | ✅ | `client` / `server` | 谁发起这条命令 |
 | `req_cmd` | ✅ | `0x00–0xFF` | 请求命令号，超界生成期报错 |
 | `req_msg` | ✅ | proto 中的 message 名 | 必须逐字一致 |
@@ -801,7 +927,7 @@ periodic  = "5s"
 
 | 报错 | 原因 |
 | --- | --- |
-| `group "x" not allowed (session\|telemetry\|order\|remote_cmd)` | group 不在白名单 |
+| `[gen:group] "x" 不是合法的 group 名` | group 不能作为 Go 包名（如含 `-`、大写、数字开头） |
 | `initiator must be client or server` | initiator 写错 |
 | `code 0x100 ... exceeds framing "cmd16" limit` | 命令号超 1 字节 |
 | `duplicate req_cmd 0x10` / `duplicate resp_cmd 0x81` | 命令号重复 |
