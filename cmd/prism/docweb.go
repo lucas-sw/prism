@@ -158,6 +158,7 @@ func docPages() []docPage {
 		{"LAYOUT.md", "目录结构"},
 		{"ARCHITECTURE.md", "架构"},
 		{"PATTERNS.md", "实战模式"},
+		{"RELEASE.md", "发布流程"},
 	}
 }
 

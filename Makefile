@@ -2,6 +2,15 @@
 GOCACHE ?= /tmp/gocache-prism
 BIN     := .bin
 
+# 版本信息自动取自 git，构建时注入二进制。
+#   - 有 tag 且工作区干净：用 tag（如 v0.0.1）
+#   - 有 tag 但有未提交改动：v0.0.1-dirty
+#   - 无 tag：用短 commit
+VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT    ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+LDFLAGS   := -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildTime=$(BUILD_TIME)
+
 .PHONY: all build test arch plugin cli doctor clean
 
 all: build test
@@ -27,7 +36,7 @@ cli: $(BIN)/prism
 
 $(BIN)/prism: $(wildcard cmd/prism/*.go) $(wildcard cmd/prism/templates/*.tmpl) go.mod
 	@mkdir -p $(BIN)
-	GOCACHE=$(GOCACHE) go build -o $@ ./cmd/prism
+	GOCACHE=$(GOCACHE) go build -ldflags "$(LDFLAGS)" -o $@ ./cmd/prism
 
 doctor: $(BIN)/prism
 	@$(BIN)/prism doctor

@@ -202,6 +202,7 @@ demo/
 | [docs/PARADIGM.md](docs/PARADIGM.md) | 工程范式：N 个 service 单进程装配、四层职责、增量规则 |
 | [docs/LAYOUT.md](docs/LAYOUT.md) | 目录逐文件清单与所有权速查 |
 | [docs/PATTERNS.md](docs/PATTERNS.md) | 实战模式：双端协议、临时对接 X/Y 与下线清单 |
+| [docs/RELEASE.md](docs/RELEASE.md) | 发布流程：验收、CHANGELOG、打 tag、验证 |
 | [CHANGELOG.md](CHANGELOG.md) | 版本更新记录 |
 
 ## 开发与测试

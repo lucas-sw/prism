@@ -6,7 +6,14 @@ import (
 	"os"
 )
 
-const version = "0.0.1"
+// version 由构建时通过 -ldflags -X 注入（见 Makefile 与 docs/RELEASE.md）。
+// 未注入时回退到本值，用于 `go install` 等无法传 ldflags 的场景。
+var (
+	version = "0.0.1"
+	// commit 与 buildTime 同样由构建注入，缺省为空。
+	commit    = ""
+	buildTime = ""
+)
 
 func main() { os.Exit(run(os.Args[1:])) }
 
@@ -32,6 +39,12 @@ func run(args []string) int {
 		return cmdDoc(args[1:])
 	case "version", "-v", "--version":
 		fmt.Println("prism", version)
+		if commit != "" {
+			fmt.Printf("  commit  %s\n", commit)
+		}
+		if buildTime != "" {
+			fmt.Printf("  built   %s\n", buildTime)
+		}
 		return 0
 	case "help", "-h", "--help":
 		usage()
