@@ -282,6 +282,22 @@ func (r *Runtime) Start(ctx context.Context) error {
 					return nil, interaction.ErrUnknownCommand
 				}
 				c := interaction.NewContext(parent, p, f.ClientID, f.Cmd, f.Seq, f.Payload)
+				// 信封模式下把命令号/关联号注入业务上下文，
+				// 使 service 层无需引用信封类型即可读取。
+				if f.Envelope != nil {
+					meta := interaction.EnvelopeMeta{
+						Cmd:   f.Envelope.Cmd,
+						ReqID: f.Envelope.ReqID,
+					}
+					// 若 codec 能提供业务字段（终端地址、状态码），一并注入；
+					// 会话层不感知这些字段，由装配层做类型断言。
+					if mp, ok := r.bp.Envelope.(interaction.EnvelopeMetaProvider); ok {
+						if m, ok := mp.EnvelopeMetaOf(f.Envelope.Cmd, f.Envelope.ReqID, f.Envelope.Raw); ok {
+							meta = m
+						}
+					}
+					c.Base = interaction.WithEnvelopeMeta(c.Base, meta)
+				}
 				if err := pipe.Serve(c); err != nil {
 					return nil, err
 				}
@@ -400,6 +416,32 @@ func (r *Runtime) Shutdown(ctx context.Context) error {
 }
 
 // Peers 返回全部连接。
+// Invalidate 主动作废当前客户端会话。
+//
+// 语义：关闭现有连接（触发 OnOffline 与周期任务暂停），
+// 但保留重连循环——重拨并重新登录成功后照常触发 OnOnline 并恢复周期任务。
+//
+// 典型用途：OTA 安装后需要「会话代号 +1」再按序补报，
+// 必须由业务主动断开，而不是等待对端自然断开。
+func (r *Runtime) Invalidate(ctx context.Context) error {
+	if r.cfg.Service.Role != "client" {
+		return fmt.Errorf(
+			"[prism/assembly:invalidate] 仅客户端可作废会话（当前 role=%q）-> Hint: server 端由对端断开驱动", r.cfg.Service.Role)
+	}
+	r.mu.RLock()
+	p := r.peer
+	r.mu.RUnlock()
+	if p == nil {
+		return fmt.Errorf(
+			"[prism/assembly:invalidate] 当前没有活动会话 -> Hint: 连接尚未建立或已在重连中")
+	}
+	if err := p.Close(); err != nil {
+		return fmt.Errorf(
+			"[prism/assembly:invalidate] 关闭会话失败: %w -> Hint: 连接可能已失效，等待重连循环恢复", err)
+	}
+	return nil
+}
+
 func (r *Runtime) Peers() []*session.Peer {
 	if r.srv != nil {
 		return r.srv.Peers()
@@ -481,6 +523,8 @@ func (r *Runtime) reconnectLoop(ctx context.Context, build func(*session.Peer) m
 				return
 			case <-p.Done():
 			}
+			// 断连：补齐离线回调与调度暂停，语义与首连断开一致。
+			r.onDisconnect(p)
 			r.log.Warn("disconnect", "client_id", p.ClientID(), "retry_in", backoff.String())
 		}
 		for {
@@ -511,7 +555,9 @@ func (r *Runtime) reconnectLoop(ctx context.Context, build func(*session.Peer) m
 					continue
 				}
 			}
-			r.sched.Resume() // 重连（含重新登录）完成后恢复周期任务
+			// 重连（含重新登录）完成：与首连登录成功走同一条上线路径，
+			// 保证业务在重连后仍能收到 OnOnline 并恢复周期任务。
+			r.onLogin(np, np.ClientID())
 			break
 		}
 	}

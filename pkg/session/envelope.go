@@ -21,7 +21,9 @@ type Envelope struct {
 	Cmd    uint32
 	ReqID  uint32
 	IsResp bool
-	Body   EnvelopeBody
+	// ReqIDStr 非空时用它做配对键（字符串关联号协议）。
+	ReqIDStr string
+	Body     EnvelopeBody
 	// Raw 可选：原始信封对象，供特殊审计中间件读取；核心逻辑不得依赖它。
 	Raw any
 }
@@ -90,10 +92,11 @@ func (p *EnvelopePipeline) Decode(frame []byte) (Envelope, error) {
 	}
 
 	env := Envelope{
-		Cmd:    h.Cmd,
-		ReqID:  h.ReqID,
-		IsResp: h.IsResp,
-		Body:   EnvelopeBody{Raw: payload},
+		Cmd:      h.Cmd,
+		ReqID:    h.ReqID,
+		IsResp:   h.IsResp,
+		ReqIDStr: h.ReqIDStr,
+		Body:     EnvelopeBody{Raw: payload},
 	}
 	if len(payload) == 0 {
 		return env, nil
@@ -133,9 +136,10 @@ func (p *EnvelopePipeline) Encode(env Envelope) ([]byte, error) {
 		payload = raw
 	}
 	return p.Header.EncodeHeader(Header{
-		Cmd:    env.Cmd,
-		ReqID:  env.ReqID,
-		IsResp: env.IsResp,
+		Cmd:      env.Cmd,
+		ReqID:    env.ReqID,
+		IsResp:   env.IsResp,
+		ReqIDStr: env.ReqIDStr,
 	}, payload)
 }
 
@@ -144,15 +148,17 @@ func (p *EnvelopePipeline) Encode(env Envelope) ([]byte, error) {
 // 终端 ID 的交换与状态码的写入属于业务协议，由上层 codec 处理。
 func (p *EnvelopePipeline) BuildReply(req Envelope, payload []byte) Envelope {
 	h := p.Header.ReplyHeader(Header{
-		Cmd:    req.Cmd,
-		ReqID:  req.ReqID,
-		IsResp: req.IsResp,
+		Cmd:      req.Cmd,
+		ReqID:    req.ReqID,
+		IsResp:   req.IsResp,
+		ReqIDStr: req.ReqIDStr,
 	})
 	return Envelope{
-		Cmd:    h.Cmd,
-		ReqID:  h.ReqID,
-		IsResp: h.IsResp,
-		Body:   EnvelopeBody{Raw: payload},
+		Cmd:      h.Cmd,
+		ReqID:    h.ReqID,
+		IsResp:   h.IsResp,
+		ReqIDStr: h.ReqIDStr,
+		Body:     EnvelopeBody{Raw: payload},
 	}
 }
 

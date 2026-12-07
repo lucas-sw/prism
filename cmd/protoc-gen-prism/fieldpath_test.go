@@ -153,7 +153,10 @@ func TestValidateEnvelopeNestedPath(t *testing.T) {
 func TestValidateEnvelopeNestedWrongType(t *testing.T) {
 	msgs := nestedMsgs()
 	ec := nestedEnvelope()
-	ec.Fields.Cmd = "header.code" // code 是 int32，cmd 需要 uint32
+	ec.Fields.Cmd = "header.src_term_id" // 仍是 uint32，合法
+	// 改为指向一个 string 字段才不合法；此处用 req_id 改成 string 场景验证
+	ec.Fields.Cmd = "header.cmd"
+	ec.Fields.SrcTermID = "header.code" // code 是 int32，终端 ID 需要 uint32
 
 	_, err := validateEnvelope(ec, msgs)
 	if err == nil {

@@ -29,6 +29,11 @@ type Frame struct {
 	Seq      uint64
 	ClientID string
 	Payload  []byte
+	// Envelope 是信封模式下的原始信封（不透明）；非信封模式为 nil。
+	//
+	// 供 writeReply 原样交回 codec，使生成的 BuildReply 能自行交换
+	// 终端地址、回填状态码等业务字段——会话层不解释其内容。
+	Envelope *Envelope
 }
 
 // HandlerFunc 是入站处理函数。返回 (nil, err) 表示不回包。
@@ -37,6 +42,16 @@ type HandlerFunc func(ctx context.Context, f Frame) (reply []byte, err error)
 type waitKey struct {
 	cmd uint32
 	seq uint64
+	// sid 是字符串关联号（ReqIDStr），非空时优先于 seq。
+	sid string
+}
+
+// keyOf 由命令号与关联号构造配对键。
+func keyOf(cmd uint32, seq uint64, sid string) waitKey {
+	if sid != "" {
+		return waitKey{cmd: cmd, sid: sid}
+	}
+	return waitKey{cmd: cmd, seq: seq}
 }
 
 // Peer 是一条已建立的连接。
@@ -192,7 +207,7 @@ func (p *Peer) readLoop() {
 			if obs != nil {
 				obs(Frame{Cmd: cmd, Seq: seq, ClientID: p.ClientID(), Payload: payload})
 			}
-			p.deliver(cmd, seq, payload)
+			p.deliver(cmd, seq, "", payload)
 			continue
 		}
 
@@ -206,14 +221,17 @@ func (p *Peer) readLoop() {
 	}
 }
 
-func (p *Peer) deliver(replyCmd uint32, seq uint64, payload []byte) {
+func (p *Peer) deliver(replyCmd uint32, seq uint64, sid string, payload []byte) {
+	k := keyOf(replyCmd, seq, sid)
 	p.mu.Lock()
-	ch := p.waiting[waitKey{replyCmd, seq}]
-	if ch == nil && seq != 0 {
-		ch = p.waiting[waitKey{replyCmd, 0}]
+	ch := p.waiting[k]
+	if ch == nil && sid == "" && seq != 0 {
+		// 无关联号的命令：按命令号单在途匹配。
+		ch = p.waiting[keyOf(replyCmd, 0, "")]
+		k = keyOf(replyCmd, 0, "")
 	}
 	if ch != nil {
-		delete(p.waiting, waitKey{replyCmd, seq})
+		delete(p.waiting, k)
 	}
 	p.mu.Unlock()
 	if ch == nil {
@@ -235,17 +253,17 @@ func (p *Peer) serve(f Frame, h HandlerFunc) {
 	if !ok {
 		return
 	}
-	_ = p.writeReply(replyCmd, f.Seq, reply)
+	_ = p.writeReply(replyCmd, f.Seq, f.Envelope, reply)
 }
 
 // write 发送一帧。
 //
 // 信封模式由 codec 决定头部布局，seq 作为 ReqID 写入；
 // 否则沿用既有 [cmd, payload] 格式。
-func (p *Peer) write(cmd uint32, seq uint64, payload []byte) error {
+func (p *Peer) write(cmd uint32, seq uint64, sid string, payload []byte) error {
 	var body []byte
 	if p.envelope != nil {
-		env := Envelope{Cmd: cmd, ReqID: uint32(seq), Body: EnvelopeBody{Raw: payload}}
+		env := Envelope{Cmd: cmd, ReqID: uint32(seq), ReqIDStr: sid, Body: EnvelopeBody{Raw: payload}}
 		// 应答帧由 serve 单独构造，这里只发请求/单向消息。
 		raw, err := p.envelope.Encode(env)
 		if err != nil {
@@ -264,11 +282,16 @@ func (p *Peer) write(cmd uint32, seq uint64, payload []byte) error {
 }
 
 // writeReply 发送应答帧（信封模式下标记 IsResp）。
-func (p *Peer) writeReply(cmd uint32, seq uint64, payload []byte) error {
+func (p *Peer) writeReply(cmd uint32, seq uint64, req *Envelope, payload []byte) error {
 	if p.envelope == nil {
-		return p.write(cmd, seq, payload)
+		return p.write(cmd, seq, "", payload)
 	}
-	reply := p.envelope.BuildReply(Envelope{Cmd: cmd, ReqID: uint32(seq)}, payload)
+	// 以原始请求信封为模板：codec 可据此交换源/目的地址、回填状态码。
+	base := Envelope{Cmd: cmd, ReqID: uint32(seq)}
+	if req != nil {
+		base = *req
+	}
+	reply := p.envelope.BuildReply(base, payload)
 	raw, err := p.envelope.Encode(reply)
 	if err != nil {
 		return err
@@ -292,7 +315,7 @@ func (p *Peer) Send(cmd uint32, _ uint64, payload []byte) error {
 	default:
 	}
 	// 单向消息无关联号，信封模式下 ReqID 填 0。
-	return p.write(cmd, 0, payload)
+	return p.write(cmd, 0, "", payload)
 }
 
 // Call 发送请求并等待应答载荷。
@@ -305,7 +328,7 @@ func (p *Peer) Call(ctx context.Context, cmd uint32, seq uint64, payload []byte)
 	if !ok {
 		return nil, ErrNoReply
 	}
-	k := waitKey{replyCmd, seq}
+	k := keyOf(replyCmd, seq, "")
 
 	ch := make(chan []byte, 1)
 
@@ -326,7 +349,7 @@ func (p *Peer) Call(ctx context.Context, cmd uint32, seq uint64, payload []byte)
 		p.mu.Unlock()
 	}()
 
-	if err := p.write(cmd, seq, payload); err != nil {
+	if err := p.write(cmd, seq, "", payload); err != nil {
 		return nil, err
 	}
 
@@ -365,7 +388,7 @@ func (p *Peer) readEnvelope(body []byte) bool {
 		if obs != nil {
 			obs(Frame{Cmd: env.Cmd, Seq: uint64(env.ReqID), ClientID: p.ClientID(), Payload: payload})
 		}
-		p.deliver(env.Cmd, uint64(env.ReqID), payload)
+		p.deliver(env.Cmd, uint64(env.ReqID), env.ReqIDStr, payload)
 		return true
 	}
 
@@ -377,6 +400,7 @@ func (p *Peer) readEnvelope(body []byte) bool {
 		go p.serve(Frame{
 			Cmd: env.Cmd, Seq: uint64(env.ReqID),
 			ClientID: p.ClientID(), Payload: payload,
+			Envelope: &env,
 		}, h)
 	}
 	return true

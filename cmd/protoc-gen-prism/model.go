@@ -207,6 +207,9 @@ type envelopeConfig struct {
 	BinaryHeader []binaryHeaderField `toml:"binary_header"`
 	// Endian 是大端（be，默认）或小端（le）。
 	Endian string `toml:"endian"`
+	// ReqIDKind 记录关联号字段的实际类型（校验期写入）：
+	// "" 或 "int" 表示整型，"string" 表示字符串。
+	ReqIDKind string `toml:"-"`
 }
 
 // binaryHeaderField 描述二进制头中的一个字段。

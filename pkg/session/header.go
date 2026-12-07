@@ -30,6 +30,9 @@ type Header struct {
 	Cmd    uint32
 	ReqID  uint32
 	IsResp bool
+	// ReqIDStr 是与 ReqID 并列的字符串关联号，供 requestId 为字符串的协议使用。
+	// 两者互斥：非空时优先用它做配对键，ReqID 视为无效。
+	ReqIDStr string
 }
 
 // HeaderCodec 只做「帧体 ↔ 头 + 剩余字节」，不认识任何业务消息类型。
@@ -112,7 +115,7 @@ func (c FlatHeaderCodec) ReplyHeader(req Header) Header {
 	if c.RespCmdMask != 0 {
 		replyCmd = req.Cmd | c.RespCmdMask
 	}
-	return Header{Cmd: replyCmd, ReqID: req.ReqID, IsResp: true}
+	return Header{Cmd: replyCmd, ReqID: req.ReqID, IsResp: true, ReqIDStr: req.ReqIDStr}
 }
 
 // ValidateHeaderCodec 在装配期校验头编解码器。
