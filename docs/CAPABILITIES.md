@@ -1,6 +1,13 @@
 # 框架能力梳理
 
 > 一页看清 Prism 有什么、在哪一层、怎么用、不做什么。
+>
+> 配图：![分层架构](capabilities-layers.png) · ![关键字映射](capabilities-contract.png)
+> （生成脚本：`scripts/diagram_capabilities.py`）
+
+![分层架构](capabilities-layers.png)
+
+![关键字 → 生成物](capabilities-contract.png)
 
 ## 一、分层与依赖
 
