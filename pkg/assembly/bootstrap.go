@@ -476,7 +476,16 @@ func (r *Runtime) Shutdown(ctx context.Context) error {
 	return nil
 }
 
-// Peers 返回全部连接。
+// ClientID 返回本端当前使用的客户端身份；服务端没有这个概念，返回空串。
+func (r *Runtime) ClientID() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.cfg.Service.Role != "client" {
+		return ""
+	}
+	return r.cfg.Service.ClientID
+}
+
 // SetClientID 更新本端身份，下一次重连生效。
 //
 // 用于板级配置热重载后终端号变化的场景：先更新身份，再调用 Invalidate

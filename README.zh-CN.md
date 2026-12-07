@@ -68,8 +68,7 @@ resp       = "LoginAns"           # 省略 resp 即单向通知，不回包
 req_cmd    = 0x01
 resp_cmd   = 0x81
 name       = "Login"
-bind       = "mac"                # key：用哪个字段做设备身份
-bind_value = "aa:bb:cc:dd:ee:01"  # value：客户端发送时填入该字段
+bind       = "mac"                # 用哪个字段做设备身份（值取运行时的 ClientID）
 interval   = "2s"                 # 周期发送（仅发起端）
 ```
 

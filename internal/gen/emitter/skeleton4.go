@@ -175,9 +175,11 @@ func emitReqCtx(p *ir.Project, svc ir.Service) ([]byte, error) {
 	// 每个服务的身份字段名不同（devicemac / term_id / sn ...），
 	// 按 bind 生成对应方法名，业务写 ctx.DeviceMac() 比 ctx.ClientID 更贴合语义。
 	if r, ok := svc.BindRoute(); ok {
+		// 统一成 ToXXX()：一看就知道是「按身份找/取」的方法。
+		// bind_method 可整体覆盖（如连写字段 devicemac → ToDeviceMac）。
 		method := r.BindMethod
 		if method == "" {
-			method = ir.GoIdent(r.Bind)
+			method = "To" + ir.GoIdent(r.Bind)
 		}
 		g.L("")
 		g.L("// %s 返回本次请求来源连接的设备身份（契约 bind = %q）。", method, r.Bind)

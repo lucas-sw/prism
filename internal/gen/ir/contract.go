@@ -51,7 +51,6 @@ type RawRoute struct {
 	Req        string
 	Resp       string
 	Bind       string
-	BindValue  string
 	BindMethod string
 	Interval   string
 	Handler    string
@@ -84,7 +83,6 @@ type routeRaw struct {
 	Cmd        any    `toml:"req_cmd"`
 	RespCmd    any    `toml:"resp_cmd"`
 	Bind       string `toml:"bind"`
-	BindValue  string `toml:"bind_value"`
 	BindMethod string `toml:"bind_method"`
 	Interval   string `toml:"interval"`
 	Handler    string `toml:"handler"`
@@ -218,7 +216,7 @@ func decodeFile(path string) (*fileRaw, error) {
 			continue
 		}
 		if strings.HasPrefix(name, "route.") {
-			return nil, fmt.Errorf("[contract:route] %s: 未知路由键 %q -> Hint: [[route]] 支持 from/req/resp/req_cmd/resp_cmd/name/bind/bind_value/bind_method/interval/handler",
+			return nil, fmt.Errorf("[contract:route] %s: 未知路由键 %q -> Hint: [[route]] 支持 from/req/resp/req_cmd/resp_cmd/name/bind/bind_method/interval/handler",
 				rel(path), name)
 		}
 		keys = append(keys, name)
@@ -256,7 +254,7 @@ func toRawRoute(path string, i int, raw routeRaw) RawRoute {
 		From: raw.From, Name: raw.Name,
 		Cmd: raw.Cmd, RespCmd: raw.RespCmd,
 		Req: raw.Req, Resp: raw.Resp,
-		Bind: raw.Bind, BindValue: raw.BindValue, BindMethod: raw.BindMethod, Interval: raw.Interval, Handler: raw.Handler,
+		Bind: raw.Bind, BindMethod: raw.BindMethod, Interval: raw.Interval, Handler: raw.Handler,
 	}
 }
 

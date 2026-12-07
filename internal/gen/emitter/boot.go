@@ -292,11 +292,8 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 			g.L("\t\t\t\treq := &%s.%s{", pb, r.Req)
 			for _, f := range stringFields(e.descFor(svc), r.Req) {
 				if r.Bind != "" && strings.EqualFold(f, r.Bind) {
-					val := r.BindValue
-					if val == "" {
-						val = clientID(svc)
-					}
-					g.L("\t\t\t\t\t%s: %s,", ir.GoIdent(f), quote(val))
+					// 身份来自运行时（可用 SetClientID 改），不写死进契约。
+					g.L("\t\t\t\t\t%s: rt.ClientID(),", ir.GoIdent(f))
 					continue
 				}
 				if !descriptiveField(f) {

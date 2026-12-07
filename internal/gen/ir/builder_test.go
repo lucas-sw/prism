@@ -381,24 +381,3 @@ interval = "2s"
 		t.Fatalf("两条周期路由都应保留，得到 %d", n)
 	}
 }
-
-// TestBindValueOnReceiverRejected 接收端不该填身份值。
-func TestBindValueOnReceiverRejected(t *testing.T) {
-	root := project(t, map[string]string{
-		"proto/echo/echo.proto": basicProto,
-		"proto/echo/echo.server.toml": `
-listen = "tcp://127.0.0.1:1"
-[[route]]
-from       = "client"
-req        = "PingReq"
-resp       = "PingAns"
-req_cmd    = 0x01
-resp_cmd   = 0x81
-bind       = "msg"
-bind_value = "x"
-`,
-	})
-	if _, err := ir.Build(root); err == nil || !strings.Contains(err.Error(), "bind_value") {
-		t.Fatalf("接收端 bind_value 应报错，得到 %v", err)
-	}
-}
