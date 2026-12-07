@@ -64,7 +64,7 @@ func (e SkeletonEmitter) emitServiceTree(p *ir.Project, svc ir.Service) ([]Artif
 
 	out := []Artifact{
 		{Path: dir + "/store/store.go", Content: store, Policy: CreateIfMissing},
-		{Path: dir + "/reqctx/reqctx.go", Content: reqctx, Policy: CreateIfMissing},
+		{Path: dir + "/reqctx/reqctx.go", Content: reqctx, Policy: Overwrite},
 		{Path: dir + "/api.go", Content: api, Policy: CreateIfMissing},
 	}
 	out = append(out, hFiles...)
