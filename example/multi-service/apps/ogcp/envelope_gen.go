@@ -2,7 +2,7 @@
 
 package ogcp
 
-// 本 app 未配置 [envelope]，运行期使用 session.DefaultHeaderCodec。
+// 本 app 未配置 [envelope]，运行期使用 session.FlatHeaderCodec。
 //
 // 如需自定义信封，在 configs 的 toml 中增加 [envelope] 段后重新 prism gen。
 const envelopeConfigured = false
