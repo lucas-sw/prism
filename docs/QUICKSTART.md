@@ -38,13 +38,38 @@ gateway/
 | protoc | ≥ 3.21 | `protoc --version` |
 | protoc-gen-go | v1.31.0（建议与仓库一致） | `protoc-gen-go --version` |
 
+### 内网速查（先看这四条）
+
+内网跑通需要**两类**依赖来源，缺一不可，很多人在第二步卡住就是混了这两件事：
+
+```bash
+# ① 第三方模块（protobuf / toml …）—— 由 Go 工具链负责
+go env -w GOPROXY=<你们的内部模块代理>,direct
+
+# ② prism 自身 —— 由 prism 负责
+prism proxy <本机 prism 源码目录>
+
+# ③ 构建 prism 工具
+cd prism && make cli && make plugin && export PATH="$PWD/.bin:$PATH"
+
+# ④ 自检
+prism doctor
+```
+
+| 依赖 | 由谁负责 | 配置 |
+| --- | --- | --- |
+| `github.com/lucas-sw/prism` | prism | `prism proxy` |
+| `google.golang.org/protobuf` 等 | Go 工具链 | `GOPROXY` |
+
+细节见下文；第三方模块见「第三方依赖：GOPROXY」小节。
+
 内网没有外网时的安装方式：
 
 ```bash
 # protoc：用系统包管理器，或从内部镜像站获取
 sudo apt install -y protobuf-compiler     # Ubuntu/Debian
 
-# protoc-gen-go：需要能访问模块代理（见下方「依赖代理」）
+# protoc-gen-go：需要能访问模块代理（见「第三方依赖：GOPROXY」）
 go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.31.0
 ```
 
@@ -52,6 +77,9 @@ go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.31.0
 
 prism 自身是一个 Go 模块。**默认从 GitHub 获取**（`github.com/lucas-sw/prism`），
 内网环境下请用 `prism proxy` 指定你们自己的来源，prism 不会内置任何第三方代理地址。
+
+> ⚠️ `prism proxy` **只影响 prism 自身**。`protobuf`、`toml` 等第三方模块仍走
+> Go 的 `GOPROXY`，见下文「第三方依赖：GOPROXY」小节。
 
 ```bash
 # 查看当前设置
@@ -77,6 +105,33 @@ prism proxy --unset
 
 > 配置存在 `~/.config/prism/config.toml`（可用 `XDG_CONFIG_HOME` 改变位置），
 > 属于当前用户，不影响其他项目。
+
+### 第三方依赖：GOPROXY
+
+`prism proxy` **只管 prism 自身**。你的工程还依赖 `protobuf`、`toml` 等第三方模块，
+它们由 Go 的模块代理拉取，与 prism 无关——这是内网最容易混淆的一点：
+
+| 依赖 | 由谁负责 | 配置方式 |
+| --- | --- | --- |
+| `github.com/lucas-sw/prism` | prism | `prism proxy <本地目录\|代理地址>` |
+| `google.golang.org/protobuf` 等 | Go 工具链 | `go env -w GOPROXY=...` |
+
+```bash
+# 指向你们的内部模块代理（不要用公网代理，内网通常不通）
+go env -w GOPROXY=<你的模块代理>,direct
+go env -w GONOSUMDB=*          # 内部代理未接入校验库时需要
+go mod tidy
+```
+
+**完全离线**（连内部代理都没有）时，用 vendor：
+
+```bash
+# 在一台能联网的机器上，于工程目录执行
+go mod tidy && go mod vendor
+
+# 把 vendor/ 一起带进内网，之后构建加 -mod=vendor
+go build -mod=vendor ./...
+```
 
 ---
 
@@ -518,17 +573,35 @@ func (c *Controller) ReportReq(ctx *interaction.Context, req *devicepb.ReportReq
 ## 第 8 步：构建与运行
 
 ```bash
-go mod tidy
+go mod tidy          # 必须执行，否则构建会缺少 go.sum 条目
 go build ./...
 prism check          # ✓ 服务隔离检查通过
 go run .
 ```
+
+> **`go mod tidy` 不能跳过。** 新工程里 `github.com/BurntSushi/toml`、
+> `google.golang.org/protobuf` 还没有 `go.sum` 条目，直接 `go build` 会报：
+>
+> ```
+> main.go:8:2: github.com/BurntSushi/toml@v1.5.0: missing go.sum entry for go.mod file
+> ```
+>
+> 而 `tidy` 本身需要能访问模块代理。若报
+> `Get "https://proxy.golang.org/...": EOF`，说明需要配置内部模块代理（见下一节）。
 
 启动成功的日志：
 
 ```json
 {"level":"INFO","msg":"banner","app":"device","role":"server","addr":"127.0.0.1:19400","commands":2,"steps":5}
 {"level":"INFO","msg":"listen","addr":"127.0.0.1:19400","role":"server"}
+```
+
+若看到 `bind: address already in use`，说明端口被占用（常见于上次进程没退干净）：
+
+```bash
+ss -ltnp | grep 19400        # 找到 PID
+kill <PID>
+# 或改根 prism.toml 里 [services.<name>] 的 listen
 ```
 
 ## 第 9 步：验证连通
@@ -622,8 +695,10 @@ go run ./cmd/probe
 | `seq_field must be integer` / `bind_field must be string` | 字段类型不符 | 换类型正确的字段，或改 proto 字段类型 |
 | `protoc-gen-prism: command not found` | `.bin` 不在 PATH | `export PATH="$PWD/.bin:$PATH"` |
 | `TLS handshake` / `unknown revision v0.1.0` | 默认从 GitHub 拉取 prism 模块失败 | `prism proxy <prism源码目录>`，再重新 `prism init`；或手工加 `replace` |
+| `missing go.sum entry for go.mod file` | 没执行 `go mod tidy` | 先 `go mod tidy`（需要模块代理） |
+| `Get "https://proxy.golang.org/...": EOF` | 拉第三方模块（protobuf/toml）失败 | `go env -w GOPROXY=<内部代理>,direct`；完全离线用 `go mod vendor` |
 | `unknown field HeartbeatS` / `undefined: HeartbeatReq` | 改了 proto，但 controller 里还有旧方法 | 删掉或改写旧方法 |
-| 端口被占用 | 多个服务用了同一个端口 | 改根 `prism.toml` 里的 `listen` |
+| `bind: address already in use` | 端口被占用 | `ss -ltnp \| grep <端口>` 找到进程 `kill`，或改根 `prism.toml` 的 `listen` |
 
 ## 改代码时要注意的三条
 
