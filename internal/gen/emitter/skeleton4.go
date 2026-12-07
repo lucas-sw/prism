@@ -171,6 +171,18 @@ func emitReqCtx(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("func New(c *%s.Context, st *%s.Store, to To) *ReqCtx {", inter, st)
 	g.L("\treturn &ReqCtx{Context: c, Store: st, To: to}")
 	g.L("}")
+
+	// 每个服务的身份字段名不同（devicemac / term_id / sn ...），
+	// 按 bind 生成对应方法名，业务写 ctx.DeviceMac() 比 ctx.ClientID 更贴合语义。
+	if r, ok := svc.BindRoute(); ok {
+		method := r.BindMethod
+		if method == "" {
+			method = ir.GoIdent(r.Bind)
+		}
+		g.L("")
+		g.L("// %s 返回本次请求来源连接的设备身份（契约 bind = %q）。", method, r.Bind)
+		g.L("func (c *ReqCtx) %s() string { return c.ClientID }", method)
+	}
 	return g.Bytes()
 }
 

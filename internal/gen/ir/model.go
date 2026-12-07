@@ -159,6 +159,8 @@ type Route struct {
 	Bind string
 	// BindValue 是该字段在客户端发送时填入的值；空表示用本端 ClientID。
 	BindValue string
+	// BindMethod 覆盖 reqctx 上身份方法的名称；空则由字段名推导。
+	BindMethod string
 	// Interval 是周期发送间隔；0 表示非周期。
 	Interval time.Duration
 	// Handler 是该路由归属的 handler 文件名（来自契约 handler 键）。

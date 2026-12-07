@@ -44,16 +44,17 @@ type RawSpec struct {
 
 // RawRoute 是一条原始路由（命令号可为 int 或 string）。
 type RawRoute struct {
-	From      string
-	Name      string
-	Cmd       any
-	RespCmd   any
-	Req       string
-	Resp      string
-	Bind      string
-	BindValue string
-	Interval  string
-	Handler   string
+	From       string
+	Name       string
+	Cmd        any
+	RespCmd    any
+	Req        string
+	Resp       string
+	Bind       string
+	BindValue  string
+	BindMethod string
+	Interval   string
+	Handler    string
 }
 
 // cacheRaw 是 [cache] 的 TOML 形态（服务级）。
@@ -76,16 +77,17 @@ type dbRaw struct {
 
 // routeRaw 是 [[route]] 的 TOML 形态。
 type routeRaw struct {
-	From      string `toml:"from"`
-	Name      string `toml:"name"`
-	Req       string `toml:"req"`
-	Resp      string `toml:"resp"`
-	Cmd       any    `toml:"req_cmd"`
-	RespCmd   any    `toml:"resp_cmd"`
-	Bind      string `toml:"bind"`
-	BindValue string `toml:"bind_value"`
-	Interval  string `toml:"interval"`
-	Handler   string `toml:"handler"`
+	From       string `toml:"from"`
+	Name       string `toml:"name"`
+	Req        string `toml:"req"`
+	Resp       string `toml:"resp"`
+	Cmd        any    `toml:"req_cmd"`
+	RespCmd    any    `toml:"resp_cmd"`
+	Bind       string `toml:"bind"`
+	BindValue  string `toml:"bind_value"`
+	BindMethod string `toml:"bind_method"`
+	Interval   string `toml:"interval"`
+	Handler    string `toml:"handler"`
 }
 
 // fileRaw 是一份 TOML 的解析形态。
@@ -216,7 +218,7 @@ func decodeFile(path string) (*fileRaw, error) {
 			continue
 		}
 		if strings.HasPrefix(name, "route.") {
-			return nil, fmt.Errorf("[contract:route] %s: 未知路由键 %q -> Hint: [[route]] 支持 from/req/resp/req_cmd/resp_cmd/name/bind/bind_value/interval/handler",
+			return nil, fmt.Errorf("[contract:route] %s: 未知路由键 %q -> Hint: [[route]] 支持 from/req/resp/req_cmd/resp_cmd/name/bind/bind_value/bind_method/interval/handler",
 				rel(path), name)
 		}
 		keys = append(keys, name)
@@ -254,7 +256,7 @@ func toRawRoute(path string, i int, raw routeRaw) RawRoute {
 		From: raw.From, Name: raw.Name,
 		Cmd: raw.Cmd, RespCmd: raw.RespCmd,
 		Req: raw.Req, Resp: raw.Resp,
-		Bind: raw.Bind, BindValue: raw.BindValue, Interval: raw.Interval, Handler: raw.Handler,
+		Bind: raw.Bind, BindValue: raw.BindValue, BindMethod: raw.BindMethod, Interval: raw.Interval, Handler: raw.Handler,
 	}
 }
 

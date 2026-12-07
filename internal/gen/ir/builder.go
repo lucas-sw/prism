@@ -194,11 +194,11 @@ func normalizeRoute(path string, i int, raw RawRoute) (Route, error) {
 	}
 
 	r := Route{
-		Name:      raw.Name,
-		From:      from,
-		Req:       raw.Req,
-		Resp:      raw.Resp,
-		Bind:      raw.Bind,
+		Name: raw.Name,
+		From: from,
+		Req:  raw.Req,
+		Resp: raw.Resp,
+		Bind: raw.Bind, BindMethod: raw.BindMethod,
 		BindValue: raw.BindValue,
 		Handler:   raw.Handler,
 	}
