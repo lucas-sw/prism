@@ -96,12 +96,25 @@ interval = "10s"           # 周期发送（仅发起端生效）
 
 ## 4. 写业务
 
-`prism gen` 只会创建缺失的文件，之后永不覆盖：
+`prism gen` 只会创建缺失的文件，之后永不覆盖。
+
+默认骨架是**空实现**：契约写完、`gen` 完就能跑通收发，先让链路通，再填业务。
 
 ```go
-// services/echo_server/logic.go
+// services/echo_server/logic.go —— 生成的默认实现
 func (l *Logic) Ping(ctx context.Context, req *pb.PingReq) (*pb.PingAns, error) {
-    return &pb.PingAns{Seq: req.GetSeq(), Msg: "echo: " + req.GetMsg()}, nil
+    _ = req
+    out := &pb.PingAns{}
+    return out, nil
+}
+```
+
+填业务时只改方法体：
+
+```go
+func (l *Logic) Ping(ctx context.Context, req *pb.PingReq) (*pb.PingAns, error) {
+    out := &pb.PingAns{Seq: req.GetSeq(), Msg: "echo: " + req.GetMsg()}
+    return out, nil
 }
 ```
 

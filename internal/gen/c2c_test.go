@@ -101,7 +101,7 @@ func withPort(t *testing.T, files map[string]string) map[string]string {
 	ports := map[string]int{}
 	out := make(map[string]string, len(files))
 	for k, v := range files {
-		for _, ph := range []string{"PORT_19801", "PORT_19802", "PORT_19803", "PORT_19804", "PORT_19805"} {
+		for _, ph := range []string{"PORT_19801", "PORT_19802", "PORT_19803", "PORT_19804", "PORT_19805", "PORT_19806"} {
 			if !strings.Contains(v, ph) {
 				continue
 			}
@@ -168,6 +168,46 @@ func runOnce(t *testing.T, root string, d time.Duration) string {
 	return buf.String()
 }
 
+// writeLogic 用给定的方法集覆盖服务端 logic.go。
+//
+// 默认骨架是空实现（保证链路通、不承载业务），因此需要验证「载荷往返」
+// 或「多方法并存」的用例必须自带一份实现。
+func writeLogic(t *testing.T, root, module, svc, methods string) {
+	t.Helper()
+	writeFile(t, filepath.Join(root, "services", svc, "logic.go"), `package `+svc+`
+
+import (
+	"context"
+
+	pb "`+module+`/gen/pb"
+)
+
+// Logic 承载业务逻辑。
+type Logic struct{}
+
+// NewLogic 构造业务逻辑。
+func NewLogic() *Logic { return &Logic{} }
+
+`+methods)
+}
+
+// pingEchoMethod 回显请求载荷。
+const pingEchoMethod = `// Ping 回显请求载荷。
+func (l *Logic) Ping(ctx context.Context, req *pb.PingReq) (*pb.PingAns, error) {
+	out := &pb.PingAns{Seq: req.GetSeq(), Msg: req.GetMsg()}
+	return out, nil
+}
+`
+
+// loginEmptyMethod 是登录路由的空实现（保持 bind 流程可用）。
+const loginEmptyMethod = `// Login 处理登录请求。
+func (l *Logic) Login(ctx context.Context, req *pb.LoginReq) (*pb.LoginAns, error) {
+	_ = req
+	out := &pb.LoginAns{}
+	return out, nil
+}
+`
+
 // waitFor 轮询等待日志中出现 want。
 func waitFor(t *testing.T, root string, d time.Duration, want string) string {
 	t.Helper()
@@ -231,6 +271,7 @@ interval = "500ms"
 `,
 	}))
 	prepare(t, root, "example.com/c2c16")
+	writeLogic(t, root, "example.com/c2c16", "echo_server", loginEmptyMethod+pingEchoMethod)
 
 	out := runOnce(t, root, 3*time.Second)
 	// R5 运行时守卫：interval=500ms，3 秒内至少调度两次。
@@ -284,6 +325,7 @@ interval = "1s"
 `,
 	}))
 	prepare(t, root, "example.com/c2c32")
+	writeLogic(t, root, "example.com/c2c32", "echo_server", pingEchoMethod)
 	out := runOnce(t, root, 3*time.Second)
 	if !strings.Contains(out, `"msg":"reply"`) || !strings.Contains(out, "ping@") {
 		t.Fatalf("cmd32 未跑通:\n%s", out)
@@ -341,6 +383,7 @@ interval = "1s"
 `,
 	}))
 	prepare(t, root, "example.com/c2cenv")
+	writeLogic(t, root, "example.com/c2cenv", "echo_server", pingEchoMethod)
 	out := runOnce(t, root, 3*time.Second)
 	if !strings.Contains(out, `"msg":"reply"`) || !strings.Contains(out, "ping@") {
 		t.Fatalf("envelope 未跑通:\n%s", out)
@@ -583,5 +626,64 @@ func (l *Logic) Ping(ctx context.Context, req *pb.PingReq) (*pb.Pong, error) {
 	}
 	if strings.Contains(out, `"task failed"`) {
 		t.Fatalf("客户端不应超时:\n%s", out)
+	}
+}
+
+// TestC2C_DefaultSkeletonReplies 验证「契约写完即可通信」。
+//
+// 默认骨架是空实现（返回零值应答 + nil error）：客户端必须收到应答，
+// 而不是超时。业务语义留待用户填充，但链路先通。
+func TestC2C_DefaultSkeletonReplies(t *testing.T) {
+	skipIfNoTools(t)
+	root := newProject(t, "example.com/c2cdef", withPort(t, map[string]string{
+		"proto/echo/echo.proto": `syntax = "proto3";
+package echo;
+
+message PingReq { uint64 seq = 1; string msg = 2; }
+message PingAns { uint64 seq = 1; string msg = 2; }
+`,
+		"proto/echo/echo.server.toml": `
+name   = "echo_server"
+listen = "tcp://127.0.0.1:PORT_19806"
+proto  = "echo.proto"
+
+[[route]]
+from     = "client"
+req      = "PingReq"
+resp     = "PingAns"
+req_cmd  = 0x01
+resp_cmd = 0x81
+name     = "Ping"
+`,
+		"proto/echo/echo.client.toml": `
+name = "echo_client"
+dial = "tcp://127.0.0.1:PORT_19806"
+proto = "echo.proto"
+
+[[route]]
+from = "client"
+req  = "PingReq"
+resp = "PingAns"
+req_cmd  = 0x01
+resp_cmd = 0x81
+name = "Ping"
+interval = "500ms"
+`,
+	}))
+	// 不覆盖 logic.go：直接用生成的默认空实现。
+	prepare(t, root, "example.com/c2cdef")
+
+	out := runOnce(t, root, 3*time.Second)
+	if !strings.Contains(out, `"outcome":"ok"`) {
+		t.Fatalf("默认实现应正常处理:\n%s", out)
+	}
+	if !strings.Contains(out, `"reply_sent":true`) {
+		t.Fatalf("默认实现必须回包:\n%s", out)
+	}
+	if n := strings.Count(out, `"msg":"reply"`); n < 2 {
+		t.Fatalf("客户端应收到至少 2 次应答，实际 %d:\n%s", n, out)
+	}
+	if strings.Contains(out, `"task failed"`) {
+		t.Fatalf("默认实现不应超时:\n%s", out)
 	}
 }

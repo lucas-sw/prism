@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/lucas-sw/prism/internal/gen/codec"
-	"github.com/lucas-sw/prism/internal/gen/codegen"
 	"github.com/lucas-sw/prism/internal/gen/ir"
 )
 
@@ -162,10 +161,9 @@ func (e SkeletonEmitter) emitLogic(p *ir.Project, svc ir.Service) ([]byte, error
 	g.L("func NewLogic() *Logic { return &Logic{} }")
 	g.L("")
 
-	desc := e.descFor(svc)
 	for _, r := range incoming {
-		g.L("// %s 处理 %s（默认实现：回显；在此替换为真实业务）。", r.Name, r.Req)
 		if r.Unary() {
+			g.L("// %s 处理 %s。", r.Name, r.Req)
 			g.L("func (l *Logic) %s(ctx context.Context, req *%s.%s) error {", r.Name, pb, r.Req)
 			g.L("\t_ = req")
 			g.L("\treturn nil")
@@ -173,18 +171,12 @@ func (e SkeletonEmitter) emitLogic(p *ir.Project, svc ir.Service) ([]byte, error
 			g.L("")
 			continue
 		}
+		// 默认空实现：契约写完即可跑通收发，业务语义留待填充。
+		g.L("// %s 处理 %s。", r.Name, r.Req)
 		g.L("func (l *Logic) %s(ctx context.Context, req *%s.%s) (*%s.%s, error) {", r.Name, pb, r.Req, pb, r.Resp)
-		pairs := echoPairs(desc, r)
-		if len(pairs) == 0 {
-			g.L("\t_ = req")
-			g.L("\treturn &%s.%s{}, nil", pb, r.Resp)
-		} else {
-			g.L("\treturn &%s.%s{", pb, r.Resp)
-			for _, pair := range pairs {
-				g.L("\t\t%s: req.Get%s(),", pair.resp, pair.req)
-			}
-			g.L("\t}, nil")
-		}
+		g.L("\t_ = req")
+		g.L("\tout := &%s.%s{}", pb, r.Resp)
+		g.L("\treturn out, nil")
 		g.L("}")
 		g.L("")
 	}
@@ -212,46 +204,3 @@ func emitStore(svc ir.Service) ([]byte, error) {
 
 // echoPair 是请求字段 → 响应同名字段。
 type echoPair struct{ req, resp string }
-
-// echoPairs 返回请求与响应中的同名字段（string 与整型）。
-func echoPairs(desc *codec.ProtoDesc, r ir.Route) []echoPair {
-	if desc == nil {
-		return nil
-	}
-	req, ok := desc.Messages[r.Req]
-	if !ok {
-		return nil
-	}
-	resp, ok := desc.Messages[r.Resp]
-	if !ok {
-		return nil
-	}
-	var out []echoPair
-	for _, rf := range resp.Fields {
-		if rf.Repeated {
-			continue
-		}
-		for _, qf := range req.Fields {
-			if rf.Name != qf.Name || rf.Type != qf.Type {
-				continue
-			}
-			if rf.Type == "STRING" || isInt(rf.Type) {
-				out = append(out, echoPair{req: ir.GoIdent(qf.Name), resp: ir.GoIdent(rf.Name)})
-			}
-		}
-	}
-	return out
-}
-
-// isInt 判断 protobuf 标量是否为整型。
-func isInt(t string) bool {
-	switch t {
-	case "UINT32", "UINT64", "INT32", "INT64", "SINT32", "SINT64",
-		"FIXED32", "FIXED64", "SFIXED32", "SFIXED64":
-		return true
-	}
-	return false
-}
-
-var _ = codegen.NewGoFile
-var _ = fmt.Sprintf
