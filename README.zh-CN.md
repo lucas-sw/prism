@@ -27,7 +27,7 @@
 
 ## 快速开始
 
-> **内网用户请先看 [docs/QUICKSTART.md](docs/QUICKSTART.md)**：那里是逐条实测过的
+> **内网用户请先看 [docs/USAGE.md](docs/USAGE.md)**：那里是逐条实测过的
 > 从零流程，包含依赖代理、`replace`、命令表白名单等内网必踩的点。
 
 ```bash
@@ -36,7 +36,7 @@ git clone ssh://git@10.15.17.52:2222/dcpc/prism.git && cd prism
 make cli && make plugin
 export PATH="$PWD/.bin:$PATH"
 prism doctor                      # 自检工具链
-# 详见 docs/QUICKSTART.md 与 docs/INSTALL.md
+# 详见 docs/USAGE.md 与 docs/INSTALL.md
 ```
 
 ```bash
@@ -144,11 +144,13 @@ demo/
 
 | 文档 | 内容 |
 | --- | --- |
-| [docs/QUICKSTART.md](docs/QUICKSTART.md) | **内网从零跑通**：装工具 → 建工程 → 写契约 → 收发验证 + 常见错误表 |
+| [docs/USAGE.md](docs/USAGE.md) | **主文档**：0.Quickstart / 1.简介 / 2.关键字含义 / 3.Usage 逐场景操作 |
 | [docs/INSTALL.md](docs/INSTALL.md) | 安装 `prism` / `protoc` / `protoc-gen-go` / `protoc-gen-prism` |
-| [docs/CLI.md](docs/CLI.md) | `init` / `add` / `gen` / `check` 与生成结构 |
+| [docs/CLI.md](docs/CLI.md) | `init` / `add` / `gen` / `check` / `proxy` / `doctor` 命令参考 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | L1–L7 分层、依赖 DAG、可选基础设施定位 |
-| [docs/USAGE.md](docs/USAGE.md) | 一份协议产出双端；临时对接 X/Y 服务的做法 |
+| [docs/PARADIGM.md](docs/PARADIGM.md) | 工程范式：N 个 service 单进程装配、四层职责、增量规则 |
+| [docs/LAYOUT.md](docs/LAYOUT.md) | 目录逐文件清单与所有权速查 |
+| [docs/PATTERNS.md](docs/PATTERNS.md) | 实战模式：双端协议、临时对接 X/Y 与下线清单 |
 
 ## 开发与测试
 

@@ -1,368 +1,840 @@
-# 使用指南：一个 proto 生成双端，再临时对接 X / Y
+# Prism 使用手册
 
-> 面向业务开发者。命令与代码均在仓库内实测通过：`prism check` = 0、
-> `go build ./...` 通过、`go test ./... -race` 通过。
+| 章节 | 内容 | 适合谁 |
+| --- | --- | --- |
+| [0. Quickstart](#0-quickstart) | 5 分钟跑通第一个服务 | 第一次用 |
+| [1. 简介](#1-简介) | 框架做什么、架构与目录约定 | 想搞清原理 |
+| [2. 关键字含义和用法](#2-关键字含义和用法) | 每个 TOML 键的完整参考 | 写契约时查阅 |
+| [3. Usage](#3-usage) | 逐场景操作：增删字段/协议/服务、调用、缓存、DB、收发、钩子 | 日常开发 |
 
 ---
 
-## 场景一：一个 proto 同时生成 IoT 设备端与平台端
+# 0. Quickstart
 
-目标：**协议只写一次**，平台端得到 server，设备端得到 client，两端在同一份命令定义上互通。
+> 目标：从零到一个**能收发报文**的服务端，全程约 5 分钟。
 
-### 1. 初始化工程
-
-```bash
-mkdir iot-demo && cd iot-demo
-prism init example.com/iot-demo
-```
-
-### 2. 建两个服务，设备端复用平台端协议
+## 0.1 准备（只做一次）
 
 ```bash
-prism add iot-core --role=server --addr=127.0.0.1:19100   # 平台端（server）
-prism add iot-edge --role=client --proto=iot-core --addr=127.0.0.1:19100  # 设备端（client，复用协议）
+cd ~/workspace/prism
+make cli && make plugin
+export PATH="$PWD/.bin:$PATH"
+echo 'export PATH="$HOME/workspace/prism/.bin:$PATH"' >> ~/.bashrc
+
+# 内网必做：告诉 prism 自己的源码在哪
+prism proxy ~/workspace/prism
+
+prism doctor
 ```
 
-`prism.toml` 自动写入：
+**应该看到**全部 `✓`（`protoc` 后的官方推荐提示可忽略）。
 
-```toml
-[services.iot-core]
-listen = "127.0.0.1:19100"
-timeout = 5
+## 0.2 建工程
 
-[services.iot-edge]
-proto = "iot-core"          # 复用 apps/iot-core/proto
-role  = "client"            # 与基础协议相反的角色
-dial  = "127.0.0.1:19100"
-client_id = "iot-edge-001"
-reconnect = "1s"
-timeout = 5
+```bash
+mkdir -p ~/workspace/tutorial && cd ~/workspace/tutorial
+prism init example.com/tutorial
 ```
 
-工程结构（`--proto` 派生实例没有自己的 `.proto`，只有角色专属胶水）：
+```
+✓ 已初始化工程 example.com/tutorial
+  位置    /home/you/workspace/tutorial
+  模块来源：go.mod 已写入 replace → /home/you/workspace/prism
+```
+
+> 此时 `go build` 会失败——`main.go` 引用了尚未生成的 `internal/gen/app`，属正常。
+
+## 0.3 加服务
+
+```bash
+prism add echo --role=server --addr=127.0.0.1:19700
+```
+
+生成 4 个文件：`app.go`、`controller/controller.go`、`proto/echo.proto`、`proto/echo.toml`。
+
+## 0.4 生成并运行（先用脚手架自带协议）
+
+```bash
+prism gen
+go mod tidy
+go build ./...
+go run .
+```
+
+**应该看到**：
+
+```json
+{"level":"INFO","msg":"banner","app":"echo","role":"server","addr":"127.0.0.1:19700","commands":2,"steps":5}
+{"level":"INFO","msg":"listen","addr":"127.0.0.1:19700","role":"server"}
+```
+
+另开终端确认端口：
+
+```bash
+ss -ltn | grep 19700
+```
+
+**到这里已经跑通了。** 想改成自己的协议，看第 3 章。
+
+## 0.5 内网环境的两类依赖（最容易混）
+
+内网跑通需要**两类**依赖来源，缺一不可：
+
+| 依赖 | 由谁负责 | 配置方式 |
+| --- | --- | --- |
+| `github.com/lucas-sw/prism` | prism | `prism proxy <本地目录>` |
+| `google.golang.org/protobuf` 等 | Go 工具链 | `go env -w GOPROXY=...` |
+
+```bash
+# ① prism 自身
+prism proxy ~/workspace/prism
+
+# ② 第三方模块
+go env -w GOPROXY=<你们的内部模块代理>,direct
+go env -w GONOSUMDB=*          # 内部代理未接入校验库时需要
+```
+
+**完全离线**（连内部代理都没有）时用 vendor：
+
+```bash
+# 在有网机器上
+go mod tidy && go mod vendor
+# 把 vendor/ 带进内网，构建时
+go build -mod=vendor ./...
+```
+
+## 0.6 验证连通的探针
+
+在工程里新建 `cmd/probe/main.go`（不是生成文件，`prism gen` 不会覆盖）：
+
+```go
+// 最小客户端：真实 TCP + protobuf，验证协议是否连通
+package main
+
+import (
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
+	"time"
+
+	echopb "example.com/tutorial/apps/echo/proto"
+	"google.golang.org/protobuf/proto"
+)
+
+func send(c net.Conn, cmd byte, m proto.Message, out proto.Message) {
+	body, _ := proto.Marshal(m)
+	frame := make([]byte, 2, 3+len(body))
+	binary.BigEndian.PutUint16(frame, uint16(1+len(body))) // 2 字节大端长度
+	frame = append(frame, cmd)                            // 1 字节命令号
+	frame = append(frame, body...)                        // protobuf 载荷
+	c.Write(frame)
+
+	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var hdr [2]byte
+	io.ReadFull(c, hdr[:])
+	payload := make([]byte, binary.BigEndian.Uint16(hdr[:]))
+	io.ReadFull(c, payload)
+	proto.Unmarshal(payload[1:], out)
+	fmt.Printf("  ← cmd=0x%02X %v\n", payload[0], out)
+}
+
+func main() {
+	c, err := net.Dial("tcp", "127.0.0.1:19700")
+	if err != nil {
+		fmt.Println("连接失败:", err)
+		return
+	}
+	defer c.Close()
+
+	send(c, 0x01, &echopb.LoginReq{ClientId: "dev-001"}, &echopb.LoginAns{})
+	send(c, 0x10, &echopb.ReportReq{DeviceId: "dev-001", TempC: 23.5}, &echopb.ReportAns{})
+}
+```
+
+```bash
+go run ./cmd/probe
+```
+
+**应该看到**：
+
+```
+  ← cmd=0x81 ok:true
+  ← cmd=0x90 accepted:true
+```
+
+同时服务端出现：
+
+```json
+{"msg":"温度上报","device":"dev-001","temp_c":23.5}
+{"msg":"frame","dir":"in","cmd":"0x10","msg_name":"ReportReq","client_id":"dev-001","outcome":"ok"}
+```
+
+---
+
+# 1. 简介
+
+## 1.1 Prism 做什么
+
+**用一份 `.proto`（消息定义）+ 一份 `.toml`（命令表），生成 Go 双端的协议胶水代码。**
+
+```
+你的工作                          框架的工作
+─────────                        ─────────
+写 .proto  →  消息长什么样        生成 codec（编解码）
+写 .toml   →  命令号 / 方向       生成 handler 接口
+改 controller → 写业务            生成装配代码、连接管理、重连
+```
+
+它**不做**：服务发现、消息队列、业务编排、工作流、通用网关。
+
+## 1.2 线上协议长什么样
+
+```
+┌──────────────┬────────────┬────────────────────┐
+│ 2 字节长度    │ 1 字节命令号│ protobuf 载荷       │
+│ （大端）      │ (0x00-0xFF)│                    │
+└──────────────┴────────────┴────────────────────┘
+```
+
+极简。命令号只有 1 字节，所以**协议里最多 256 条命令**，超过 `0xFF` 会在生成期报错。
+
+## 1.3 分层架构
+
+| 层 | 包 | 职责 |
+| --- | --- | --- |
+| L1 传输 | `pkg/net` | 字节流 ↔ 完整帧（TCP / 进程内） |
+| L2 分帧 | `pkg/frame` | 从帧体定位命令号与载荷，零拷贝 |
+| L3 会话 | `pkg/session` | 连接、身份绑定、请求/应答配对 |
+| L4 交互 | `pkg/interaction` | Context、Pipeline、Egress、Scheduler、Hook |
+| L5 生成 | `cmd/protoc-gen-prism` | descriptor + TOML → 胶水代码 |
+| L6 装配 | `pkg/assembly` | 配置 + 生成物 → Runtime（Build 不联网） |
+| L7 业务 | `apps/<svc>` | 你的业务代码 |
+
+**约束**：L(n) 只依赖 L(n-1)。`pkg/frame`、`pkg/session` 禁止 import protobuf。
+
+`pkg/cache`、`pkg/db` 是**横向可选**基础设施，与通信栈平行，L1–L5 不得 import 它们。
+
+## 1.4 工程目录
 
 ```text
-iot-demo/
-├── apps/iot-core/{app.go, controller/, proto/iot-core.{proto,toml}}
-├── apps/iot-edge/{app.go, controller/, proto/}
-├── internal/{common, gen/{p,app}}
-└── main.go / prism.toml
+tutorial/
+├── main.go                     [生成·首次] 只做一件事：app.MustRun(ctx)
+├── prism.toml                  [你] 运行期配置：日志 / 端口 / 重连
+│
+├── apps/                       一个目录 = 一个服务
+│   └── echo/
+│       ├── app.go              [生成·首次] 生命周期：OnStart / OnStop
+│       ├── app_gen.go          [生成] 机械装配
+│       ├── api.go              [生成] 对外接口 + impler
+│       ├── controller/<group>/ [生成] 协议入口，调 service
+│       └── service/<group>/    [你] 业务实现
+│
+└── internal/
+    ├── common/                 [生成·首次] consts / vars / errors / utils
+    └── gen/                    [生成] 可 rm -rf 重建
+        ├── p/prism.go          全局门面 p.Log / p.Svc<Name>
+        └── app/run.go          进程装配、启停、优雅退出
 ```
 
-### 3. 只写一次协议
+## 1.5 谁改哪些文件
 
-把 `prism add` 生成的示例协议替换为下面内容（`apps/iot-core/proto/iot-core.proto`）：
+| 文件 | 所有者 | `prism gen` 的行为 |
+| --- | --- | --- |
+| `apps/<app>/proto/*.proto`、`*.toml` | **你** | 不碰 |
+| `apps/<app>/service/<group>/` | **你** | **永不覆盖** |
+| `apps/<app>/app.go` | **你** | 仅首次 |
+| `prism.toml` | **你** | 只追加缺失的 `[services.*]` |
+| `apps/<app>/controller/<group>/` | 生成器 | 每次覆盖 |
+| `apps/<app>/api.go`、`app_gen.go` | 生成器 | 每次覆盖 |
+| `apps/<app>/proto/*_prism.go`、`*.pb.go` | 生成器 | 每次覆盖 |
+| `internal/gen/**` | 生成器 | 每次覆盖 |
 
-```proto
-syntax = "proto3";
-package iotcore;
-option go_package = "example.com/iot-demo/apps/iot-core/proto;iotcorepb";
+> **只需记住**：`service/` 和 `app.go` 是你的，其余都是生成物。
 
-message LoginReq { string client_id = 1; }
-message LoginAns { bool ok = 1; }
+## 1.6 版本要求
 
-message ReportReq { string client_id = 1; string payload = 2; }
-message ReportAns { bool ok = 1; }
+| 组件 | 最低 | 说明 |
+| --- | --- | --- |
+| Go | 1.21 | `log/slog` 自 1.21 引入 |
+| protoc | 3.3 | `--go_opt` 自 3.3 引入（实测 3.2 及以下失败） |
+| protoc-gen-go | v1.31.0 | |
+| `.proto` 语法 | **仅 proto3** | proto2 语义不兼容，会直接拒绝 |
 
-message CommandReq { uint32 request_id = 1; string device_id = 2; string cmd = 3; }
-message CommandAns { uint32 request_id = 1; bool ok = 2; }
-```
+更高版本同样可用，CI 用 `1.21` + `stable` 双版本验证。
 
-`apps/iot-core/proto/iot-core.toml`（命令方向写一次，两端自动按角色取用）：
+> protobuf 官方推荐 protoc ≥ 33.0（维护窗口），但 prism 只用到标准 `--go_out`，
+> 实测 3.3 起即可，因此硬性下限取 3.3，官方推荐作为提示。
+
+---
+
+# 2. 关键字含义和用法
+
+Prism 有两类 TOML，用途完全不同，**不要混**：
+
+| 文件 | 位置 | 谁读 | 何时生效 |
+| --- | --- | --- | --- |
+| 服务契约 `<svc>.toml` | `apps/<svc>/proto/` | `protoc-gen-prism`（生成期） | 改完必须 `prism gen` |
+| 运行期配置 `prism.toml` | 工程根 | 生成出的 `run.go`（运行期） | 改完重启即可，**不需要重新生成** |
+
+## 2.1 服务契约 `<svc>.toml`
+
+### `[prism]` —— 生成期协议声明
+
+| 键 | 必填 | 取值 | 说明 |
+| --- | --- | --- | --- |
+| `roles` | ✅ | `["server"]` / `["client"]` / 两者 | 该协议要生成哪些端 |
+| `framing` | ✅ | 仅 `"cmd16"` | 分帧方式；其他值直接报错 |
 
 ```toml
 [prism]
 roles   = ["server"]
 framing = "cmd16"
+```
 
-[[command]]                     # 设备 → 平台
-group = "session"
+### `[service]` —— 首次写入根 prism.toml 的地址
+
+| 键 | 必填 | 说明 |
+| --- | --- | --- |
+| `role` | ✅ | `server` 或 `client` |
+| `addr` | ✅ | server 为监听地址（`host:port`），client 为拨号目标 |
+
+```toml
+[service]
+role = "server"
+addr = "127.0.0.1:19700"
+```
+
+> `addr` 只在**首次** `prism gen` 时写入根 `prism.toml`。之后改端口请直接改根配置。
+
+### `[cache]` —— 是否生成本地缓存层
+
+| 键 | 必填 | 说明 |
+| --- | --- | --- |
+| `enabled` | 否 | `true` 时生成 cache 层并注入句柄 |
+
+```toml
+[cache]
+enabled = true
+```
+
+> 分片数、TTL、容量上限属**运行期**参数，在根 `prism.toml` 的 `[services.<name>]` 里配。
+
+### `[db]` —— 是否生成数据层
+
+| 键 | 必填 | 说明 |
+| --- | --- | --- |
+| `enabled` | 否 | `true` 时生成，**需要 `ddl/*.sql` 存在**，否则生成期报错 |
+| `ddl_dir` | 否 | DDL 目录名，默认 `ddl` |
+
+### `[[command]]` —— 命令定义（可多条）
+
+| 键 | 必填 | 取值与校验 | 说明 |
+| --- | --- | --- | --- |
+| `group` | ✅ | `session` / `telemetry` / `order` / `remote_cmd` | 命令分组，决定 `Register<Group>Handler` |
+| `initiator` | ✅ | `client` / `server` | 谁发起这条命令 |
+| `req_cmd` | ✅ | `0x00–0xFF` | 请求命令号，超界生成期报错 |
+| `req_msg` | ✅ | proto 中的 message 名 | 必须逐字一致 |
+| `resp_cmd` | 应答式必填 | `0x00–0xFF` | 应答命令号 |
+| `resp_msg` | 应答式必填 | proto 中的 message 名 | |
+| `no_reply` | 否 | `true` | 单向命令；此时**禁止**写 `resp_*` |
+| `bind_field` | 否 | req 中的 **string** 字段 | 该字段绑定为连接身份 |
+| `seq_field` | 否 | req 中的**整型**字段 | 并发请求的应答配对；resp 需同名同类型 |
+| `periodic` | 否 | Go 时长如 `"5s"` | 周期任务；**必须 `initiator = "client"`** |
+
+#### `group` 白名单与生成的注册方法
+
+| `group` | 注册方法 | 典型场景 |
+| --- | --- | --- |
+| `session` | `RegisterSessionHandler` | 登录、心跳 |
+| `telemetry` | `RegisterTelemetryHandler` | 上报、采集 |
+| `order` | `RegisterOrderHandler` | 指令下发 |
+| `remote_cmd` | `RegisterRemoteCmdHandler` | 远程控制 |
+
+> `group` 决定目录 `controller/<group>/` 与 `service/<group>/`，**不能自定义**。
+
+#### 命令号规划
+
+- 请求用 `0x00–0x7F`，应答用 `0x80–0xFF`（约定，非强制）
+- 同协议内**不得重复**
+- 上限 `0xFF`（1 字节）
+
+#### 四种典型写法
+
+**① 请求-应答**
+
+```toml
+[[command]]
+group     = "telemetry"
 initiator = "client"
-req_cmd = 0x01
-req_msg = "LoginReq"
-resp_cmd = 0x81
-resp_msg = "LoginAns"
+req_cmd   = 0x10
+req_msg   = "ReportReq"
+resp_cmd  = 0x90
+resp_msg  = "ReportAns"
+```
+
+**② 单向通知**
+
+```toml
+[[command]]
+group     = "telemetry"
+initiator = "client"
+req_cmd   = 0x11
+req_msg   = "LogReq"
+no_reply  = true
+```
+
+生成的客户端调用是 `err := Out.Telemetry().LogReq(ctx, req)`（无返回值）。
+
+**③ 服务端下发**
+
+```toml
+[[command]]
+group     = "order"
+initiator = "server"
+req_cmd   = 0x20
+req_msg   = "RebootReq"
+resp_cmd  = 0xA0
+resp_msg  = "RebootAns"
+```
+
+**④ 登录 + 周期心跳**
+
+```toml
+[[command]]
+group      = "session"
+initiator  = "client"
+req_cmd    = 0x01
+req_msg    = "LoginReq"
+resp_cmd   = 0x81
+resp_msg   = "LoginAns"
 bind_field = "client_id"
 
-[[command]]                     # 设备 → 平台（请求应答）
-group = "telemetry"
+[[command]]
+group     = "session"
 initiator = "client"
-req_cmd = 0x10
-req_msg = "ReportReq"
-resp_cmd = 0x90
-resp_msg = "ReportAns"
-
-[[command]]                     # 平台 → 设备（服务端发起）
-group = "remote_cmd"
-initiator = "server"
-req_cmd = 0x12
-req_msg = "CommandReq"
-resp_cmd = 0x92
-resp_msg = "CommandAns"
-seq_field = "request_id"
+req_cmd   = 0x02
+req_msg   = "HeartbeatReq"
+resp_cmd  = 0x82
+resp_msg  = "HeartbeatAns"
+periodic  = "5s"
 ```
 
-> `roles` 只声明「基础协议以哪一侧生成」；`--proto` 派生服务会自动生成对侧角色，
-> 命令方向由 `initiator` 决定，两端天然一致。
+### 生成期会拒绝的写法
 
-### 4. 生成
-
-```bash
-prism gen
-```
-
-产物：
-
-| 位置 | 内容 |
+| 报错 | 原因 |
 | --- | --- |
-| `apps/iot-core/proto/iot-core_prism.go` | `ServerService`（平台端出站 + 入站注册） |
-| `apps/iot-edge/proto/iot-edge_prism.go` | `ClientService`（设备端出站 + 入站注册），并重导出消息类型 |
-| `internal/gen/{p,app}` | 全局门面与装配层（100% 机生） |
+| `group "x" not allowed (session\|telemetry\|order\|remote_cmd)` | group 不在白名单 |
+| `initiator must be client or server` | initiator 写错 |
+| `code 0x100 ... exceeds framing "cmd16" limit` | 命令号超 1 字节 |
+| `duplicate req_cmd 0x10` / `duplicate resp_cmd 0x81` | 命令号重复 |
+| `message "X" is reused by command` | 同一消息被多条命令用 |
+| `is no_reply but has a reply message` | `no_reply` 又写了应答 |
+| `[gen:minimal-unit] ... 没有 bind_field` | server 端没有登录绑定 |
+| `[gen:minimal-unit] ... 只保留一条` | 多条命令都写了 `bind_field` |
+| `[gen:minimal-unit] ... periodic 但 initiator=server` | 周期任务只能 client 发起 |
+| `[gen:syntax] proto2 不受支持` | 用了 proto2 |
+| `[gen:config] ... 中存在未知键` | 键名拼错（会给出建议） |
+| `seq_field must be integer` / `bind_field must be string` | 字段类型不符 |
 
-设备端业务只 import 自己的包即可：
+## 2.2 运行期配置 `prism.toml`
 
-```go
-// apps/iot-edge/proto/iot-edge_prism.go 内自动生成
-type LoginReq = iotcorepb.LoginReq   // 消息类型重导出
-```
+### `[log]`
 
-### 5. 平台端业务（server）
+| 键 | 取值 | 默认 |
+| --- | --- | --- |
+| `level` | `debug` / `info` / `warn` / `error` | `info` |
 
-```go
-// apps/iot-core/controller/controller.go（注册入站）
-func New(out iotcorepb.ServerService) *Controller {
-	c := &Controller{Out: out}
-	out.RegisterSessionHandler(c)
-	out.RegisterTelemetryHandler(c)
-	return c
-}
+### `[services.<name>]`
 
-// 设备上报：落库/缓存后回执；可继续调用 p.SvcXxx 或其他服务
-func (c *Controller) ReportReq(ctx *interaction.Context, req *iotcorepb.ReportReq) (*iotcorepb.ReportAns, error) {
-	p.Log.Info("上报", "device", req.GetClientId(), "payload", req.GetPayload())
-	return &iotcorepb.ReportAns{Ok: true}, nil
-}
-```
+每个服务一节。`role=server` 与 `role=client` 的键不同：
 
-平台主动下发到设备（server 端按身份寻址）：
-
-```go
-_, err := c.Out.To("iot-edge-001").RemoteCmd().
-	CommandReq(ctx, &iotcorepb.CommandReq{RequestId: 1, DeviceId: "iot-edge-001", Cmd: "reboot"})
-```
-
-### 6. 设备端业务（client）
-
-```go
-// apps/iot-edge/app.go：拨号完成后启动登录循环
-func (s *Service) OnStart(ctx context.Context) error { return s.Controller.Start(ctx) }
-
-// apps/iot-edge/controller/controller.go
-func (c *Controller) Start(ctx context.Context) error {
-	go func() {
-		for {
-			if _, err := c.Out.Session().LoginReq(ctx, &iotedgepb.LoginReq{ClientId: "iot-edge-001"}); err == nil {
-				return
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(50 * time.Millisecond):
-			}
-		}
-	}()
-	return nil
-}
-```
-
-设备上报：
-
-```go
-_, err := c.Out.Telemetry().ReportReq(ctx, &iotedgepb.ReportReq{ClientId: "iot-edge-001", Payload: `{"temp":21.5}`})
-```
-
-### 7. 跑起来 / 端到端测试
-
-```bash
-go run .                                  # 同一进程：平台端监听、设备端拨号
-go test ./... -race
-```
-
-端到端测试要点（真实 TCP，非 mock）：
-
-```go
-ready := make(chan struct{})
-errCh := make(chan error, 1)
-go func() {
-	errCh <- app.Run(ctx, app.WithConfigPath("prism.toml"),
-		app.WithOnReady(func() { close(ready) }))
-}()
-select {
-case <-ready:                                    // 就绪后再读 p 全局句柄，无数据竞争
-case err := <-errCh:
-	t.Fatalf("app.Run failed: %v", err)
-}
-```
-
-> `WithOnReady` 在「全部服务构建完毕、server 已监听、client 已开始拨号」后回调一次，
-> 是测试安全读取 `p.Svc<Name>` 的同步点。
-
-### 8. 验收
-
-```bash
-prism check          # 单向 DAG / 隔离红线，退出码 0
-rm -rf internal/gen && prism gen   # 机生装配层可无损重建
-go test ./... -race
-```
-
----
-
-## 场景二：临时对接 X、Y 两个外部服务
-
-典型场景：`iot-core` 需要临时读取 X（设备档案 `warehouse`）并给 Y（工单 `ticket`）建单，
-三个月后要下线。要求：**核心业务不直接依赖它们的实现，可随时删除。**
-
-### 1. 把 X / Y 作为独立服务接入（若已存在可跳过）
-
-```bash
-prism add warehouse --role=server --addr=127.0.0.1:19800
-prism add ticket    --role=server --addr=127.0.0.1:19801
-prism gen
-```
-
-各自声明跨服契约（`apps/<svc>/api/api.go`）：
-
-```go
-// apps/warehouse/api/api.go —— X 系统
-package api
-
-type API interface {
-	DeviceModel(deviceID string) (string, error)
-}
-```
-
-```go
-// apps/ticket/api/api.go —— Y 系统
-package api
-
-import "context"
-
-type API interface {
-	OpenTicket(ctx context.Context, deviceID, reason string) (string, error)
-}
-```
-
-由各自 `controller` 实现（与 `p.SvcWarehouse.API` 同一接口，编译期强校验）。
-
-### 2. 在业务服务内建「临时对接层」
-
-目录：`apps/iot-core/service/integration/integration.go`
-
-```go
-// Package integration 是临时对接层：X/Y 收敛成两个小接口，随时可删。
-package integration
-
-import (
-	"context"
-
-	"example.com/iot-demo/internal/gen/p"
-)
-
-type XClient interface {
-	DeviceModel(deviceID string) (string, error)
-}
-
-type YClient interface {
-	OpenTicket(ctx context.Context, deviceID, reason string) (string, error)
-}
-
-type Clients struct {
-	X XClient
-	Y YClient
-}
-
-// New 从 p 门面取默认实现；服务未启用时字段为 nil，业务判空即可降级。
-func New() Clients {
-	c := Clients{}
-	if p.SvcWarehouse != nil && p.SvcWarehouse.API != nil {
-		c.X = p.SvcWarehouse.API
-	}
-	if p.SvcTicket != nil && p.SvcTicket.API != nil {
-		c.Y = p.SvcTicket.API
-	}
-	return c
-}
-
-func (c Clients) DeviceContext(ctx context.Context, deviceID string) (model, ticket string) {
-	if c.X != nil {
-		model, _ = c.X.DeviceModel(deviceID)
-	}
-	if c.Y != nil {
-		ticket, _ = c.Y.OpenTicket(ctx, deviceID, "临时对接")
-	}
-	return model, ticket
-}
-```
-
-### 3. 装配与调用
-
-```go
-// apps/iot-core/app.go —— 只多一行注入
-func New(out iotcorepb.ServerService) *Service {
-	return &Service{Out: out, Controller: controller.New(out, integration.New())}
-}
-```
-
-```go
-// apps/iot-core/controller/controller.go —— 业务只依赖本服抽象
-type Controller struct {
-	Out  iotcorepb.ServerService
-	Deps integration.Clients
-}
-
-func (c *Controller) LoginReq(ctx *interaction.Context, req *iotcorepb.LoginReq) (*iotcorepb.LoginAns, error) {
-	model, ticket := c.Deps.DeviceContext(ctx.Ctx(), req.GetClientId())
-	p.Log.Info("临时对接", "model", model, "ticket", ticket)
-	return &iotcorepb.LoginAns{Ok: true}, nil
-}
-```
-
-红线检查（`prism check` 强制）：
-
-| 允许 | 禁止 |
-| --- | --- |
-| `apps/iot-core` → `apps/warehouse/api`、`apps/ticket/api` | `apps/iot-core` → `apps/warehouse`（业务包） |
-| 业务 → `internal/gen/p`、`internal/common` | 业务 → `internal/gen/app` |
-
-### 4. 下线清单（三个月后）
-
-```bash
-# 1) 删除临时对接层与注入
-rm -rf apps/iot-core/service/integration
-# 2) 去掉 app.go 的 integration.New() 与 controller 的 Deps 字段/调用
-# 3) 删除 X/Y 服务（gen 不会自动删代码，只告警）
-rm -rf apps/warehouse apps/ticket
-#    并从 prism.toml 删除 [services.warehouse] / [services.ticket]
-# 4) 重新生成并验收
-prism gen && prism check && go build ./... && go test ./... -race
-```
-
-### 5. 若 X / Y 不是 Prism 服务（HTTP / SDK）
-
-保持同样的边界：在 `service/integration` 里定义接口 + HTTP 适配器，
-实现放在本服私有包中，核心业务只依赖接口。`apps/<svc>/proto` 与 `apps/<svc>/api`
-仍然禁止依赖 `internal/*` 与外部业务包，保证通信层不被污染。
-
----
-
-## 附：隔离规则速查（`prism check`）
-
-| # | 层 | 允许 | 禁止 |
+| 键 | server | client | 说明 |
 | --- | --- | --- | --- |
-| 1 | `internal/common` | 标准库 | `apps/*`、`internal/gen/*` |
-| 2 | `apps/<svc>/proto` | 标准库、protobuf、`pkg/*`、其他 `apps/*/proto` | `internal/*`、`apps/*` 业务包 |
-| 3 | `apps/<svc>/api` | 标准库、`internal/common`、`apps/*/proto` | `internal/gen/*`、`apps/*` 业务包 |
-| 4 | `apps/<svc>/**` | `internal/common`、`internal/gen/p`、他服 `proto`/`api` | `internal/gen/app`、他服业务包 |
-| 5 | `internal/gen/p` | `apps/*/proto`、`apps/*/api` | `internal/gen/app`、`apps/*` 业务包 |
+| `listen` | ✅ | — | 监听地址，如 `127.0.0.1:19700` |
+| `dial` | — | ✅ | 拨号目标 |
+| `client_id` | — | ✅ | **必填**，连接身份；缺失会在启动时报错 |
+| `reconnect` | — | 否 | 断线重拨间隔如 `"1s"`；`"0"` 关闭 |
+| `timeout` | 否 | 否 | 请求超时（秒），默认 5 |
+| `cache` | 否 | 否 | 本地缓存 TTL，如 `"10m"` |
+| `cache_max` | 否 | 否 | 缓存条目上限 |
+| `cache_shards` | 否 | 否 | 缓存分片数 |
 
-> 规则 2 允许引用其他 `apps/*/proto`，用于「同一 proto 派生对侧角色」的角色专属胶水。
+```toml
+[log]
+level = "info"
+
+[services.echo]
+listen = "127.0.0.1:19700"
+timeout = 5
+
+[services.echo-cli]
+dial      = "127.0.0.1:19700"
+client_id = "echo-cli-001"
+reconnect = "1s"
+```
+
+> `client_id` 是**部署期身份**，同一份代码可部署多实例，所以放在这里而不是服务契约里。
+
+## 2.3 两类的边界（最容易错的地方）
+
+| 你想改 | 改哪里 | 要重新 gen 吗 |
+| --- | --- | --- |
+| 加一条命令 | 服务契约 `[[command]]` | ✅ 要 |
+| 加一个字段 | 服务契约 `.proto` | ✅ 要 |
+| 改端口 | 根 `prism.toml` 的 `listen` | ❌ 不要 |
+| 改日志级别 | 根 `prism.toml` 的 `[log]` | ❌ 不要 |
+| 改重连间隔 | 根 `prism.toml` 的 `reconnect` | ❌ 不要 |
+| 改 client_id | 根 `prism.toml` | ❌ 不要 |
+
+---
+
+# 3. Usage
+
+> 每个场景都是**可执行步骤 + 预期结果**。请按顺序做，每步确认输出。
+
+## 3.1 增删字段
+
+### 新增字段
+
+**① 改 proto**，在 `ReportReq` 里加一行：
+
+```proto
+message ReportReq {
+  string device_id = 1;
+  double temp_c    = 2;
+  string location  = 3;   // ← 新增
+}
+```
+
+**② 生成并编译**：
+
+```bash
+prism gen
+go build ./...
+```
+
+**应该看到**：无报错。新字段暂时没被使用，不影响编译。
+
+**关键点**：字段编号一旦上线**不要改**，删除字段用 `reserved 3;` 保留编号。
+
+### 删除字段
+
+**① 删 proto 里的行** → `prism gen` → `go build`。
+
+**应该看到**编译失败：
+
+```
+undefined: req.GetLocation
+```
+
+**② 按提示删掉业务里用到该字段的地方**，再 `go build` 通过。
+
+> 报错位置**精确**，这正是 prism 让你「改协议必被提醒」的方式。
+
+## 3.2 增删协议
+
+一个协议 = 一个 `.proto` + 一个 `.toml`，对应**一条连接的独立命令号空间**。
+
+### 新增
+
+```bash
+prism add stat --role=server --addr=127.0.0.1:19701
+# 写 apps/stat/proto/{stat.proto,stat.toml}（参考第 2 章）
+prism gen
+```
+
+**应该看到**：`✓ 生成完成：2 个协议、2 个服务`，`go run .` 时出现**两条** `listen` 日志。
+
+### 删除
+
+```bash
+rm -rf apps/stat
+# 手工删除根 prism.toml 里的 [services.stat] 段
+prism gen
+```
+
+**应该看到**：
+
+```
+⚠ 服务 stat 已不在工程中，保留 apps/stat 未删除
+```
+
+> prism **从不自动删除你的目录**。`prism.toml` 的残留段需要手工清理。
+
+## 3.3 增删服务
+
+### 同协议双端（一个进程跑 server + client）
+
+```bash
+prism add echo-cli --role=client --proto=echo --addr=127.0.0.1:19700
+prism gen
+```
+
+**应该看到**：
+
+```
+✓ 已创建服务 echo-cli
+  复用协议 apps/echo/proto
+```
+
+根配置自动新增：
+
+```toml
+[services.echo-cli]
+proto = "echo"
+role = "client"
+dial = "127.0.0.1:19700"
+client_id = "echo-cli-001"
+reconnect = "1s"
+```
+
+`prism gen && go run .` 后应该看到：
+
+```json
+{"msg":"listen","addr":"127.0.0.1:19700","role":"server"}
+{"msg":"dial","addr":"127.0.0.1:19700","role":"client","client_id":"echo-cli-001"}
+```
+
+> **启动顺序**固定：先同步启动全部 server，再并发启动 client。
+
+### 删除
+
+```bash
+rm -rf apps/echo-cli
+# 删除根 prism.toml 里的 [services.echo-cli] 段
+prism gen
+```
+
+## 3.4 服务间调用
+
+服务 A 想调用服务 B 的业务方法（不是发协议包，而是进程内直调）。
+
+**① 在 B 里声明契约**，新建 `apps/<b>/api/api.go`：
+
+```go
+package api
+
+// API 由 B 的 controller 实现。
+type API interface {
+	Ping() string
+}
+```
+
+**② 重新生成**：
+
+```bash
+prism gen
+```
+
+生成器扫描到 `type API interface` 后，在 `internal/gen/p/prism.go` 里新增句柄 `p.Svc<B>.API`。
+
+**③ 在 B 的 controller 里实现**：
+
+```go
+func (c *Controller) Ping() string { return "pong" }
+```
+
+**④ 在 A 中使用**：
+
+```go
+if p.SvcB != nil {
+    fmt.Println(p.SvcB.API.Ping())
+}
+```
+
+> `p.SvcB` 在 `p.Init` 之前是 `nil`，所以**必须判空**。
+
+## 3.5 缓存读写
+
+**① 在服务契约里开启**：
+
+```toml
+[cache]
+enabled = true
+```
+
+**② 在根 prism.toml 配参数**：
+
+```toml
+[services.echo]
+listen = "127.0.0.1:19700"
+cache        = "10m"     # 默认 TTL
+cache_max    = 10000     # 条目上限
+cache_shards = 32        # 分片数
+```
+
+**③ `prism gen`** 后使用：
+
+```go
+if p.SvcEcho != nil {
+    p.SvcEcho.Cache.Set("dev:001", []byte("online"))
+    if v, ok := p.SvcEcho.Cache.Get("dev:001"); ok {
+        fmt.Println(string(v))
+    }
+}
+```
+
+## 3.6 DB 读写
+
+**① 先写 DDL**：`apps/<app>/ddl/schema.sql`
+
+```sql
+CREATE TABLE devices (
+    id   TEXT PRIMARY KEY,
+    temp REAL
+);
+```
+
+**② 服务契约开启**：
+
+```toml
+[db]
+enabled = true
+```
+
+**③ 根 prism.toml 配 DSN**：
+
+```toml
+[services.echo]
+listen = "127.0.0.1:19700"
+
+[db]
+enabled    = true
+dsn        = "data/echo.db"
+log_sql    = false
+```
+
+**④ `prism gen`**，生成 `ddl/embed.go` 与 `db/` 层。
+
+> 没有 `ddl/*.sql` 就开启 `[db]` 会在生成期报错——这是为了避免空数据层。
+
+## 3.7 应答式发送（Call）
+
+```go
+ans, err := p.SvcEcho.Out.Telemetry().ReportReq(ctx, &echopb.ReportReq{
+    DeviceId: "dev-001", TempC: 23.5,
+})
+if err != nil {
+    // 超时 / 对端离线 / 业务错误
+}
+```
+
+阻塞等待应答，超时由根配置的 `timeout` 控制（默认 5 秒）。
+
+## 3.8 单向发送（Send）
+
+协议里声明 `no_reply = true` 后，生成的方法**没有返回值**：
+
+```go
+err := p.SvcEcho.Out.Telemetry().LogReq(ctx, &echopb.LogReq{Text: "hello"})
+```
+
+服务端处理函数同样没有返回值：
+
+```go
+func (c *Controller) LogReq(ctx *interaction.Context, req *echopb.LogReq) error {
+    return nil
+}
+```
+
+## 3.9 登录与断连
+
+### 登录
+
+`bind_field = "client_id"` 让登录成功后**该连接**以此值登记身份：
+
+```toml
+[[command]]
+group      = "session"
+req_cmd    = 0x01
+req_msg    = "LoginReq"
+resp_cmd   = 0x81
+resp_msg   = "LoginAns"
+bind_field = "client_id"
+```
+
+**验证**：服务端日志里该帧已带 `client_id`：
+
+```json
+{"msg":"frame","dir":"in","cmd":"0x01","msg_name":"LoginReq","client_id":"dev-001","outcome":"ok"}
+```
+
+### 「登出」与断连
+
+**Prism 没有登出命令。** 登出本质是业务语义；框架保证的是**连接断开时身份自动解绑**。
+
+**验证**：起服务端 + 客户端，杀掉客户端，服务端应出现：
+
+```json
+{"msg":"offline","client_id":"echo-cli-001"}
+```
+
+内部链路：
+
+```
+TCP 断开 → Runtime.onDisconnect → Registry.Remove 自动解除身份绑定
+                                → 周期任务暂停
+                                → OnOffline 钩子
+```
+
+所以「在线设备列表」不需要手工维护。
+
+> 若要业务上主动踢下线，自己定义一条命令，在 handler 里 `peer.Close()` 即可。
+
+## 3.10 生命周期钩子
+
+在 `apps/<app>/app.go` 里：
+
+```go
+// OnStart 在运行时启动前回调。
+func (s *Service) OnStart(ctx context.Context) error {
+    if p.Log != nil {
+        p.Log.Info("echo 启动")
+    }
+    // 初始化 DB、启动后台任务等
+    return nil
+}
+
+// OnStop 在运行时停止后回调。
+func (s *Service) OnStop(ctx context.Context) error {
+    if p.Log != nil {
+        p.Log.Info("echo 停止，开始清理")
+    }
+    return nil
+}
+```
+
+**时序**：
+
+```
+启动：先同步启动全部 server → 再并发启动 client → 各服务 OnStart
+停止：先停 Runtime（断开连接）→ 各服务 OnStop → p.Close()
+```
+
+按 `Ctrl+C` 可观察完整退出日志。
+
+## 3.11 改协议后清理残留（必读）
+
+`service/<group>/` 是**你的代码**，`prism gen` 永不覆盖。因此改协议后会残留旧方法。
+
+**典型报错**：
+
+```
+apps/echo/service/session/service.go:29:75: undefined: pb.HeartbeatAns
+```
+
+**处理**：打开 `service/session/service.go`，删掉不再对应协议的方法即可。
+
+| 场景 | controller/ | service/ |
+| --- | --- | --- |
+| 新增命令 | 自动更新 | **需手工加方法** |
+| 删除命令 | 自动移除 | **需手工删方法** |
+| 改签名 | 自动更新 | **需手工改方法** |
+
+> 编译器会精确指出每一处，按提示改即可。
+
+## 3.12 更多实战模式
+
+特殊场景（临时对接第三方 X/Y、下线清单设计）见 [PATTERNS.md](PATTERNS.md)。
+完整架构说明见 [ARCHITECTURE.md](ARCHITECTURE.md)。

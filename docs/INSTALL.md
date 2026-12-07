@@ -24,7 +24,7 @@ export PATH="$PWD/.bin:$PATH"
 prism doctor
 ```
 
-逐条实测的完整流程见 [QUICKSTART.md](QUICKSTART.md)。
+逐条实测的完整流程见 [USAGE.md](USAGE.md) 第 0 章。
 
 ---
 
