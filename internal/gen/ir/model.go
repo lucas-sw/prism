@@ -37,8 +37,30 @@ type Service struct {
 	Proto string
 	// Codec 是编解码规格。
 	Codec CodecSpec
+	// Cache 是服务级缓存规格（每个服务独占一份实例）。
+	Cache CacheSpec
+	// DB 是服务级数据层规格（未启用时不生成任何 db 接线）。
+	DB DBRef
 	// Routes 是合并后的完整路由表（含经驱动的规范化结果）。
 	Routes []Route
+}
+
+// CacheSpec 是一个服务的缓存装配参数。
+type CacheSpec struct {
+	Enabled    bool
+	Shards     int
+	TTL        time.Duration
+	MaxEntries int
+}
+
+// DBRef 是一个服务的数据层装配参数。
+type DBRef struct {
+	Enabled       bool
+	DSN           string
+	LogSQL        bool
+	SlowThreshold time.Duration
+	BusyTimeout   time.Duration
+	MaxReadConns  int
 }
 
 // Role 是服务角色。

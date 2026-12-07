@@ -217,6 +217,13 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("\t}")
 	g.L("")
 	g.L("\timpl := %s.New()", svcPkg)
+	if svc.DB.Enabled {
+		// 数据层由契约 [db].enabled 打开；未启用的工程不生成这段，也不 import pkg/db。
+		g.L("\tif err := impl.Logic.Store.Open(ctx); err != nil {")
+		g.L("\t\treturn fmt.Errorf(%s, err)", quote("open db "+svc.Name+": %w"))
+		g.L("\t}")
+		g.L("\tdefer func() { _ = impl.Logic.Store.Close() }()")
+	}
 	g.L("")
 	g.L("\tbp := assembly.Blueprint{")
 	g.L("\t\tProtocol:  Protocol{},")

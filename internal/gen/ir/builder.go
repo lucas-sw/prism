@@ -132,6 +132,39 @@ func normalize(raw *RawService) (Service, error) {
 		Codec:     CodecSpec{Type: codecName, Options: raw.CodecOpts},
 	}
 
+	// 服务级 cache / db：1 个 TOML = 1 个服务，天然按服务装配。
+	cacheTTL, err := parseDur(raw.Cache.TTL, 0)
+	if err != nil {
+		return Service{}, fmt.Errorf("[ir:cache] %s: %w", rel(raw.Source), err)
+	}
+	svc.Cache = CacheSpec{
+		Enabled:    raw.Cache.Enabled,
+		Shards:     raw.Cache.Shards,
+		TTL:        cacheTTL,
+		MaxEntries: raw.Cache.MaxEntries,
+	}
+
+	slow, err := parseDur(raw.DB.SlowThreshold, 200*time.Millisecond)
+	if err != nil {
+		return Service{}, fmt.Errorf("[ir:db] %s: slow_threshold: %w", rel(raw.Source), err)
+	}
+	busy, err := parseDur(raw.DB.BusyTimeout, 5*time.Second)
+	if err != nil {
+		return Service{}, fmt.Errorf("[ir:db] %s: busy_timeout: %w", rel(raw.Source), err)
+	}
+	dsn := raw.DB.DSN
+	if dsn == "" && raw.DB.Enabled {
+		dsn = "data/" + name + ".db"
+	}
+	svc.DB = DBRef{
+		Enabled:       raw.DB.Enabled,
+		DSN:           dsn,
+		LogSQL:        raw.DB.LogSQL,
+		SlowThreshold: slow,
+		BusyTimeout:   busy,
+		MaxReadConns:  raw.DB.MaxReadConns,
+	}
+
 	for i, r := range raw.Routes {
 		route, err := normalizeRoute(raw.Source, i, r)
 		if err != nil {

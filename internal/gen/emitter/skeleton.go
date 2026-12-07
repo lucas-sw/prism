@@ -2,6 +2,7 @@ package emitter
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/lucas-sw/prism/internal/gen/codec"
 	"github.com/lucas-sw/prism/internal/gen/ir"
@@ -190,18 +191,84 @@ func emitStore(svc ir.Service) ([]byte, error) {
 	g := goFile(svc.Name)
 	cachePkg := g.Use("github.com/lucas-sw/prism/pkg/cache")
 
+	// 缓存参数来自契约 [cache]；未写的项用框架默认值。
+	var copt []string
+	if svc.Cache.Shards > 0 {
+		copt = append(copt, fmt.Sprintf("%s.WithShards(%d)", cachePkg, svc.Cache.Shards))
+	}
+	if svc.Cache.TTL > 0 {
+		copt = append(copt, fmt.Sprintf("%s.WithTTL(%d)", cachePkg, int64(svc.Cache.TTL)))
+	}
+	if svc.Cache.MaxEntries > 0 {
+		copt = append(copt, fmt.Sprintf("%s.WithMaxEntries(%d)", cachePkg, svc.Cache.MaxEntries))
+	}
+
 	g.L("// Store 是本服务独占的数据访问层：每个服务一份实例，互不共享。")
 	g.L("//")
-	g.L("// Cache 用框架的 pkg/cache（分片锁 + TTL + 惰性过期）。")
-	g.L("// 跨服务取数请走 p.<Service>，不要 import 其他 services 包。")
+	g.L("// 参数来自契约里的 [cache] / [db]，改契约重新 gen 即可，不用改这里。")
 	g.L("type Store struct {")
 	g.L("\tCache *%s.Store", cachePkg)
+	if svc.DB.Enabled {
+		dbPkg := g.Use("github.com/lucas-sw/prism/pkg/db")
+		g.L("\tDB    *%s.DB", dbPkg)
+	}
 	g.L("}")
 	g.L("")
 	g.L("// NewStore 构造本服务的数据访问层。")
 	g.L("func NewStore() *Store {")
-	g.L("\treturn &Store{Cache: %s.New()}", cachePkg)
+	g.L("\treturn &Store{Cache: %s.New(%s)}", cachePkg, strings.Join(copt, ", "))
 	g.L("}")
+
+	if svc.DB.Enabled {
+		dbPkg := g.Use("github.com/lucas-sw/prism/pkg/db")
+		g.Use("context")
+		g.Use("fmt")
+		g.Use("os")
+		g.Use("path/filepath")
+
+		var dopt []string
+		if svc.DB.LogSQL {
+			dopt = append(dopt, dbPkg+".WithLogSQL(true)")
+		}
+		if svc.DB.SlowThreshold > 0 {
+			dopt = append(dopt, fmt.Sprintf("%s.WithSlowThreshold(%d)", dbPkg, int64(svc.DB.SlowThreshold)))
+		}
+		if svc.DB.BusyTimeout > 0 {
+			dopt = append(dopt, fmt.Sprintf("%s.WithBusyTimeout(%d)", dbPkg, int64(svc.DB.BusyTimeout)))
+		}
+		if svc.DB.MaxReadConns > 0 {
+			dopt = append(dopt, fmt.Sprintf("%s.WithMaxReadConns(%d)", dbPkg, svc.DB.MaxReadConns))
+		}
+
+		g.L("")
+		g.L("// Open 打开本服务独占的数据库（契约 [db].enabled = true 时生成）。")
+		g.L("func (s *Store) Open(ctx context.Context) error {")
+		g.L("\tif s.DB != nil {")
+		g.L("\t\treturn nil")
+		g.L("\t}")
+		g.L("\t_ = ctx")
+		g.L("\tif dir := filepath.Dir(%s); dir != \".\" {", quote(svc.DB.DSN))
+		g.L("\t\tif err := os.MkdirAll(dir, 0o755); err != nil {")
+		g.L("\t\t\treturn fmt.Errorf(%s, err)", quote("create db dir: %w"))
+		g.L("\t\t}")
+		g.L("\t}")
+		g.L("\td, err := %s.Open(%s%s)", dbPkg, quote(svc.DB.DSN), prefixComma(dopt))
+		g.L("\tif err != nil {")
+		g.L("\t\treturn fmt.Errorf(%s, err)", quote("open db: %w"))
+		g.L("\t}")
+		g.L("\ts.DB = d")
+		g.L("\treturn nil")
+		g.L("}")
+		g.L("")
+		g.L("// Close 关闭数据库。")
+		g.L("func (s *Store) Close() error {")
+		g.L("\tif s.DB == nil {")
+		g.L("\t\treturn nil")
+		g.L("\t}")
+		g.L("\treturn s.DB.Close()")
+		g.L("}")
+	}
+
 	g.L("")
 	g.L("// Save 写入一个键（示例：替换为真实业务）。")
 	g.L("func (s *Store) Save(key, value string) { s.Cache.SetString(key, value) }")
@@ -209,6 +276,14 @@ func emitStore(svc ir.Service) ([]byte, error) {
 	g.L("// Load 读取一个键。")
 	g.L("func (s *Store) Load(key string) (string, bool) { return s.Cache.GetString(key) }")
 	return g.Bytes()
+}
+
+// prefixComma 把参数列表拼成 ", a, b" 形式（为空时返回空串）。
+func prefixComma(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	return ", " + strings.Join(args, ", ")
 }
 
 // echoPair 是请求字段 → 响应同名字段。

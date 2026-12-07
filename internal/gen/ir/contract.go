@@ -27,6 +27,8 @@ type RawService struct {
 	Proto     string
 	CodecName string
 	CodecOpts map[string]any
+	Cache     cacheRaw
+	DB        dbRaw
 	Routes    []RawRoute
 	UsedSpec  string
 }
@@ -52,6 +54,24 @@ type RawRoute struct {
 	Interval string
 }
 
+// cacheRaw 是 [cache] 的 TOML 形态（服务级）。
+type cacheRaw struct {
+	Enabled    bool   `toml:"enabled"`
+	Shards     int    `toml:"shards"`
+	TTL        string `toml:"ttl"`
+	MaxEntries int    `toml:"max_entries"`
+}
+
+// dbRaw 是 [db] 的 TOML 形态（服务级）。
+type dbRaw struct {
+	Enabled       bool   `toml:"enabled"`
+	DSN           string `toml:"dsn"`
+	LogSQL        bool   `toml:"log_sql"`
+	SlowThreshold string `toml:"slow_threshold"`
+	BusyTimeout   string `toml:"busy_timeout"`
+	MaxReadConns  int    `toml:"max_read_conns"`
+}
+
 // routeRaw 是 [[route]] 的 TOML 形态。
 type routeRaw struct {
 	From     string `toml:"from"`
@@ -60,7 +80,6 @@ type routeRaw struct {
 	Resp     string `toml:"resp"`
 	Cmd      any    `toml:"req_cmd"`
 	RespCmd  any    `toml:"resp_cmd"`
-	Seq      string `toml:"seq"`
 	Bind     string `toml:"bind"`
 	Interval string `toml:"interval"`
 }
@@ -75,6 +94,8 @@ type fileRaw struct {
 	Timeout   string     `toml:"timeout"`
 	Proto     string     `toml:"proto"`
 	Codec     any        `toml:"codec"`
+	Cache     cacheRaw   `toml:"cache"`
+	DB        dbRaw      `toml:"db"`
 	Route     []routeRaw `toml:"route"`
 }
 
@@ -104,6 +125,8 @@ func ParseService(path string) (*RawService, error) {
 		Reconnect: raw.Reconnect,
 		Timeout:   raw.Timeout,
 		Proto:     raw.Proto,
+		Cache:     raw.Cache,
+		DB:        raw.DB,
 	}
 
 	if raw.Use != "" {
@@ -189,14 +212,14 @@ func decodeFile(path string) (*fileRaw, error) {
 			continue
 		}
 		if strings.HasPrefix(name, "route.") {
-			return nil, fmt.Errorf("[contract:route] %s: 未知路由键 %q -> Hint: [[route]] 支持 from/req/resp/req_cmd/resp_cmd/name/seq/bind/interval",
+			return nil, fmt.Errorf("[contract:route] %s: 未知路由键 %q -> Hint: [[route]] 支持 from/req/resp/req_cmd/resp_cmd/name/bind/interval",
 				rel(path), name)
 		}
 		keys = append(keys, name)
 	}
 	if len(keys) > 0 {
 		sort.Strings(keys)
-		return nil, fmt.Errorf("[contract:parse] %s: 未知顶层键 %v -> Hint: 可用键为 name/use/listen/dial/reconnect/timeout/proto/codec/seq/route",
+		return nil, fmt.Errorf("[contract:parse] %s: 未知顶层键 %v -> Hint: 可用键为 name/use/listen/dial/reconnect/timeout/proto/codec/route",
 			rel(path), keys)
 	}
 	return &raw, nil
