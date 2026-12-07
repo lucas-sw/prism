@@ -29,18 +29,23 @@ func generate(root string, verbose bool) error {
 		}
 	}
 
-	// ② 跨服契约感知：apps/<svc>/api/*.go 中是否存在 type API interface
+	// ② 四层目录：apps/<app>/{controller/<group>,service/<group>,api.go,app_gen.go}
+	if err := genAppLayers(proj, verbose); err != nil {
+		return err
+	}
+
+	// ③ 跨服契约感知：apps/<svc>/api/*.go 中是否存在 type API interface
 	apiSet, err := detectCrossServiceAPIs(proj)
 	if err != nil {
 		return err
 	}
 
-	// ③ 装配层（100% 生成）：internal/gen/{p,app}
+	// ④ 装配层（100% 生成）：internal/gen/{p,app}
 	if err := writeNamespace(proj, apiSet); err != nil {
 		return err
 	}
 
-	// ④ 脚手架补全（仅首次）：main.go / internal/common / apps/*/app.go / controller
+	// ⑤ 脚手架补全（仅首次）：main.go / internal/common / apps/*/app.go / controller
 	if err := ensureScaffold(proj); err != nil {
 		return err
 	}
@@ -49,7 +54,7 @@ func generate(root string, verbose bool) error {
 	}
 	warnOrphanApps(proj)
 
-	// ⑤ 隔离红线
+	// ⑥ 隔离红线
 	violations, err := checkIsolation(proj.Root)
 	if err != nil {
 		return err
@@ -163,6 +168,11 @@ func runProtoc(proj *Project, p Proto) (string, error) {
 type pluginArgs struct {
 	Descriptor, Config, Role, Out, APIPkg, APIFile string
 	MsgImport, MsgAlias                            string
+	// Layers 模式：生成四层目录到 Out。
+	Layers      bool
+	AppName     string
+	AppPackage  string
+	ProtoImport string
 }
 
 // runPlugin 调用 protoc-gen-prism。
@@ -183,6 +193,9 @@ func runPlugin(proj *Project, a pluginArgs) error {
 	}
 	if a.MsgImport != "" {
 		args = append(args, "-api-msg-import="+a.MsgImport, "-api-msg-alias="+a.MsgAlias)
+	}
+	if a.Layers {
+		args = append(args, "-layers", "-app="+a.AppName, "-proto-import="+a.ProtoImport)
 	}
 	return runCmd(plugin, args...)
 }
@@ -228,4 +241,62 @@ func warnOrphanApps(proj *Project) {
 			fmt.Fprintf(os.Stderr, "⚠ 服务 %s 已不在工程中，保留 apps/%s 未删除\n", e.Name(), e.Name())
 		}
 	}
+}
+
+// genAppLayers 为每个服务生成四层目录。
+func genAppLayers(proj *Project, verbose bool) error {
+	for _, s := range sortedServices(proj) {
+		var pr Proto
+		found := false
+		for _, p := range proj.Protos {
+			if p.Name == s.Proto {
+				pr, found = p, true
+				break
+			}
+		}
+		if !found {
+			continue
+		}
+		descPath, err := runProtoc(proj, pr)
+		if err != nil {
+			return err
+		}
+		err = runPlugin(proj, pluginArgs{
+			Descriptor:  descPath,
+			Config:      pr.TOMLFile,
+			Role:        s.Role,
+			Out:         filepath.Join(proj.Root, "apps", s.Name),
+			Layers:      true,
+			AppName:     s.Name,
+			AppPackage:  appPkgName(filepath.Join(proj.Root, "apps", s.Name), s.Name),
+			ProtoImport: proj.Module + "/apps/" + pr.Name + "/proto",
+		})
+		_ = os.Remove(descPath)
+		if err != nil {
+			return fmt.Errorf("%s: 四层生成: %w", s.Name, err)
+		}
+		if verbose {
+			fmt.Printf("[prism] layers %s(%s) -> apps/%s\n", s.Name, s.Role, s.Name)
+		}
+	}
+	return nil
+}
+
+// appPkgName 取 app.go 中已有的 package 声明，保证生成文件与装配壳同包。
+// app.go 缺失或未声明时回退到目录名的合法化形式。
+func appPkgName(appDir, fallback string) string {
+	data, err := os.ReadFile(filepath.Join(appDir, "app.go"))
+	if err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "package ") {
+				if name := strings.TrimSpace(strings.TrimPrefix(line, "package ")); name != "" {
+					return name
+				}
+			}
+		}
+	}
+	s := strings.ToLower(fallback)
+	s = strings.ReplaceAll(s, "_", "")
+	return strings.ReplaceAll(s, "-", "")
 }

@@ -19,6 +19,10 @@ func main() {
 	apiMsgImport := flag.String("api-msg-import", "", "derived role: import path of the base protocol message package")
 	apiMsgAlias := flag.String("api-msg-alias", "", "derived role: package alias of the base protocol message package")
 	verbose := flag.Bool("v", false, "print every file action")
+	layers := flag.Bool("layers", false, "generate four-layer layout: controller/<group>, service/<group>, api.go, app_gen.go")
+	app := flag.String("app", "", "app directory name for -layers mode")
+	appPkg := flag.String("app-package", "", "Go package name for -layers mode (defaults to sanitized -app)")
+	protoImport := flag.String("proto-import", "", "import path of generated protocol package for -layers mode")
 	flag.Parse()
 
 	if *descriptor == "" {
@@ -32,6 +36,10 @@ func main() {
 		OutDir:         *out,
 		Module:         *module,
 		APIOnly:        *apiOnly,
+		Layers:         *layers,
+		AppName:        *app,
+		AppPackage:     *appPkg,
+		ProtoImport:    *protoImport,
 		APIPackage:     *apiPkg,
 		APIFile:        *apiFile,
 		APIMsgImport:   *apiMsgImport,

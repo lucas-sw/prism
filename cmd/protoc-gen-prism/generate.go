@@ -21,6 +21,12 @@ type GenOptions struct {
 
 	// APIOnly 只生成协议胶水，合并为单个 <APIFile>，供「目录即服务」架构使用。
 	APIOnly bool
+	// Layers 启用四层目录生成：controller/<group>、service/<group>、api.go、app_gen.go。
+	// AppName 是目标 app 包名（apps/<AppName>/），ProtoImport 是协议产物包的 import 路径。
+	Layers      bool
+	AppName     string // 目录名（apps/<AppName>），用于拼 import 路径
+	AppPackage  string // Go 包名，可能与目录名不同（如 ogcp_backup -> ogcpbackup）
+	ProtoImport string
 	// APIPackage 是合并后文件的 package 名，如 "ceisapi"。
 	APIPackage string
 	// APIFile 是合并后的文件名，默认 prism.pb.go。
@@ -104,6 +110,9 @@ func RunGenWith(opts GenOptions) error {
 	module := moduleOverride
 	if module == "" {
 		module = projectModule(p)
+	}
+	if opts.Layers {
+		return genLayers(p, roles, outDir, opts, verbose)
 	}
 	if opts.APIOnly {
 		return genAPIOnly(p, roles, outDir, opts, verbose)
