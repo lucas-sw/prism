@@ -150,14 +150,13 @@ func requireProto3(syntax string) error {
 
 // knownKeys 是各 TOML 段允许的键集合，用于给出拼写建议。
 var knownKeys = map[string][]string{
-	"":         {"prism", "service", "protocol", "log", "cache", "db", "command"},
-	"prism":    {"roles", "framing", "name", "addr", "client_id", "reconnect", "timeout", "log_level", "ui_addr", "client", "server"},
-	"service":  {"name", "role", "addr"},
-	"protocol": {"framing", "timeout"},
-	"log":      {"level"},
-	"cache":    {"enabled", "shards", "default_ttl", "max_entries"},
-	"db":       {"enabled", "ddl_dir"},
-	"command":  {"group", "initiator", "req_cmd", "req_msg", "resp_cmd", "resp_msg", "no_reply", "bind_field", "seq_field", "periodic"},
+	"": {"prism", "service", "protocol", "log", "cache", "db", "command"},
+	// 生成期只认影响代码生成的键；运行期参数放工程根 prism.toml。
+	"prism":   {"roles", "framing"},
+	"service": {"role", "addr"},
+	"cache":   {"enabled"},
+	"db":      {"enabled", "ddl_dir"},
+	"command": {"group", "initiator", "req_cmd", "req_msg", "resp_cmd", "resp_msg", "no_reply", "bind_field", "seq_field", "periodic"},
 }
 
 // suggestKey 在候选集中找与输入最接近的键（编辑距离 <= 2）。

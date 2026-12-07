@@ -1,33 +1,22 @@
-# {{.Name}} 服务契约：role + 路由 + 可选缓存
+# {{.Name}} 服务契约：只写生成期声明。
+#
+# 端口、重连、日志等运行期参数不在这里写，
+# 统一在工程根 prism.toml 的 [services.{{.Name}}] 下配置。
 [prism]
 roles   = ["{{.Role}}"]
 framing = "cmd16"
-name    = "{{.Pkg}}"
 
 [service]
-name = "{{.Name}}"
 role = "{{.Role}}"
 addr = "{{.Addr}}"
-{{- if .Client}}
-client_id = "{{.Name}}-001"
-reconnect = "1s"
-{{- end}}
-
-[protocol]
-framing = "cmd16"
-timeout = 5
-
-[log]
-level = "info"
 {{- if .Cache}}
 
+# 启用后生成本地 cache 层；分片数/TTL/上限在根 prism.toml 的 [cache] 配置。
 [cache]
 enabled = true
-default_ttl = "10m"
-max_entries = 10000
 {{- end}}
 
-# 登录：client_id 绑定为连接身份
+# 登录：client_id 绑定为连接身份（server 端必需）
 [[command]]
 group      = "session"
 initiator  = "client"

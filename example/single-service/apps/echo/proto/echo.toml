@@ -2,19 +2,10 @@
 [prism]
 roles   = ["server"]
 framing = "cmd16"
-name    = "echo"
 
 [service]
-name = "echo"
 role = "server"
 addr = "127.0.0.1:19400"
-
-[protocol]
-framing = "cmd16"
-timeout = 5
-
-[log]
-level = "warn"
 
 [[command]]
 group      = "session"

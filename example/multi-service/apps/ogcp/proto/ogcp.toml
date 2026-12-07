@@ -2,21 +2,10 @@
 [prism]
 roles   = ["client"]
 framing = "cmd16"
-name    = "ogcp"
 
 [service]
-name = "ogcp"
 role = "client"
 addr = "127.0.0.1:19200"
-client_id = "ogcp-001"
-reconnect = "100ms"
-
-[protocol]
-framing = "cmd16"
-timeout = 5
-
-[log]
-level = "warn"
 
 [[command]]
 group      = "session"

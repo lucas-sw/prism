@@ -44,19 +44,9 @@ type Command struct {
 	IsReply  bool
 }
 
-type roleRuntime struct {
-	Name      string `toml:"name"`
-	Addr      string `toml:"addr"`
-	ClientID  string `toml:"client_id"`
-	Reconnect string `toml:"reconnect"`
-	Timeout   int    `toml:"timeout"`
-	LogLevel  string `toml:"log_level"`
-	UIAddr    string `toml:"ui_addr"`
-}
-
 // isRuntimeKey 判断该键是否属于运行时段（由 pkg/assembly 消费）。
 func isRuntimeKey(k string) bool {
-	for _, p := range []string{"service", "protocol", "log", "ui", "cache", "db"} {
+	for _, p := range []string{"service", "protocol", "log", "ui"} {
 		if k == p || strings.HasPrefix(k, p+".") {
 			return true
 		}
@@ -80,19 +70,6 @@ type FieldInfo struct {
 	TypeName string `json:"type_name,omitempty"` // enum / message 的 proto 全名
 	Repeated bool   `json:"repeated"`
 	Number   int32  `json:"number"`
-}
-
-// RuntimeDefaults 是路由表中携带的运行时参数。
-type RuntimeDefaults struct {
-	Name      string
-	Addr      string
-	ClientID  string
-	Reconnect string
-	Timeout   int
-	LogLevel  string
-	UIAddr    string
-	Client    roleRuntime
-	Server    roleRuntime
 }
 
 // EnumValue 是枚举的一项取值。
@@ -120,9 +97,6 @@ type Protocol struct {
 
 	Commands []Command
 	byCode   map[uint32]*Command
-
-	// Runtime 保存 TOML 中的运行时参数，供生成角色配置使用。
-	Runtime RuntimeDefaults
 
 	// Enums 记录枚举名 -> 取值（按声明顺序）。
 	Enums map[string][]EnumValue
@@ -191,29 +165,20 @@ func (p *Protocol) commandsFor(role, direction, group string) []Command {
 // ceis.toml：生成期协议路由表
 // ---------------------------------------------------------------------------
 
+// routeTable 是生成期协议路由表（<svc>.toml）。
+//
+// 只承载「影响代码生成」的键：运行期参数一律放在工程根的 prism.toml，
+// 由生成代码读取，不在协议契约里重复声明。
 type routeTable struct {
 	Prism struct {
 		Roles   []string `toml:"roles"`
 		Framing string   `toml:"framing"`
-		// 运行时参数（可选）：合并到生成的角色配置中
-		Name      string `toml:"name"`
-		Addr      string `toml:"addr"`
-		ClientID  string `toml:"client_id"`
-		Reconnect string `toml:"reconnect"`
-		Timeout   int    `toml:"timeout"`
-		LogLevel  string `toml:"log_level"`
-		UIAddr    string `toml:"ui_addr"`
-		// 角色级运行时覆盖
-		ClientRole roleRuntime `toml:"client"`
-		ServerRole roleRuntime `toml:"server"`
 	} `toml:"prism"`
 	Command []routeConfig `toml:"command"`
-	// Cache 声明是否生成 cache 层；其余属性运行时从 cfg.Cache 读取。
+	// Cache 只声明是否生成 cache 层；分片数/TTL/上限等参数属运行期，
+	// 统一在工程根 prism.toml 的 [cache] 段配置。
 	Cache struct {
-		Enabled    bool   `toml:"enabled"`
-		Shards     int    `toml:"shards"`
-		DefaultTTL string `toml:"default_ttl"`
-		MaxEntries int    `toml:"max_entries"`
+		Enabled bool `toml:"enabled"`
 	} `toml:"cache"`
 	// DB 声明是否生成数据层。pkg/db 尚未落地，启用会在生成期被拒绝。
 	DB struct {
@@ -289,13 +254,7 @@ func buildModel(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*Protocol
 	}
 
 	enums := collectEnums(fd)
-	r := cfg.Prism
 	p := &Protocol{
-		Runtime: RuntimeDefaults{
-			Name: r.Name, Addr: r.Addr, ClientID: r.ClientID, Reconnect: r.Reconnect,
-			Timeout: r.Timeout, LogLevel: r.LogLevel, UIAddr: r.UIAddr,
-			Client: r.ClientRole, Server: r.ServerRole,
-		},
 		Syntax:       fd.GetSyntax(),
 		CacheEnabled: cfg.Cache.Enabled,
 		DBEnabled:    cfg.DB.Enabled,

@@ -2,24 +2,13 @@
 [prism]
 roles   = ["server"]
 framing = "cmd16"
-name    = "ceis"
 
 [service]
-name = "ceis"
 role = "server"
 addr = "127.0.0.1:19100"
 
-[protocol]
-framing = "cmd16"
-timeout = 5
-
-[log]
-level = "warn"
-
 [cache]
 enabled = true
-default_ttl = "10m"
-max_entries = 10000
 
 [[command]]
 group      = "session"
