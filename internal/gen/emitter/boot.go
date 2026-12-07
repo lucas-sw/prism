@@ -192,7 +192,7 @@ func emitBind(p *ir.Project, svc ir.Service) ([]byte, error) {
 // emitRun 生成 run.go：装配与启停。
 func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g := goFile("boot")
-	svcPkg := g.Use(p.Module + "/services/" + svc.Name)
+	svcPkg := g.Use(p.Module + "/services/" + svc.Name + "/handler")
 	pb := ""
 	// 只有「本端就是发起端」时才真的会生成周期任务，否则 pb 无人使用，
 	// 导入会变成 unused（envelope 模式下 server 端曾因此编译失败）。
@@ -221,10 +221,10 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("\timpl := %s.New()", svcPkg)
 	if svc.DB.Enabled {
 		// 数据层由契约 [db].enabled 打开；未启用的工程不生成这段，也不 import pkg/db。
-		g.L("\tif err := impl.Logic.Store.Open(ctx); err != nil {")
+		g.L("\tif err := impl.Store.Open(ctx); err != nil {")
 		g.L("\t\treturn fmt.Errorf(%s, err)", quote("open db "+svc.Name+": %w"))
 		g.L("\t}")
-		g.L("\tdefer func() { _ = impl.Logic.Store.Close() }()")
+		g.L("\tdefer func() { _ = impl.Store.Close() }()")
 	}
 	g.L("")
 	g.L("\tbp := assembly.Blueprint{")
@@ -242,7 +242,7 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	}
 	g.L("\t}")
 	if len(svc.IncomingRoutes()) > 0 {
-		g.L("\tbp.Handlers = Handlers(impl)")
+		g.L("\tbp.Handlers = impl.Handlers()")
 	}
 	if svc.Role == ir.RoleServer {
 		g.L("\tif impl.OnOnline != nil {")

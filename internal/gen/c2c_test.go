@@ -168,43 +168,33 @@ func runOnce(t *testing.T, root string, d time.Duration) string {
 	return buf.String()
 }
 
-// writeLogic 用给定的方法集覆盖服务端 logic.go。
+// writeHandler 用给定的方法集覆盖服务端 handler/default.go。
 //
-// 默认骨架是空实现（保证链路通、不承载业务），因此需要验证「载荷往返」
-// 或「多方法并存」的用例必须自带一份实现。
-func writeLogic(t *testing.T, root, module, svc, methods string) {
+// 默认骨架是空实现（保证链路通），因此需要验证「载荷往返」或
+// 「多方法并存」的用例必须自带一份 handler 实现。
+func writeHandler(t *testing.T, root, module, svc, methods string) {
 	t.Helper()
-	writeFile(t, filepath.Join(root, "services", svc, "logic.go"), `package `+svc+`
+	writeFile(t, filepath.Join(root, "services", svc, "handler", "default.go"), `package handler
 
 import (
-	"context"
-
 	pb "`+module+`/gen/pb/echo"
+	"`+module+`/services/`+svc+`/reqctx"
 )
-
-// Logic 承载业务逻辑。
-type Logic struct{}
-
-// NewLogic 构造业务逻辑。
-func NewLogic() *Logic { return &Logic{} }
 
 `+methods)
 }
 
 // pingEchoMethod 回显请求载荷。
 const pingEchoMethod = `// Ping 回显请求载荷。
-func (l *Logic) Ping(ctx context.Context, req *pb.PingReq) (*pb.PingAns, error) {
-	out := &pb.PingAns{Seq: req.GetSeq(), Msg: req.GetMsg()}
-	return out, nil
+func (h *Handler) Ping(ctx *reqctx.ReqCtx, req *pb.PingReq) (*pb.PingAns, error) {
+	return &pb.PingAns{Seq: req.GetSeq(), Msg: req.GetMsg()}, nil
 }
 `
 
 // loginEmptyMethod 是登录路由的空实现（保持 bind 流程可用）。
 const loginEmptyMethod = `// Login 处理登录请求。
-func (l *Logic) Login(ctx context.Context, req *pb.LoginReq) (*pb.LoginAns, error) {
-	_ = req
-	out := &pb.LoginAns{}
-	return out, nil
+func (h *Handler) Login(ctx *reqctx.ReqCtx, req *pb.LoginReq) (*pb.LoginAns, error) {
+	return &pb.LoginAns{}, nil
 }
 `
 
@@ -271,7 +261,7 @@ interval = "500ms"
 `,
 	}))
 	prepare(t, root, "example.com/c2c16")
-	writeLogic(t, root, "example.com/c2c16", "echo_server", loginEmptyMethod+pingEchoMethod)
+	writeHandler(t, root, "example.com/c2c16", "echo_server", loginEmptyMethod+pingEchoMethod)
 
 	out := runOnce(t, root, 3*time.Second)
 	// R5 运行时守卫：interval=500ms，3 秒内至少调度两次。
@@ -325,7 +315,7 @@ interval = "1s"
 `,
 	}))
 	prepare(t, root, "example.com/c2c32")
-	writeLogic(t, root, "example.com/c2c32", "echo_server", pingEchoMethod)
+	writeHandler(t, root, "example.com/c2c32", "echo_server", pingEchoMethod)
 	out := runOnce(t, root, 3*time.Second)
 	if !strings.Contains(out, `"msg":"reply"`) || !strings.Contains(out, "ping@") {
 		t.Fatalf("cmd32 未跑通:\n%s", out)
@@ -383,7 +373,7 @@ interval = "1s"
 `,
 	}))
 	prepare(t, root, "example.com/c2cenv")
-	writeLogic(t, root, "example.com/c2cenv", "echo_server", pingEchoMethod)
+	writeHandler(t, root, "example.com/c2cenv", "echo_server", pingEchoMethod)
 	out := runOnce(t, root, 3*time.Second)
 	if !strings.Contains(out, `"msg":"reply"`) || !strings.Contains(out, "ping@") {
 		t.Fatalf("envelope 未跑通:\n%s", out)
@@ -430,15 +420,20 @@ interval = "1s"
 		// server 暴露带返回值与无返回值两种方法。
 		"services/echo_server/api.go": `package echo_server
 
+import (
+	"example.com/c2cfa/services/echo_server/service"
+	"example.com/c2cfa/services/echo_server/store"
+)
+
 // API 是服务对外门面。
-type API struct{ impl *Logic }
+type API struct{ svc *service.Service }
 
 // NewAPI 构造对外门面。
-func NewAPI(impl *Logic) *API {
-	if impl == nil {
-		impl = NewLogic()
+func NewAPI(svc *service.Service) *API {
+	if svc == nil {
+		svc = service.New(store.New())
 	}
-	return &API{impl: impl}
+	return &API{svc: svc}
 }
 
 // Version 返回服务版本。
@@ -455,17 +450,19 @@ import (
 	"sync"
 
 	"example.com/c2cfa/gen/p"
+	"example.com/c2cfa/services/echo_client/service"
+	"example.com/c2cfa/services/echo_client/store"
 )
 
 // API 是服务对外门面。
-type API struct{ impl *Logic }
+type API struct{ svc *service.Service }
 
 // NewAPI 构造对外门面。
-func NewAPI(impl *Logic) *API {
-	if impl == nil {
-		impl = NewLogic()
+func NewAPI(svc *service.Service) *API {
+	if svc == nil {
+		svc = service.New(store.New())
 	}
-	return &API{impl: impl}
+	return &API{svc: svc}
 }
 
 // Version 返回服务版本。
@@ -482,8 +479,8 @@ func (a *API) Smoke() string {
 		go func(n int) {
 			defer wg.Done()
 			key := fmt.Sprintf("k%d", n)
-			a.impl.Store.Save(key, "v")
-			_, _ = a.impl.Store.Load(key)
+			a.svc.Store.Save(key, "v")
+			_, _ = a.svc.Store.Load(key)
 		}(i)
 	}
 	wg.Wait()
@@ -595,23 +592,17 @@ interval = "1s"
 	prepare(t, root, "example.com/c2cbool")
 
 	// 业务返回「带失败标记的应答 + 错误」：ok=false 编码为 0 字节。
-	writeFile(t, filepath.Join(root, "services/echo_server/logic.go"), `package echo_server
+	writeFile(t, filepath.Join(root, "services/echo_server/handler/default.go"), `package handler
 
 import (
-	"context"
 	"errors"
 
 	pb "example.com/c2cbool/gen/pb/echo"
+	"example.com/c2cbool/services/echo_server/reqctx"
 )
 
-// Logic 承载业务逻辑。
-type Logic struct{}
-
-// NewLogic 构造业务逻辑。
-func NewLogic() *Logic { return &Logic{} }
-
 // Ping 返回 bool-only 失败应答。
-func (l *Logic) Ping(ctx context.Context, req *pb.PingReq) (*pb.Pong, error) {
+func (h *Handler) Ping(ctx *reqctx.ReqCtx, req *pb.PingReq) (*pb.Pong, error) {
 	return &pb.Pong{Ok: false}, errors.New("device offline")
 }
 `)

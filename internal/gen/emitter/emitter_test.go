@@ -131,10 +131,15 @@ func TestUnarySignature(t *testing.T) {
 	}
 
 	skel := emit(t, emitter.SkeletonEmitter{Descs: descs}, p)
-	handler := skel["services/echo_server/handler.go"]
-	assertParses(t, "handler.go", handler)
-	if !strings.Contains(handler, "func (s *Service) Kick(ctx context.Context, req *pb.KickReq) error") {
-		t.Fatalf("handler.go 单向签名错误:\n%s", handler)
+	h := skel["services/echo_server/handler/default.go"]
+	assertParses(t, "default.go", h)
+	if !strings.Contains(h, "func (h *Handler) Kick(ctx *reqctx.ReqCtx, req *pb.KickReq) error") {
+		t.Fatalf("handler 单向签名错误:\n%s", h)
+	}
+	// service 层拿不到 proto 类型：只收普通参数。
+	sb := skel["services/echo_server/service/default.go"]
+	if strings.Contains(sb, "pb.") {
+		t.Fatalf("service 层不得出现 proto 类型:\n%s", sb)
 	}
 }
 
@@ -270,6 +275,14 @@ func TestCreateIfMissingPolicy(t *testing.T) {
 		t.Fatal("应产出骨架文件")
 	}
 	for _, f := range files {
+		// 注册表/结构体是纯生成物（每次覆盖），业务方法首次生成后不覆盖。
+		generated := strings.HasSuffix(f.Path, "/handler/handler.go") || strings.HasSuffix(f.Path, "/service/service.go")
+		if generated {
+			if f.Policy != emitter.Overwrite {
+				t.Fatalf("%s 的策略应为 Overwrite（注册表须随路由更新），实际 %v", f.Path, f.Policy)
+			}
+			continue
+		}
 		if f.Policy != emitter.CreateIfMissing {
 			t.Fatalf("%s 的策略应为 CreateIfMissing（手写代码不可覆盖），实际 %v", f.Path, f.Policy)
 		}

@@ -87,6 +87,11 @@ func (g *GoFile) L(format string, args ...any) {
 	g.body = append(g.body, fmt.Sprintf(format, args...))
 }
 
+// Raw 追加一段原样文本；Bytes 会整体 gofmt，因此缩进无需精确。
+func (g *GoFile) Raw(text string) {
+	g.body = append(g.body, strings.Split(strings.TrimRight(text, "\n"), "\n")...)
+}
+
 // Block 写入一段多行代码（原样，不缩进）。
 func (g *GoFile) Block(lines ...string) {
 	g.body = append(g.body, lines...)

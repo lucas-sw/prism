@@ -32,12 +32,47 @@ func (e SkeletonEmitter) descFor(svc ir.Service) *codec.ProtoDesc {
 func (e SkeletonEmitter) Emit(p *ir.Project) ([]Artifact, error) {
 	var out []Artifact
 	for _, svc := range sortedService(p) {
-		files, err := e.emitService(p, svc)
+		files, err := e.emitServiceTree(p, svc)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", svc.Name, err)
 		}
 		out = append(out, files...)
 	}
+	return out, nil
+}
+
+// emitServiceTree 生成一个服务的四层骨架。
+func (e SkeletonEmitter) emitServiceTree(p *ir.Project, svc ir.Service) ([]Artifact, error) {
+	dir := "services/" + svc.Name
+
+	store, err := e.emitStorePkg(p, svc)
+	if err != nil {
+		return nil, err
+	}
+	reqctx, err := emitReqCtx(p, svc)
+	if err != nil {
+		return nil, err
+	}
+	api, err := e.emitAPI(p, svc)
+	if err != nil {
+		return nil, err
+	}
+	svcFiles, err := e.emitServicePkg(p, svc)
+	if err != nil {
+		return nil, err
+	}
+	hFiles, err := e.emitHandlerPkg(p, svc)
+	if err != nil {
+		return nil, err
+	}
+
+	out := []Artifact{
+		{Path: dir + "/store/store.go", Content: store, Policy: CreateIfMissing},
+		{Path: dir + "/reqctx/reqctx.go", Content: reqctx, Policy: CreateIfMissing},
+		{Path: dir + "/api.go", Content: api, Policy: CreateIfMissing},
+	}
+	out = append(out, svcFiles...)
+	out = append(out, hFiles...)
 	return out, nil
 }
 
