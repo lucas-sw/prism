@@ -98,7 +98,7 @@ func (e BootEmitter) emitCodecFile(p *ir.Project, svc ir.Service) ([]byte, error
 		return nil, err
 	}
 	g := goFile("boot")
-	pb := g.Use(ProtoModule(p))
+	pb := g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
 	g.Use("google.golang.org/protobuf/proto")
 	g.Use("fmt")
 
@@ -171,7 +171,7 @@ func (e BootEmitter) emitCodecFile(p *ir.Project, svc ir.Service) ([]byte, error
 func emitBind(p *ir.Project, svc ir.Service) ([]byte, error) {
 	r, _ := svc.BindRoute()
 	g := goFile("boot")
-	pb := g.Use(ProtoModule(p))
+	pb := g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
 	g.Use("google.golang.org/protobuf/proto")
 
 	g.L("// LoginCmd 是声明了 bind 的登录命令（来自路由 %s）。", r.Name)
@@ -197,7 +197,7 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	// 只有「本端就是发起端」时才真的会生成周期任务，否则 pb 无人使用，
 	// 导入会变成 unused（envelope 模式下 server 端曾因此编译失败）。
 	if r, hasTask := svc.IntervalRoute(); hasTask && r.From == svc.Role {
-		pb = g.Use(ProtoModule(p))
+		pb = g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
 	}
 	g.Use("github.com/lucas-sw/prism/pkg/assembly")
 	frame := g.UseAs("github.com/lucas-sw/prism/pkg/frame", "pframe")
@@ -484,7 +484,7 @@ func (e BootEmitter) emitHandlers(p *ir.Project, svc ir.Service) ([]byte, bool, 
 	}
 
 	g := goFile("boot")
-	pb := g.Use(ProtoModule(p))
+	pb := g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
 	inter := g.Use("github.com/lucas-sw/prism/pkg/interaction")
 	g.Use("context")
 	g.Use("fmt")
@@ -585,7 +585,7 @@ func (e BootEmitter) emitEnvelope(p *ir.Project, svc ir.Service) ([]byte, bool, 
 	}
 
 	g := goFile("boot")
-	pb := g.Use(ProtoModule(p))
+	pb := g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
 	sess := g.Use("github.com/lucas-sw/prism/pkg/session")
 	g.Use("fmt")
 	g.Use("google.golang.org/protobuf/proto")

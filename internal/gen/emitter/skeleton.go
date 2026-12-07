@@ -75,7 +75,7 @@ func (e SkeletonEmitter) emitHandler(p *ir.Project, svc ir.Service) ([]byte, err
 	pb := ""
 	g.Use("context")
 	if len(incoming) > 0 {
-		pb = g.Use(ProtoModule(p))
+		pb = g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
 	}
 
 	g.L("// Service 是服务 %s 的协议接入实现。", svc.Name)
@@ -153,7 +153,7 @@ func (e SkeletonEmitter) emitLogic(p *ir.Project, svc ir.Service) ([]byte, error
 	pb := ""
 	if len(incoming) > 0 {
 		g.Use("context")
-		pb = g.Use(ProtoModule(p))
+		pb = g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
 	}
 	g.L("// Logic 承载业务逻辑，并持有本服务独占的 Store。")
 	g.L("type Logic struct {")

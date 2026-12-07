@@ -179,7 +179,7 @@ func writeLogic(t *testing.T, root, module, svc, methods string) {
 import (
 	"context"
 
-	pb "`+module+`/gen/pb"
+	pb "`+module+`/gen/pb/echo"
 )
 
 // Logic 承载业务逻辑。
@@ -601,7 +601,7 @@ import (
 	"context"
 	"errors"
 
-	pb "example.com/c2cbool/gen/pb"
+	pb "example.com/c2cbool/gen/pb/echo"
 )
 
 // Logic 承载业务逻辑。
