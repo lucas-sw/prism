@@ -149,3 +149,32 @@ func TestServeErrorResponder(t *testing.T) {
 		t.Fatal("reply_sent 应为 true")
 	}
 }
+
+// TestServeZeroByteReplyWithErr 验证「编码成功但零字节」的应答照样回包。
+//
+// 这是 bool-only 应答的失败态：proto3 把全默认值编码成 0 字节，
+// 框架必须把「没有应答」与「应答是空载荷」区分开 —— 判据是 nil，不是长度。
+func TestServeZeroByteReplyWithErr(t *testing.T) {
+	p := newServePair(t, func(context.Context, session.Frame) ([]byte, error) {
+		// 非 nil 的空切片：等价于 proto.Marshal(&Pong{Ok:false})。
+		return []byte{}, errors.New("device offline")
+	}, nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	got, err := p.cli.Call(ctx, 0x01, []byte("ping"))
+	if err != nil {
+		t.Fatalf("零字节应答不应超时: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("载荷应为空，得到 %x", got)
+	}
+
+	res := p.wait(t)
+	if res.Outcome != "biz_err" {
+		t.Fatalf("outcome = %q, 期望 biz_err", res.Outcome)
+	}
+	if !res.ReplySent {
+		t.Fatal("零字节应答也必须 reply_sent=true")
+	}
+}

@@ -101,7 +101,7 @@ func withPort(t *testing.T, files map[string]string) map[string]string {
 	ports := map[string]int{}
 	out := make(map[string]string, len(files))
 	for k, v := range files {
-		for _, ph := range []string{"PORT_19801", "PORT_19802", "PORT_19803", "PORT_19804"} {
+		for _, ph := range []string{"PORT_19801", "PORT_19802", "PORT_19803", "PORT_19804", "PORT_19805"} {
 			if !strings.Contains(v, ph) {
 				continue
 			}
@@ -502,4 +502,84 @@ func (s *syncBuffer) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.b.String()
+}
+
+// TestC2C_BoolOnlyFailureReplies 验证 bool-only 应答的失败态能真实回包。
+//
+// 协议里应答只有 bool ok = 1：proto3 把 ok=false 编码成 0 字节，
+// 失败与「成功且无数据」在线上长度相同。框架必须以「是否收到应答」区分，
+// 而不是把已编码的应答当成没有应答丢掉（那会让客户端只能超时）。
+func TestC2C_BoolOnlyFailureReplies(t *testing.T) {
+	skipIfNoTools(t)
+	root := newProject(t, "example.com/c2cbool", withPort(t, map[string]string{
+		"proto/echo/echo.proto": `syntax = "proto3";
+package echo;
+
+message PingReq { string msg = 1; }
+
+// bool-only 应答：成功与失败都可能编码成 0 字节
+message Pong { bool ok = 1; }
+`,
+		"proto/echo/echo.server.toml": `
+name   = "echo_server"
+listen = "tcp://127.0.0.1:PORT_19805"
+proto  = "echo.proto"
+
+[[route]]
+from     = "client"
+req      = "PingReq"
+resp     = "Pong"
+req_cmd  = 0x01
+resp_cmd = 0x81
+name     = "Ping"
+`,
+		"proto/echo/echo.client.toml": `
+name = "echo_client"
+dial = "tcp://127.0.0.1:PORT_19805"
+proto = "echo.proto"
+
+[[route]]
+from = "client"
+req  = "PingReq"
+resp = "Pong"
+req_cmd  = 0x01
+resp_cmd = 0x81
+name = "Ping"
+interval = "1s"
+`,
+	}))
+	prepare(t, root, "example.com/c2cbool")
+
+	// 业务返回「带失败标记的应答 + 错误」：ok=false 编码为 0 字节。
+	writeFile(t, filepath.Join(root, "services/echo_server/logic.go"), `package echo_server
+
+import (
+	"context"
+	"errors"
+
+	pb "example.com/c2cbool/gen/pb"
+)
+
+// Logic 承载业务逻辑。
+type Logic struct{}
+
+// NewLogic 构造业务逻辑。
+func NewLogic() *Logic { return &Logic{} }
+
+// Ping 返回 bool-only 失败应答。
+func (l *Logic) Ping(ctx context.Context, req *pb.PingReq) (*pb.Pong, error) {
+	return &pb.Pong{Ok: false}, errors.New("device offline")
+}
+`)
+
+	out := runOnce(t, root, 4*time.Second)
+	if !strings.Contains(out, `"outcome":"biz_err"`) {
+		t.Fatalf("应记为 biz_err:\n%s", out)
+	}
+	if !strings.Contains(out, `"reply_sent":true`) {
+		t.Fatalf("零字节应答也必须回包:\n%s", out)
+	}
+	if strings.Contains(out, `"task failed"`) {
+		t.Fatalf("客户端不应超时:\n%s", out)
+	}
 }

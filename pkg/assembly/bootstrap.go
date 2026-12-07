@@ -344,8 +344,14 @@ func (r *Runtime) Start(ctx context.Context) error {
 					}
 					c.Base = interaction.WithEnvelopeMeta(c.Base, meta)
 				}
-				if err := pipe.Serve(c); err != nil {
-					return nil, err
+				// handler 返回错误不代表没有应答：业务可以用
+				// (&pb.Res{Ok:false}, err) 表达「带失败标记的应答」。
+				// 因此只要已经编码出 ReplyRaw，就必须把它交给会话层发送。
+				serveErr := pipe.Serve(c)
+				// 用 nil 判断「没有编码出应答」，不能用 len==0：
+				// bool-only 应答的失败态正好是「编码成功但零字节」。
+				if serveErr != nil && c.ReplyRaw == nil {
+					return nil, serveErr
 				}
 				if cmd == r.bp.LoginCmd && c.Err == nil {
 					// 身份来源优先级：入站帧（可读信封） > 业务消息字段。
@@ -374,7 +380,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 						})
 					}
 				}
-				return c.ReplyRaw, nil
+				return c.ReplyRaw, serveErr
 			}
 		}
 		return m
