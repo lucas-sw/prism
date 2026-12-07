@@ -57,58 +57,80 @@ func envelopeFields(f envelopeFieldMap) []envelopeFieldSpec {
 // message 为空表示不启用信封，此时其余键必须留空——
 // 半配置状态最容易出错，直接在生成期拦住。
 func validateEnvelope(ec envelopeConfig, msgs map[string]*descriptorpb.DescriptorProto) (envelopeConfig, error) {
-	// 二进制头模式走另一条校验路径（binaryheader.go），此处直接放行。
+	// 二进制头模式走另一条校验路径（binaryheader.go）。
+	if len(ec.BinaryHeader) > 0 || ec.Message == "" {
+		return validateEnvelopeDisabled(ec)
+	}
+
+	md, err := lookupEnvelopeMessage(ec.Message, msgs)
+	if err != nil {
+		return ec, err
+	}
+	if ec, err = normalizePayloadKind(ec); err != nil {
+		return ec, err
+	}
+	if ec, err = validateEnvelopeFields(ec, md, msgs); err != nil {
+		return ec, err
+	}
+	if err := validatePayload(ec, md, msgs); err != nil {
+		return ec, err
+	}
+	return ec, nil
+}
+
+// validateEnvelopeDisabled 处理未启用信封的情况：其余键必须留空。
+func validateEnvelopeDisabled(ec envelopeConfig) (envelopeConfig, error) {
 	if len(ec.BinaryHeader) > 0 {
 		return ec, nil
 	}
-	if ec.Message == "" {
-		if ec.RespCmdMask != 0 || ec.PayloadKind != "" || hasAnyEnvelopeField(ec.Fields) {
-			return ec, fmt.Errorf(
-				"[gen:envelope] [envelope] 段缺少 message 却设置了其他键 -> Hint: 要么补上 message = \"Packet\"，要么整段删除")
+	if ec.RespCmdMask != 0 || ec.PayloadKind != "" || hasAnyEnvelopeField(ec.Fields) {
+		return ec, fmt.Errorf(
+			"[gen:envelope] [envelope] 段缺少 message 却设置了其他键 -> Hint: 要么补上 message = \"Packet\"，要么整段删除")
+	}
+	return ec, nil
+}
+
+// lookupEnvelopeMessage 在 descriptor 中查找信封消息。
+func lookupEnvelopeMessage(name string, msgs map[string]*descriptorpb.DescriptorProto) (*descriptorpb.DescriptorProto, error) {
+	md, ok := msgs[name]
+	if !ok {
+		return nil, fmt.Errorf(
+			"[gen:envelope] 在 proto 中找不到信封消息 %q -> Hint: 确认消息名与大小写，或用 message = \"<Packet 的实际名字>\"", name)
+	}
+	return md, nil
+}
+
+// normalizePayloadKind 补全并校验载荷形态。
+func normalizePayloadKind(ec envelopeConfig) (envelopeConfig, error) {
+	if ec.PayloadKind == "" {
+		// 未声明时按 payload 字段是否存在推断，保持既有配置可用。
+		if ec.Fields.Payload == "" {
+			ec.PayloadKind = payloadNone
+		} else {
+			ec.PayloadKind = payloadBytes
 		}
+	}
+	switch ec.PayloadKind {
+	case payloadBytes, payloadMessage, payloadOneof, payloadNone:
 		return ec, nil
 	}
+	return ec, fmt.Errorf(
+		"[gen:envelope] payload_kind = %q 无效 -> Hint: 取值 bytes（默认）| message | oneof | none", ec.PayloadKind)
+}
 
-	md, ok := msgs[ec.Message]
-	if !ok {
-		return ec, fmt.Errorf(
-			"[gen:envelope] 在 proto 中找不到信封消息 %q -> Hint: 确认消息名与大小写，或用 message = \"<Packet 的实际名字>\"",
-			ec.Message)
-	}
-
-	kind := ec.PayloadKind
-	if kind == "" {
-		// 未声明时按 payload 字段是否存在推断，保持既有配置继续可用。
-		if ec.Fields.Payload == "" {
-			kind = payloadNone
-		} else {
-			kind = payloadBytes
-		}
-	}
-	switch kind {
-	case payloadBytes, payloadMessage, payloadOneof, payloadNone:
-	default:
-		return ec, fmt.Errorf(
-			"[gen:envelope] payload_kind = %q 无效 -> Hint: 取值 bytes（默认）| message | oneof | none",
-			kind)
-	}
-	ec.PayloadKind = kind
-
-	byName := map[string]*descriptorpb.FieldDescriptorProto{}
-	for _, f := range md.GetField() {
-		byName[f.GetName()] = f
-	}
+// validateEnvelopeFields 校验固定字段，并记录类型供生成器使用。
+func validateEnvelopeFields(ec envelopeConfig, md *descriptorpb.DescriptorProto,
+	msgs map[string]*descriptorpb.DescriptorProto) (envelopeConfig, error) {
 
 	for _, spec := range envelopeFields(ec.Fields) {
-		// code 为可选：DCPS 等协议没有状态码字段。
-		if spec.Name == "" && spec.Kind == kindInt32 {
-			continue
-		}
 		if spec.Name == "" {
+			// code 为可选：DCPS 等协议没有状态码字段。
+			if spec.Kind == kindInt32 {
+				continue
+			}
 			return ec, fmt.Errorf(
 				"[gen:envelope] [envelope.fields] 缺少必需字段 -> Hint: cmd 必需；req_id/src_term_id/dst_term_id 视协议而定；code 可选")
 		}
-		// 支持点分路径：沿 descriptor 逐级解析。
 		path := parseFieldPath(spec.Name)
 		fd, err := resolvePath(ec.Message, md, path, msgs)
 		if err != nil {
@@ -117,27 +139,26 @@ func validateEnvelope(ec envelopeConfig, msgs map[string]*descriptorpb.Descripto
 		if err := checkFieldKind(ec.Message, path.String(), fd, spec.Kind); err != nil {
 			return ec, err
 		}
-		// 记录命令号的实际类型，供生成器插入类型转换。
-		if spec.Kind == kindCmd {
-			ec.CmdKind = typeCategory(fd.GetType())
-			if fd.GetType() == descriptorpb.FieldDescriptorProto_TYPE_ENUM {
-				ec.CmdGoType = goTypeNameFromProto(fd.GetTypeName())
-			}
-		}
-		// 记录关联号的实际类型，供生成器选择 ReqID 还是 ReqIDStr。
-		if spec.Kind == kindReqID {
-			if fd.GetType() == descriptorpb.FieldDescriptorProto_TYPE_STRING {
-				ec.ReqIDKind = kindReqIDString
-			} else {
-				ec.ReqIDKind = "int"
-			}
-		}
-	}
-
-	if err := validatePayload(ec, md, msgs); err != nil {
-		return ec, err
+		recordFieldKind(&ec, spec.Kind, fd)
 	}
 	return ec, nil
+}
+
+// recordFieldKind 记录 cmd/req_id 的实际类型，供生成器插入类型转换。
+func recordFieldKind(ec *envelopeConfig, kind envelopeFieldKind, fd *descriptorpb.FieldDescriptorProto) {
+	switch kind {
+	case kindCmd:
+		ec.CmdKind = typeCategory(fd.GetType())
+		if fd.GetType() == descriptorpb.FieldDescriptorProto_TYPE_ENUM {
+			ec.CmdGoType = goTypeNameFromProto(fd.GetTypeName())
+		}
+	case kindReqID:
+		if fd.GetType() == descriptorpb.FieldDescriptorProto_TYPE_STRING {
+			ec.ReqIDKind = kindReqIDString
+		} else {
+			ec.ReqIDKind = "int"
+		}
+	}
 }
 
 // validatePayload 按载荷形态校验 payload 字段。

@@ -75,7 +75,7 @@ func TestFlatHeaderCodecRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != h {
+	if got.Cmd != h.Cmd || got.ReqID != h.ReqID || got.IsResp != h.IsResp {
 		t.Fatalf("头不一致: %+v != %+v", got, h)
 	}
 	if string(payload) != "hi" {

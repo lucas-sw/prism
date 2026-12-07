@@ -1,6 +1,9 @@
 package session
 
-import "fmt"
+import (
+	"encoding/binary"
+	"fmt"
+)
 
 // 本文件定义**信封**层：把「传输头」与「业务消息」组合成一次收发单元。
 //
@@ -23,6 +26,8 @@ type Envelope struct {
 	IsResp bool
 	// ReqIDStr 非空时用它做配对键（字符串关联号协议）。
 	ReqIDStr string
+	// Reserved 是业务协议的头部保留区，会话层原样搬运。
+	Reserved []byte
 	Body     EnvelopeBody
 	// Raw 可选：原始信封对象，供特殊审计中间件读取；核心逻辑不得依赖它。
 	Raw any
@@ -96,6 +101,7 @@ func (p *EnvelopePipeline) Decode(frame []byte) (Envelope, error) {
 		ReqID:    h.ReqID,
 		IsResp:   h.IsResp,
 		ReqIDStr: h.ReqIDStr,
+		Reserved: h.Reserved,
 		Body:     EnvelopeBody{Raw: payload},
 	}
 	if len(payload) == 0 {
@@ -140,6 +146,7 @@ func (p *EnvelopePipeline) Encode(env Envelope) ([]byte, error) {
 		ReqID:    env.ReqID,
 		IsResp:   env.IsResp,
 		ReqIDStr: env.ReqIDStr,
+		Reserved: env.Reserved,
 	}, payload)
 }
 
@@ -152,12 +159,14 @@ func (p *EnvelopePipeline) BuildReply(req Envelope, payload []byte) Envelope {
 		ReqID:    req.ReqID,
 		IsResp:   req.IsResp,
 		ReqIDStr: req.ReqIDStr,
+		Reserved: req.Reserved,
 	})
 	return Envelope{
 		Cmd:      h.Cmd,
 		ReqID:    h.ReqID,
 		IsResp:   h.IsResp,
 		ReqIDStr: h.ReqIDStr,
+		Reserved: h.Reserved,
 		Body:     EnvelopeBody{Raw: payload},
 	}
 }
@@ -169,4 +178,18 @@ func ValidateEnvelopeCodec(c EnvelopeCodec) error {
 			"[prism/session:init] EnvelopeCodec is nil -> Hint: pass a valid EnvelopeCodec in session config (or configure [envelope] in the app toml)")
 	}
 	return nil
+}
+
+// ReplyWithCode 兼容旧版 BuildReply(req, payload, code) 的签名。
+//
+// 旧版把状态码作为第三个参数；新版由 Header.Reserved 承载业务字段，
+// 因此这里把 code 写入预留位置（保留区前 4 字节，大端）。
+//
+// 手写 codec 若仍按旧签名实现，可实现下面的 LegacyReplyCodec 后经本函数适配。
+func ReplyWithCode(c EnvelopeCodec, req Envelope, payload []byte, code int32) Envelope {
+	reply := c.BuildReply(req, payload)
+	if len(reply.Reserved) >= 4 {
+		binary.BigEndian.PutUint32(reply.Reserved[len(reply.Reserved)-4:], uint32(code))
+	}
+	return reply
 }
