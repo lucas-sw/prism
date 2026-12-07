@@ -100,6 +100,11 @@ type Protocol struct {
 
 	// Enums 记录枚举名 -> 取值（按声明顺序）。
 	Enums map[string][]EnumValue
+
+	// Envelope 是已校验通过的信封配置；Message 为空表示不启用信封适配。
+	Envelope envelopeConfig
+	// Messages 记录 message 名 -> descriptor，供 [envelope] 校验使用。
+	Messages map[string]*descriptorpb.DescriptorProto
 }
 
 func (p *Protocol) byCodeOf(code uint32) *Command {
@@ -185,6 +190,27 @@ type routeTable struct {
 		Enabled bool   `toml:"enabled"`
 		DDLDir  string `toml:"ddl_dir"`
 	} `toml:"db"`
+	// Envelope 是可选的信封适配声明。
+	// Message 非空时生成零反射的 EnvelopeCodec；为空表示使用内置 DefaultHeaderCodec。
+	Envelope envelopeConfig `toml:"envelope"`
+}
+
+// envelopeConfig 是 [envelope] 段。
+type envelopeConfig struct {
+	Message     string           `toml:"message"`
+	RespCmdMask uint32           `toml:"resp_cmd_mask"`
+	Fields      envelopeFieldMap `toml:"fields"`
+}
+
+// envelopeFieldMap 是 [envelope.fields] 段：
+// 描述业务信封（如 protobuf Packet）各字段的实际名称。
+type envelopeFieldMap struct {
+	Cmd       string `toml:"cmd"`
+	ReqID     string `toml:"req_id"`
+	SrcTermID string `toml:"src_term_id"`
+	DstTermID string `toml:"dst_term_id"`
+	Code      string `toml:"code"`
+	Payload   string `toml:"payload"`
 }
 
 type routeConfig struct {
@@ -279,6 +305,8 @@ func buildModel(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*Protocol
 		DBEnabled:    cfg.DB.Enabled,
 		DDLDir:       defaultDDLDir(cfg.DB.DDLDir),
 		Enums:        enums,
+		Messages:     msgs,
+		Envelope:     cfg.Envelope,
 		Source:       fd.GetName(),
 		Roles:        cfg.Prism.Roles,
 		Framing:      cfg.Prism.Framing,

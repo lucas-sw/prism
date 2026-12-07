@@ -3,6 +3,43 @@
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 模块路径 `github.com/lucas-sw/prism`，托管于内网 GitLab。
 
+## [v0.0.4] - 2026-12-07
+
+### 新增
+
+**信封（Envelope）适配层** —— 让 L2/L3 统一处理业务协议自带的报文头，
+同时保持核心与具体协议完全解耦。
+
+- `pkg/session`：新增 `Envelope`、`EnvelopeCodec` 接口、
+  `DefaultHeaderCodec`（21 字节定长头）与 `ValidateEnvelopeCodec`
+- `pkg/interaction`：新增 `EnvelopeMeta`、`WithEnvelopeMeta`、
+  `EnvelopeMetaFrom`、`Context.Meta()`，业务层无需引用信封类型即可读到
+  命令号/关联号/终端 ID
+- TOML 新增可选 `[envelope]` 段（`message` / `resp_cmd_mask` / `[envelope.fields]`）
+- `prism gen` 生成 `apps/<app>/envelope_gen.go`：零反射读写 `pb.Packet`
+- 生成期校验：消息存在、字段名正确、字段类型兼容、不允许半配置
+
+### 兼容性
+
+- 未配置 `[envelope]` 时行为与之前完全一致（写入说明性常量 `envelopeConfigured = false`）
+- 既有 `Frame` / `Egress` / 生成器主链路未改动
+
+## [v0.0.3] - 2026-12-07
+
+### 修复
+
+- **`prism doc web` 的 `/raw/` 路由 Content-Type 错误**：此前一律返回
+  `text/markdown`，导致浏览器把 `architecture.svg` 当纯文本显示。
+  现在按扩展名给出：`.svg` → `image/svg+xml`、`.md` → `text/markdown`。
+- `docs/docdata.go` 的 `go:embed` 加入 `*.svg`，架构图随二进制分发。
+
+### 文档
+
+- 新增 `docs/architecture.svg`：L1–L7 分层栈、横向可选基础设施、
+  一次调用链路、archtest 四条红线。
+- README 中英文新增「架构」章节（架构图 + 七层职责表）与
+  「内置文档服务」章节（用法、三种形态、路由表）。
+
 ## [v0.0.2] - 2026-12-07
 
 ### 新增

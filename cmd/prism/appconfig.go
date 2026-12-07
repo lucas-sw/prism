@@ -33,6 +33,7 @@ type appSpec struct {
 	// 以下为协议级声明，同一 proto 的多份 TOML 应保持一致。
 	Framing  string
 	Commands []commandSpec
+	Envelope envelopeSpec
 }
 
 // commandSpec 是一条命令的声明，字段与既有 [[command]] 语义相同。
@@ -65,8 +66,26 @@ type appConfigFile struct {
 	Group   []struct {
 		Name string `toml:"name"`
 	} `toml:"group"`
-	Prism   prismSection  `toml:"prism"`
-	Command []commandSpec `toml:"command"`
+	Prism    prismSection  `toml:"prism"`
+	Command  []commandSpec `toml:"command"`
+	Envelope envelopeSpec  `toml:"envelope"`
+}
+
+// envelopeSpec 是 [envelope] 段：声明业务信封消息与字段映射。
+type envelopeSpec struct {
+	Message     string         `toml:"message"`
+	RespCmdMask uint32         `toml:"resp_cmd_mask"`
+	Fields      envelopeFields `toml:"fields"`
+}
+
+// envelopeFields 是 [envelope.fields] 段。
+type envelopeFields struct {
+	Cmd       string `toml:"cmd"`
+	ReqID     string `toml:"req_id"`
+	SrcTermID string `toml:"src_term_id"`
+	DstTermID string `toml:"dst_term_id"`
+	Code      string `toml:"code"`
+	Payload   string `toml:"payload"`
 }
 
 // loadAppSpecs 递归读取 configs 目录下全部 *.toml 并解析为 appSpec。
@@ -198,6 +217,7 @@ func loadAppSpec(path string) (appSpec, error) {
 		Groups:   groups,
 		Framing:  f.Prism.Framing,
 		Commands: f.Command,
+		Envelope: f.Envelope,
 	}, nil
 }
 
@@ -604,6 +624,22 @@ func writeRouteTOML(path string, p *Proto, owners []appSpec) error {
 	b.WriteString("]\n")
 	fmt.Fprintf(&b, "framing = %q\n", framing)
 
+	// 信封：任一端声明即生效（同一协议两端应一致）。
+	if ev := pickEnvelope(owners); ev.Message != "" {
+		b.WriteString("\n[envelope]\n")
+		fmt.Fprintf(&b, "message = %q\n", ev.Message)
+		if ev.RespCmdMask != 0 {
+			fmt.Fprintf(&b, "resp_cmd_mask = 0x%02X\n", ev.RespCmdMask)
+		}
+		b.WriteString("\n[envelope.fields]\n")
+		fmt.Fprintf(&b, "cmd = %q\n", ev.Fields.Cmd)
+		fmt.Fprintf(&b, "req_id = %q\n", ev.Fields.ReqID)
+		fmt.Fprintf(&b, "src_term_id = %q\n", ev.Fields.SrcTermID)
+		fmt.Fprintf(&b, "dst_term_id = %q\n", ev.Fields.DstTermID)
+		fmt.Fprintf(&b, "code = %q\n", ev.Fields.Code)
+		fmt.Fprintf(&b, "payload = %q\n", ev.Fields.Payload)
+	}
+
 	// 命令：取各端声明的并集，按 (req_cmd, name) 去重。
 	// 两端是否写成一致由用户负责——框架只保证不丢命令。
 	seen := map[uint32]bool{}
@@ -644,4 +680,17 @@ func protoPkgFor(stem string) string {
 	s = strings.ReplaceAll(s, "-", "")
 	s = strings.ReplaceAll(s, "_", "")
 	return s + "pb"
+}
+
+// pickEnvelope 从各端契约中选出信封声明。
+//
+// 取第一个声明了 message 的端；两端不一致时以先声明的为准，
+// 由 prism config check 负责提示一致性。
+func pickEnvelope(owners []appSpec) envelopeSpec {
+	for _, o := range owners {
+		if o.Envelope.Message != "" {
+			return o.Envelope
+		}
+	}
+	return envelopeSpec{}
 }

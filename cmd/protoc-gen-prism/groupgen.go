@@ -25,7 +25,7 @@ type groupArtifacts struct {
 }
 
 // buildGroupArtifacts 渲染某角色的四层产物。
-func buildGroupArtifacts(p *Protocol, role, appPkg, appImport, protoImport string) *groupArtifacts {
+func buildGroupArtifacts(p *Protocol, role, appPkg, appImport, protoImport, msgImport, msgPkg string) *groupArtifacts {
 	a := &groupArtifacts{
 		Generated: map[string]string{},
 		Skeletons: map[string]string{},
@@ -353,7 +353,24 @@ func genLayers(p *Protocol, roles []string, outDir string, opts GenOptions, verb
 	}
 
 	appImport := opts.Module + "/apps/" + appPkg
-	a := buildGroupArtifacts(p, role, goPkg, appImport, protoImport)
+	msgImport := opts.APIMsgImport
+	if msgImport == "" {
+		msgImport = protoImport
+	}
+	msgPkg := opts.APIMsgAlias
+	if msgPkg == "" {
+		msgPkg = p.PkgName
+	}
+	a := buildGroupArtifacts(p, role, goPkg, appImport, protoImport, msgImport, msgPkg)
+
+	// 信封适配器：配置了 [envelope] 才生成真实 codec，否则生成说明常量。
+	// 消息包的 import 与包名：信封适配器直接读写 pb.Packet，必须指向消息包本身，
+	// 而不是胶水子包。
+	if p.Envelope.Message != "" {
+		a.Generated["envelope_gen.go"] = renderEnvelopeGen(p, goPkg, msgImport, msgPkg)
+	} else {
+		a.Generated["envelope_gen.go"] = renderEnvelopeFallback(goPkg)
+	}
 
 	for _, name := range sortedNames(a.Generated) {
 		if _, err := WriteGenerated(filepath.Join(outDir, name), []byte(a.Generated[name])); err != nil {

@@ -60,6 +60,12 @@ func validate(p *Protocol) error {
 	if err := validateMinimalUnit(p); err != nil {
 		return err
 	}
+	// 信封配置：声明了 message 就必须能在 proto 中找到它，且字段类型兼容。
+	ec, err := validateEnvelope(p.Envelope, p.Messages)
+	if err != nil {
+		return err
+	}
+	p.Envelope = ec
 	return nil
 }
 
@@ -150,13 +156,16 @@ func requireProto3(syntax string) error {
 
 // knownKeys 是各 TOML 段允许的键集合，用于给出拼写建议。
 var knownKeys = map[string][]string{
-	"": {"prism", "service", "protocol", "log", "cache", "db", "command"},
+	"": {"prism", "service", "protocol", "log", "cache", "db", "command", "envelope"},
 	// 生成期只认影响代码生成的键；运行期参数放工程根 prism.toml。
 	"prism":   {"roles", "framing"},
 	"service": {"role", "addr"},
 	"cache":   {"enabled"},
 	"db":      {"enabled", "ddl_dir"},
 	"command": {"group", "initiator", "req_cmd", "req_msg", "resp_cmd", "resp_msg", "no_reply", "bind_field", "seq_field", "periodic"},
+	// 生成期只认影响代码生成的键；运行期参数放工程根 prism.toml。
+	"envelope":        {"message", "resp_cmd_mask", "fields"},
+	"envelope.fields": {"cmd", "req_id", "src_term_id", "dst_term_id", "code", "payload"},
 }
 
 // suggestKey 在候选集中找与输入最接近的键（编辑距离 <= 2）。

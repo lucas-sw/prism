@@ -304,9 +304,8 @@ func genAppLayers(proj *Project, verbose bool) error {
 			// 四层生成的 controller 需要胶水包里的 Cmd* 常量与 Handler 接口；
 			// 双端协议时胶水在子包，故用 ProtoRefOf 的结果。
 			ProtoImport: proj.ProtoRefOf(Service{Name: s.Name, Proto: pr.Name, Role: s.Role}).ImportPath,
-			// 派生实例（--proto）角色可能与基础协议声明相反：
-			// 传 MsgImport 让生成器接受对侧角色，复用基础协议的消息包。
-			MsgImport: msgImportFor(proj, pr, s),
+			// 信封适配器直接读写 pb.Packet，必须 import 消息包本身。
+			MsgImport: protoImportOf(proj, pr),
 			MsgAlias:  pr.PkgName,
 		})
 		_ = os.Remove(descPath)
