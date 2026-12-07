@@ -69,7 +69,13 @@ func emitPGlobal(p *ir.Project) ([]byte, error) {
 		g.L("// %sAPI 是服务 %s 的对外接口。", id, f.Service)
 		g.L("type %sAPI interface {", id)
 		for _, m := range f.Methods {
-			g.L("\t%s(%s) %s", m.Name, m.Params, m.Results)
+			// 多返回值必须加括号：renderFields 产出 "string, bool"，
+			// 直接拼进接口会变成 "M() string, bool" 而语法非法。
+			res := m.Results
+			if strings.Contains(res, ",") {
+				res = "(" + res + ")"
+			}
+			g.L("\t%s(%s) %s", m.Name, m.Params, res)
 		}
 		g.L("}")
 		g.L("")
