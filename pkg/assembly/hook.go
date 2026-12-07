@@ -50,7 +50,6 @@ func (h *slogHook) OnFrame(e interaction.Event) {
 		"cmd", fmt.Sprintf("0x%02X", e.Cmd),
 		"msg_name", e.Msg,
 		"client_id", e.ClientID,
-		"seq", e.Seq,
 		"dur_ms", float64(e.Dur.Microseconds())/1000.0,
 		"outcome", outcome,
 		"err", errStr,

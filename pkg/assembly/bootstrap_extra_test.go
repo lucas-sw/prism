@@ -99,7 +99,7 @@ func TestServerClientRoundTrip(t *testing.T) {
 	if len(peers) != 1 {
 		t.Fatalf("client peers = %d", len(peers))
 	}
-	if _, err := peers[0].Call(ctx, 0x00, 0, []byte("dev")); err != nil {
+	if _, err := peers[0].Call(ctx, 0x00, []byte("dev")); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := srv.To("dev"); !ok {

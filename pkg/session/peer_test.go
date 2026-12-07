@@ -2,7 +2,6 @@ package session_test
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"testing"
 	"time"
@@ -58,68 +57,51 @@ func TestSingleInFlight(t *testing.T) {
 	})
 
 	go func() {
-		_, _ = p.cli.Call(context.Background(), 0x0C, 0, []byte{1})
+		_, _ = p.cli.Call(context.Background(), 0x0C, []byte{1})
 	}()
 	<-entered
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	_, err := p.cli.Call(ctx, 0x0C, 0, []byte{2})
+	_, err := p.cli.Call(ctx, 0x0C, []byte{2})
 	if !errors.Is(err, session.ErrInFlight) {
 		t.Fatalf("second call err = %v, want ErrInFlight", err)
 	}
 	close(release)
 }
 
-// TestPayloadSeqConcurrent 带 seq 命令：按 (应答号, seq) 并发配对。
-func TestPayloadSeqConcurrent(t *testing.T) {
-	p := newPair(t, []uint32{0xCC}, func(*session.Peer) map[uint32]session.HandlerFunc {
+// TestCmd16SingleInFlight 验证 cmd16 无 seq 槽位：同一命令只允许一个在途请求。
+//
+// 这是线格式的事实，不是缺陷：需要并发请使用 cmd32 / envelope。
+func TestCmd16SingleInFlight(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+
+	p := newPair(t, []uint32{0x0C}, func(*session.Peer) map[uint32]session.HandlerFunc {
 		return map[uint32]session.HandlerFunc{
-			0xCC: func(_ context.Context, f session.Frame) ([]byte, error) {
-				time.Sleep(20 * time.Millisecond)
-				return f.Payload, nil // 回显 msgId
+			0x0C: func(_ context.Context, f session.Frame) ([]byte, error) {
+				close(entered)
+				<-release
+				return f.Payload, nil
 			},
 		}
 	})
 
-	extract := func(b []byte) (uint64, bool) { return session.ScanVarintField(b, 1) }
-	for _, cmd := range []uint32{0xCC, 0x4C} {
-		p.cli.SetExtractor(cmd, extract)
-	}
-
-	const n = 4
-	errs := make(chan error, n)
-	for i := 0; i < n; i++ {
-		seq := uint64(i + 1)
-		go func() {
-			req := msgID(seq)
-			reply, err := p.cli.Call(context.Background(), 0xCC, seq, req)
-			if err != nil {
-				errs <- err
-				return
-			}
-			got, ok := session.ScanVarintField(reply, 1)
-			if !ok || got != seq {
-				errs <- errors.New("seq mismatch")
-				return
-			}
-			errs <- nil
-		}()
-	}
-	for i := 0; i < n; i++ {
-		if err := <-errs; err != nil {
-			t.Fatalf("concurrent call: %v", err)
+	go func() {
+		<-entered
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if _, err := p.cli.Call(ctx, 0x0C, []byte{2}); !errors.Is(err, session.ErrInFlight) {
+			t.Errorf("并发请求应返回 ErrInFlight，得到 %v", err)
 		}
-	}
-}
+		close(release)
+	}()
 
-// msgID 手写 protobuf 编码：field 1, varint。
-func msgID(v uint64) []byte {
-	buf := make([]byte, 0, 11)
-	buf = append(buf, 0x08)
-	var tmp [binary.MaxVarintLen64]byte
-	n := binary.PutUvarint(tmp[:], v)
-	return append(buf, tmp[:n]...)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := p.cli.Call(ctx, 0x0C, []byte{1}); err != nil {
+		t.Fatalf("首个请求应成功: %v", err)
+	}
 }
 
 // TestRegistryBindAndTo 验证设备身份绑定与寻址。
@@ -164,7 +146,7 @@ func TestOrderedShutdown(t *testing.T) {
 	})
 
 	go func() {
-		_, _ = p.cli.Call(context.Background(), 0x0C, 0, []byte{1})
+		_, _ = p.cli.Call(context.Background(), 0x0C, []byte{1})
 	}()
 	<-entered
 

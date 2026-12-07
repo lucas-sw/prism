@@ -17,6 +17,10 @@ import (
 type WireCodec interface {
 	// FrameLength 返回帧体头部字节数；头部不足即不可能是合法帧。
 	FrameLength() int
+	// CarriesSeq 声明该格式的头部是否携带关联号。
+	//
+	// false 表示无法并发多路复用：同一命令在同一连接上只允许一个在途请求。
+	CarriesSeq() bool
 	// Decode 从帧体解析命令号、关联号，并返回载荷切片（零拷贝）。
 	Decode(body []byte) (cmd uint32, seq uint32, payload []byte, err error)
 	// Encode 把 (cmd, seq) 与载荷拼成完整帧体。
@@ -31,6 +35,9 @@ type CmdPrefixCodec struct{}
 
 // FrameLength 实现 WireCodec。
 func (CmdPrefixCodec) FrameLength() int { return 1 }
+
+// CarriesSeq 实现 WireCodec：cmd16 的头部没有关联号槽位。
+func (CmdPrefixCodec) CarriesSeq() bool { return false }
 
 // Decode 实现 WireCodec。
 func (CmdPrefixCodec) Decode(body []byte) (uint32, uint32, []byte, error) {
@@ -56,6 +63,9 @@ type FixedHeaderCodec struct{}
 
 // FrameLength 实现 WireCodec。
 func (FixedHeaderCodec) FrameLength() int { return frame.Cmd32HeadLen }
+
+// CarriesSeq 实现 WireCodec：cmd32 的头部携带 4 字节关联号。
+func (FixedHeaderCodec) CarriesSeq() bool { return true }
 
 // Decode 实现 WireCodec。
 func (FixedHeaderCodec) Decode(body []byte) (uint32, uint32, []byte, error) {

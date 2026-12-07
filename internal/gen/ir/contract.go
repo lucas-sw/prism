@@ -27,7 +27,6 @@ type RawService struct {
 	Proto     string
 	CodecName string
 	CodecOpts map[string]any
-	Seq       string
 	Routes    []RawRoute
 	UsedSpec  string
 }
@@ -38,7 +37,6 @@ type RawSpec struct {
 	Proto     string
 	CodecName string
 	CodecOpts map[string]any
-	Seq       string
 	Routes    []RawRoute
 }
 
@@ -50,7 +48,6 @@ type RawRoute struct {
 	RespCmd  any
 	Req      string
 	Resp     string
-	Seq      string
 	Bind     string
 	Interval string
 }
@@ -78,7 +75,6 @@ type fileRaw struct {
 	Timeout   string     `toml:"timeout"`
 	Proto     string     `toml:"proto"`
 	Codec     any        `toml:"codec"`
-	Seq       string     `toml:"seq"`
 	Route     []routeRaw `toml:"route"`
 }
 
@@ -108,7 +104,6 @@ func ParseService(path string) (*RawService, error) {
 		Reconnect: raw.Reconnect,
 		Timeout:   raw.Timeout,
 		Proto:     raw.Proto,
-		Seq:       raw.Seq,
 	}
 
 	if raw.Use != "" {
@@ -122,9 +117,6 @@ func ParseService(path string) (*RawService, error) {
 			svc.Proto = spec.Proto
 		}
 		svc.CodecName, svc.CodecOpts = spec.CodecName, spec.CodecOpts
-		if svc.Seq == "" {
-			svc.Seq = spec.Seq
-		}
 		svc.Routes = append(svc.Routes, spec.Routes...)
 	}
 
@@ -168,7 +160,7 @@ func parseSpec(path string) (*RawSpec, error) {
 		return nil, fmt.Errorf("[contract:use] %s: 被 use 的文件不得声明 dial", rel(path))
 	}
 
-	spec := &RawSpec{Source: path, Proto: raw.Proto, Seq: raw.Seq}
+	spec := &RawSpec{Source: path, Proto: raw.Proto}
 	if raw.Codec != nil {
 		spec.CodecName, spec.CodecOpts = parseCodec(path, raw.Codec)
 	}
@@ -235,7 +227,7 @@ func toRawRoute(path string, i int, raw routeRaw) RawRoute {
 		From: raw.From, Name: raw.Name,
 		Cmd: raw.Cmd, RespCmd: raw.RespCmd,
 		Req: raw.Req, Resp: raw.Resp,
-		Seq: raw.Seq, Bind: raw.Bind, Interval: raw.Interval,
+		Bind: raw.Bind, Interval: raw.Interval,
 	}
 }
 

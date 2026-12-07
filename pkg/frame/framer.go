@@ -14,8 +14,8 @@ var ErrEmptyFrame = errors.New("prism/frame: empty body")
 
 // Framer 在帧体里定位命令号、关联号与载荷起点。
 //
-// seq 是「线上头部自带」的关联号；为 0 表示该格式的关联号不在头部
-// （由业务消息字段承载，见 session.ScanVarintField）。
+// seq 是「线上头部自带」的关联号；为 0 表示该格式的头部没有关联号槽位。
+// 没有槽位的格式（cmd16）不支持并发多路复用：同一命令单在途。
 type Framer interface {
 	Locate(body []byte) (cmd uint32, seq uint32, payloadStart int, err error)
 }

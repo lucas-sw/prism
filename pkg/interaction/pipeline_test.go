@@ -75,7 +75,7 @@ func TestMiddlewareOrder(t *testing.T) {
 		t.Fatalf("hook events = %d", len(hook.events))
 	}
 	e := hook.events[0]
-	if e.Dir != "in" || e.Cmd != 0x01 || e.Seq != 7 || e.ClientID != "dev-1" || e.Msg != "StringValue" || e.Err != nil {
+	if e.Dir != "in" || e.Cmd != 0x01 || e.ClientID != "dev-1" || e.Msg != "StringValue" || e.Err != nil {
 		t.Fatalf("event = %+v", e)
 	}
 }

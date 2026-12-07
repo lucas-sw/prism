@@ -98,8 +98,10 @@ func (e SkeletonEmitter) emitHandler(p *ir.Project, svc ir.Service) ([]byte, err
 			g.L("\treturn s.Logic.%s(ctx, req)", r.Name)
 			g.L("}")
 		} else {
+			// 注释说明回包语义，避免新用户误以为超时是框架问题。
+			g.L("// 注意：返回 (nil, err) 不会向对端回包（对端将等待超时）。")
+			g.L("// 如需返回业务错误码，请返回 (&%s.%s{...}, err)。", pb, r.Resp)
 			g.L("func (s *Service) %s(ctx context.Context, req *%s.%s) (*%s.%s, error) {", r.Name, pb, r.Req, pb, r.Resp)
-			// 默认委托给 Logic，保持骨架开箱即可回显。
 			g.L("\treturn s.Logic.%s(ctx, req)", r.Name)
 			g.L("}")
 		}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"testing"
 	"time"
 
@@ -67,11 +68,10 @@ func TestCmd32CodecRoundTrip(t *testing.T) {
 	}
 }
 
-// TestCmd32OutboundWritesSeq 验证出站封包真的把 seq 写进了头部（此前 write 只写 1 字节 cmd）。
+// TestCmd32OutboundWritesSeq 验证出站封包把会话层分配的 seq 写进头部。
 //
-// 服务端收到请求时，帧头里的 seq 必须等于调用方 Call 传入的 seq。
+// seq 由连接分配（调用方不可见），因此断言「非零且两端一致」而非某个固定值。
 func TestCmd32OutboundWritesSeq(t *testing.T) {
-	const wantSeq = 0x0BADF00D
 	got := make(chan session.Frame, 1)
 
 	_, cli := cmd32Pair(t, map[uint32]uint32{0x10: 0x90}, func(*session.Peer) map[uint32]session.HandlerFunc {
@@ -85,7 +85,7 @@ func TestCmd32OutboundWritesSeq(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := cli.Call(ctx, 0x10, wantSeq, []byte{0xAA, 0xBB}); err != nil {
+	if _, err := cli.Call(ctx, 0x10, []byte{0xAA, 0xBB}); err != nil {
 		t.Fatalf("call: %v", err)
 	}
 
@@ -94,8 +94,8 @@ func TestCmd32OutboundWritesSeq(t *testing.T) {
 		if f.Cmd != 0x10 {
 			t.Fatalf("cmd = 0x%02X", f.Cmd)
 		}
-		if f.Seq != wantSeq {
-			t.Fatalf("seq = 0x%08X, want 0x%08X（出站未把 seq 写进头部）", f.Seq, wantSeq)
+		if f.Seq == 0 {
+			t.Fatal("出站未把 seq 写进头部（seq = 0）")
 		}
 		if !bytes.Equal(f.Payload, []byte{0xAA, 0xBB}) {
 			t.Fatalf("payload = %x", f.Payload)
@@ -105,13 +105,13 @@ func TestCmd32OutboundWritesSeq(t *testing.T) {
 	}
 }
 
-// TestCmd32ConcurrentByHeaderSeq 验证 cmd32 的并发配对靠头部 seq（不依赖载荷字段）。
+// TestCmd32ConcurrentByHeaderSeq 验证 cmd32 的并发配对靠头部 seq（调用方不传 seq）。
 func TestCmd32ConcurrentByHeaderSeq(t *testing.T) {
 	release := make(chan struct{})
 	_, cli := cmd32Pair(t, map[uint32]uint32{0x11: 0x91}, func(*session.Peer) map[uint32]session.HandlerFunc {
 		return map[uint32]session.HandlerFunc{
 			0x11: func(_ context.Context, f session.Frame) ([]byte, error) {
-				// 把 seq 回显进应答，便于断言配对正确。
+				// 把 seq 回显进应答：调用方据此校验「拿到的是自己那条」。
 				<-release
 				out := make([]byte, 4)
 				binary.BigEndian.PutUint32(out, uint32(f.Seq))
@@ -121,34 +121,50 @@ func TestCmd32ConcurrentByHeaderSeq(t *testing.T) {
 	})
 
 	const n = 5
-	for i := 1; i <= n; i++ {
-		go func(seq uint64) {
+	errs := make(chan error, n)
+	seen := make(chan uint32, n)
+	for i := 0; i < n; i++ {
+		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			_, _ = cli.Call(ctx, 0x11, seq, nil)
-		}(uint64(i))
+			b, err := cli.Call(ctx, 0x11, nil)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if len(b) != 4 {
+				errs <- errors.New("short reply")
+				return
+			}
+			seen <- binary.BigEndian.Uint32(b)
+			errs <- nil
+		}()
 	}
 
-	// 让全部请求先注册在途，再统一放行，验证按 seq 精确唤醒。
+	// 让全部请求先注册在途，再统一放行：验证同一时刻多个在途请求互不干扰。
 	time.Sleep(100 * time.Millisecond)
 	close(release)
 
-	// 逐个串行再验一次，确保同一时刻不同 seq 都能配对。
-	for seq := uint64(100); seq < 103; seq++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		b, err := cli.Call(ctx, 0x11, seq, nil)
-		cancel()
-		if err != nil {
-			t.Fatalf("seq=%d call: %v", seq, err)
+	for i := 0; i < n; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent call: %v", err)
 		}
-		if len(b) != 4 || binary.BigEndian.Uint32(b) != uint32(seq) {
-			t.Fatalf("seq=%d reply = %x", seq, b)
+	}
+	close(seen)
+	uniq := map[uint32]bool{}
+	for v := range seen {
+		if v == 0 {
+			t.Fatal("应答的 seq 不应为 0")
 		}
+		if uniq[v] {
+			t.Fatalf("seq 重复: %d", v)
+		}
+		uniq[v] = true
 	}
 }
 
-// TestCmd16PayloadSeqStillWorks 验证引入 WireCodec 后，cmd16 的载荷级流水号提取不受影响。
-func TestCmd16PayloadSeqStillWorks(t *testing.T) {
+// TestCmd16SequentialCalls 验证 cmd16 没有 seq 槽位，但串行请求-应答正常工作。
+func TestCmd16SequentialCalls(t *testing.T) {
 	p := newPair(t, []uint32{0x0C}, func(*session.Peer) map[uint32]session.HandlerFunc {
 		return map[uint32]session.HandlerFunc{
 			0x0C: func(_ context.Context, f session.Frame) ([]byte, error) {
@@ -158,7 +174,7 @@ func TestCmd16PayloadSeqStillWorks(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	reply, err := p.cli.Call(ctx, 0x0C, 0, []byte{0x01})
+	reply, err := p.cli.Call(ctx, 0x0C, []byte{0x01})
 	if err != nil {
 		t.Fatalf("call: %v", err)
 	}

@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/lucas-sw/prism/internal/gen/codec"
-	"github.com/lucas-sw/prism/internal/gen/codegen"
 	"github.com/lucas-sw/prism/internal/gen/ir"
 )
 
@@ -140,22 +139,6 @@ func (e BootEmitter) emitCodecFile(p *ir.Project, svc ir.Service) ([]byte, error
 	g.L("func (Protocol) Encode(cmd uint32, msg proto.Message) ([]byte, error) { return proto.Marshal(msg) }")
 	g.L("")
 
-	g.L("// Seq 返回请求的流水号。")
-	g.L("//")
-	g.L("// cmd32 的关联号在头部、envelope 的在信封里，均由会话层/config 处理；")
-	g.L("// cmd16 需要载荷级提取，由 run.go 注册的 SetExtractor 承担。")
-	g.L("func (Protocol) Seq(cmd uint32, msg proto.Message) uint64 {")
-	if f := seqFieldOf(svc); f != "" {
-		g.L("\tswitch m := msg.(type) {")
-		for _, r := range outgoingWithSeq(svc) {
-			g.L("\tcase *%s.%s:", pb, r.Req)
-			g.L("\t\treturn uint64(m.Get%s())", ir.GoIdent(f))
-		}
-		g.L("\t}")
-	}
-	g.L("\treturn 0")
-	g.L("}")
-	g.L("")
 	g.L("// Framing 返回线格式名。")
 	g.L("func (Protocol) Framing() string { return %s }", quote(svc.Codec.Type))
 
@@ -227,18 +210,6 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 		g.L("\t\tLoginKey:  LoginKey,")
 	}
 	g.L("\t}")
-	if fns := seqExtractors(svc, e.descFor(svc)); len(fns) > 0 {
-		sess := g.UseAs("github.com/lucas-sw/prism/pkg/session", "sess")
-		g.L("\t// 载荷级流水号：cmd16 的帧头不带 seq，由提取器从 protobuf 字段扫描。")
-		g.L("\tbp.SetupPeer = func(peer *%s.Peer) {", sess)
-		for _, fn := range fns {
-			g.L("\t\tpeer.SetExtractor(Cmd%s, func(b []byte) (uint64, bool) { return %s.ScanVarintField(b, %d) })", fn.name, sess, fn.number)
-			if fn.hasResp {
-				g.L("\t\tpeer.SetExtractor(Cmd%sAns, func(b []byte) (uint64, bool) { return %s.ScanVarintField(b, %d) })", fn.name, sess, fn.respNumber)
-			}
-		}
-		g.L("\t}")
-	}
 	if len(svc.IncomingRoutes()) > 0 {
 		g.L("\tbp.Handlers = Handlers(impl)")
 	}
@@ -269,9 +240,6 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 		g.L("\t\t\treq := &%s.%s{", pb, r.Req)
 		for _, f := range stringFields(e.descFor(svc), r.Req) {
 			g.L("\t\t\t\t%s: %s + time.Now().Format(\"15:04:05\"),", ir.GoIdent(f), quote("ping@"))
-		}
-		if f := seqFieldOf(svc); f != "" {
-			g.L("\t\t\t\t%s: uint64(time.Now().Unix()),", ir.GoIdent(f))
 		}
 		g.L("\t\t\t}")
 		g.L("\t\t\treturn req")
@@ -425,73 +393,6 @@ func facadeAlias(name string) string {
 	return "svcapi" + ir.GoIdent(name)
 }
 
-// seqFn 是一条请求的载荷级流水号提取器。
-type seqFn struct {
-	name       string
-	number     int32
-	hasResp    bool
-	respNumber int32
-}
-
-// seqFieldOf 返回服务的全局流水号字段名。
-func seqFieldOf(svc ir.Service) string {
-	if svc.Seq != "" {
-		return svc.Seq
-	}
-	for _, r := range svc.Routes {
-		if r.Seq != "" {
-			return r.Seq
-		}
-	}
-	return ""
-}
-
-// outgoingWithSeq 返回本端发起、且声明了流水号字段的路由。
-func outgoingWithSeq(svc ir.Service) []ir.Route {
-	var out []ir.Route
-	for _, r := range svc.OutgoingRoutes() {
-		if r.Seq != "" && !r.Unary() {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
-// seqExtractors 返回需要注册 SetExtractor 的命令。
-//
-// cmd32 的 seq 在头部、envelope 的信封携带，均不需要载荷级提取。
-func seqExtractors(svc ir.Service, desc *codec.ProtoDesc) []seqFn {
-	if svc.Codec.Type == "cmd32" || svc.Codec.Type == "envelope" || desc == nil {
-		return nil
-	}
-	var out []seqFn
-	for _, r := range svc.Routes {
-		if r.Unary() || r.Seq == "" {
-			continue
-		}
-		md, ok := desc.Messages[r.Req]
-		if !ok {
-			continue
-		}
-		f, ok := md.Field(r.Seq)
-		if !ok {
-			continue
-		}
-		fn := seqFn{name: ir.GoIdent(r.Name), number: f.Number}
-		// 应答里同名字段：接收应答方据此还原等待键。
-		if rmd, ok := desc.Messages[r.Resp]; ok {
-			if rf, ok := rmd.Field(r.Seq); ok {
-				fn.hasResp = true
-				fn.respNumber = rf.Number
-			}
-		}
-		out = append(out, fn)
-	}
-	return out
-}
-
-var _ = codegen.NewGoFile
-
 // stringFields 返回消息里的 string 字段名（用于给示例任务填内容）。
 func stringFields(desc *codec.ProtoDesc, msg string) []string {
 	if desc == nil {
@@ -552,13 +453,13 @@ func (e BootEmitter) emitHandlers(p *ir.Project, svc ir.Service) ([]byte, bool, 
 		if r.Unary() {
 			g.L("\t\treturn h.%s(c.Ctx(), req)", r.Name)
 		} else {
+			// resp 与 err 同时非空时必须回包：业务可能返回带错误码的应答。
 			g.L("\t\tres, err := h.%s(c.Ctx(), req)", r.Name)
+			g.L("\t\tc.Resp = res")
 			g.L("\t\tif err != nil {")
 			g.L("\t\t\tc.Err = err")
-			g.L("\t\t\treturn err")
 			g.L("\t\t}")
-			g.L("\t\tc.Resp = res")
-			g.L("\t\treturn nil")
+			g.L("\t\treturn err")
 		}
 		g.L("\t}")
 	}

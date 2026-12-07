@@ -181,7 +181,7 @@ func TestObserveEndpoint(t *testing.T) {
 	}
 
 	// 观测端点必须消费同一份事件流，否则跨进程面板看不到帧
-	rt.Hook().OnFrame(interaction.Event{Dir: "in", Cmd: 0x10, Msg: "BootNotificationReq", ClientID: "CP-1", Seq: 7})
+	rt.Hook().OnFrame(interaction.Event{Dir: "in", Cmd: 0x10, Msg: "BootNotificationReq", ClientID: "CP-1"})
 	var frames []ObservedFrame
 	get("/api/events", &frames)
 	if len(frames) != 1 || frames[0].Cmd != 0x10 || frames[0].ClientID != "CP-1" {

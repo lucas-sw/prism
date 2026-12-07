@@ -25,10 +25,10 @@ func TestClientConnOfflineReturnsErrOffline(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn := rt.ClientConn()
-	if _, err := conn.Call(context.Background(), 0x01, 1, nil); !errors.Is(err, session.ErrOffline) {
+	if _, err := conn.Call(context.Background(), 0x01, nil); !errors.Is(err, session.ErrOffline) {
 		t.Fatalf("Call 期望 ErrOffline，实际 %v", err)
 	}
-	if err := conn.Send(0x01, 1, nil); !errors.Is(err, session.ErrOffline) {
+	if err := conn.Send(0x01, nil); !errors.Is(err, session.ErrOffline) {
 		t.Fatalf("Send 期望 ErrOffline，实际 %v", err)
 	}
 	if got := conn.ClientID(); got != "ID-1" {
@@ -80,7 +80,7 @@ func TestClientConnSurvivesReconnect(t *testing.T) {
 	_ = cli.Shutdown(context.Background())
 	// Shutdown 之后同一个 conn 视图必须报告离线，而不是残留旧 Peer
 	waitFor(t, 2*time.Second, func() bool {
-		return errors.Is(conn.Send(0x01, 1, nil), session.ErrOffline)
+		return errors.Is(conn.Send(0x01, nil), session.ErrOffline)
 	})
 }
 

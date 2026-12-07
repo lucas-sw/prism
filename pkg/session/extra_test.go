@@ -79,11 +79,11 @@ func TestPeerSendRules(t *testing.T) {
 	p := newPeer(c1, pnet.LengthPrefixWirer{}, pframe.CmdPrefixFramer{}, m)
 
 	// 未声明的命令：既不是请求也没有应答 → ErrNoReply
-	if err := p.Send(0x55, 0, nil); !errors.Is(err, ErrNoReply) {
+	if err := p.Send(0x55, nil); !errors.Is(err, ErrNoReply) {
 		t.Fatalf("Send unknown = %v", err)
 	}
 	_ = p.Close()
-	if err := p.Send(0x00, 0, nil); !errors.Is(err, ErrOffline) {
+	if err := p.Send(0x00, nil); !errors.Is(err, ErrOffline) {
 		t.Fatalf("Send closed = %v", err)
 	}
 }

@@ -38,7 +38,7 @@ type fakeConn struct {
 
 func (f *fakeConn) ClientID() string { return "dev-1" }
 
-func (f *fakeConn) Call(_ context.Context, _ uint32, _ uint64, _ []byte) ([]byte, error) {
+func (f *fakeConn) Call(_ context.Context, _ uint32, _ []byte) ([]byte, error) {
 	n := f.calls.Add(1)
 	if n <= f.failFor {
 		return nil, errors.New("boom")
@@ -46,7 +46,7 @@ func (f *fakeConn) Call(_ context.Context, _ uint32, _ uint64, _ []byte) ([]byte
 	return f.reply, nil
 }
 
-func (f *fakeConn) Send(_ uint32, _ uint64, payload []byte) error {
+func (f *fakeConn) Send(_ uint32, payload []byte) error {
 	f.sends.Add(1)
 	f.sent = append(f.sent, payload)
 	return nil

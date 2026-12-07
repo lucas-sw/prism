@@ -17,7 +17,7 @@ go run .
 ```json
 {"msg":"listen","addr":"127.0.0.1:19700","role":"server"}
 {"msg":"dial","addr":"127.0.0.1:19700","role":"client","client_id":"echo_client-001"}
-{"msg":"reply","resp":"{\"seq\":1796659841,\"msg\":\"ping@00:10:41\"}"}
+{"msg":"reply","msg":{"msg":"ping@00:10:41"}}
 ```
 
 ## 2. 工程目录
@@ -61,7 +61,6 @@ demo/
 |---|---|
 | `proto` | 协议文件，默认同名 `.proto` |
 | `codec` | `cmd16` \| `cmd32` \| `envelope`，默认 `cmd16` |
-| `seq` | 全局默认流水号字段名 |
 
 有参写法：
 
@@ -71,7 +70,7 @@ type = "envelope"
 msg  = "Packet"   # oneof 信封只填 msg
 ```
 
-### 路由（9 键）
+### 路由（8 键）
 
 ```toml
 [[route]]
@@ -81,7 +80,6 @@ resp     = "LoginAns"      # 省略即单向通知
 req_cmd  = 0x01
 resp_cmd = 0x81
 name     = "Login"         # Go 方法名，默认由 req 去掉 Req 推导
-seq      = "request_id"    # 覆盖全局 seq
 bind     = "device_id"     # 收到后自动绑定连接身份
 interval = "10s"           # 周期发送（仅发起端生效）
 ```
@@ -91,7 +89,7 @@ interval = "10s"           # 周期发送（仅发起端生效）
 | codec | 线上格式 | 命令号来源 |
 |---|---|---|
 | `cmd16` | `[2B len][1B cmd][proto]` | 帧首字节 |
-| `cmd32` | `[4B len][2B cmd][4B seq][proto]` | 帧首 2 字节，seq 在头部 |
+| `cmd32` | `[4B len][2B cmd][4B seq][proto]` | 帧首 2 字节；seq 在头部，支持并发 |
 | `envelope` | `[2B len][Packet{oneof}]` | oneof 分支字段号（可省略 `req_cmd`） |
 
 切换线格式只改 `codec` 一行，命令号与配对表由 `prism gen` 重新生成。

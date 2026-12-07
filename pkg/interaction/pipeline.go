@@ -14,8 +14,6 @@ var ErrUnknownCommand = errors.New("prism/interaction: unknown command")
 type Codec interface {
 	Decode(cmd uint32, payload []byte) (proto.Message, error)
 	Encode(cmd uint32, msg proto.Message) ([]byte, error)
-	// Seq 返回该请求的流水号（0 表示无）。
-	Seq(cmd uint32, msg proto.Message) uint64
 }
 
 // Handler 是一次请求的终点：把结果写进 c.Resp 或 c.Err。
@@ -59,7 +57,6 @@ func (p *Pipeline) Serve(c *Context) error {
 	p.hook.OnFrame(Event{
 		Dir:      "in",
 		Cmd:      c.Cmd,
-		Seq:      c.Seq,
 		ClientID: c.ClientID,
 		Msg:      MessageName(c.Req),
 		Body:     c.Req,
@@ -84,12 +81,12 @@ func (p *Pipeline) run(c *Context) error {
 		inner := next
 		next = func(c *Context) error { return mw.Handle(c, inner) }
 	}
-	if err := next(c); err != nil {
-		return err
-	}
+	handlerErr := next(c)
 
+	// 应答编码与 handler 的错误无关：只要 c.Resp 非空就必须编码回包。
+	// 业务可以返回 (&pb.Resp{Code: ...}, err) 表达「带错误码的应答」。
 	if c.Resp == nil {
-		return nil
+		return handlerErr
 	}
 	// 应答按「应答命令号」编码：信封模式按命令号选择 oneof 分支，
 	// 沿用请求的命令号会得到错误的分支类型（应答载荷丢失）。
@@ -103,11 +100,14 @@ func (p *Pipeline) run(c *Context) error {
 	}
 	out, err := p.codec.Encode(replyCmd, c.Resp)
 	if err != nil {
+		if handlerErr != nil {
+			return handlerErr
+		}
 		return err
 	}
 	c.ReplyRaw = out
 	c.Replied = true
-	return nil
+	return handlerErr
 }
 
 // MessageName 返回消息短名，供观测使用。

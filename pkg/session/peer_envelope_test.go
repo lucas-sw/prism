@@ -65,7 +65,7 @@ func TestEnvelopeCallAndReply(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	got, err := cli.Call(ctx, 0x0C, 7, []byte("hello"))
+	got, err := cli.Call(ctx, 0x0C, []byte("hello"))
 	if err != nil {
 		t.Fatalf("Call: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestEnvelopeConcurrentCalls(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			payload := []byte{byte('a' + seq)}
-			got, err := cli.Call(ctx, 0x0C, uint64(seq), payload)
+			got, err := cli.Call(ctx, 0x0C, payload)
 			if err != nil {
 				errs <- err
 				return
@@ -141,7 +141,7 @@ func TestEnvelopeCallbackWakesWaiter(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	if _, err := cli.Call(ctx, 0x0C, 1, []byte("x")); err != nil {
+	if _, err := cli.Call(ctx, 0x0C, []byte("x")); err != nil {
 		t.Fatalf("Call: %v", err)
 	}
 	mu.Lock()
@@ -171,7 +171,7 @@ func TestEnvelopeCallTimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 
-	if _, err := cli.Call(ctx, 0x0C, 1, []byte("x")); err == nil {
+	if _, err := cli.Call(ctx, 0x0C, []byte("x")); err == nil {
 		t.Fatal("应超时")
 	}
 	time.Sleep(300 * time.Millisecond)
@@ -197,7 +197,7 @@ func TestEnvelopeOffKeepsLegacyWire(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	got, err := p.cli.Call(ctx, 0x0C, 0, []byte("legacy"))
+	got, err := p.cli.Call(ctx, 0x0C, []byte("legacy"))
 	if err != nil {
 		t.Fatalf("Call: %v", err)
 	}

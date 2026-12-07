@@ -150,8 +150,8 @@ const observeWindow = 500
 func (o *observeServer) OnFrame(e interaction.Event) {
 	f := ObservedFrame{
 		At: time.Now(), Dir: e.Dir, Cmd: e.Cmd, Msg: e.Msg,
-		ClientID: e.ClientID, Seq: e.Seq,
-		DurMs: float64(e.Dur.Microseconds()) / 1000, Outcome: "ok",
+		ClientID: e.ClientID,
+		DurMs:    float64(e.Dur.Microseconds()) / 1000, Outcome: "ok",
 	}
 	if e.Err != nil {
 		f.Outcome = "sys_err"
@@ -176,7 +176,6 @@ type ObservedFrame struct {
 	Cmd      uint32    `json:"cmd"`
 	Msg      string    `json:"msg"`
 	ClientID string    `json:"client_id"`
-	Seq      uint64    `json:"seq"`
 	DurMs    float64   `json:"dur_ms"`
 	Outcome  string    `json:"outcome"`
 	Payload  string    `json:"payload"`

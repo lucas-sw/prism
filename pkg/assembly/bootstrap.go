@@ -32,6 +32,9 @@ type Blueprint struct {
 	Hook      interaction.Hook // nil → 默认 slog Hook
 
 	LoginCmd uint32
+	// ErrorResponder 可选：handler 返回 (nil, err) 时构造协议错误应答。
+	// nil 表示保持默认行为（不回包，对端等待超时）。
+	ErrorResponder session.ErrorResponder
 	// LoginKey 从登录请求消息中取身份（兼容旧用法）。
 	LoginKey func(proto.Message) string
 	// LoginKeyFrame 从完整入站帧中取身份，优先级高于 LoginKey。
@@ -277,6 +280,29 @@ func (r *Runtime) Start(ctx context.Context) error {
 		if r.bp.SetupPeer != nil {
 			r.bp.SetupPeer(p)
 		}
+		// 错误应答钩子与处理结果日志（默认都不启用）。
+		if r.bp.ErrorResponder != nil {
+			p.SetErrorResponder(r.bp.ErrorResponder)
+		}
+		// 注入编码器：session 层不 import protobuf，编码由本层提供。
+		p.SetReplyEncoder(func(cmd uint32, msg any) ([]byte, error) {
+			m, ok := msg.(proto.Message)
+			if !ok {
+				return nil, fmt.Errorf("assembly: reply is not a proto.Message")
+			}
+			return r.protocol.Encode(cmd, m)
+		})
+		p.SetServeObserver(func(res session.ServeResult) {
+			attrs := []any{
+				"dir", "in", "cmd", fmt.Sprintf("0x%02X", res.Cmd),
+				"seq", res.Seq, "client_id", res.ClientID,
+				"outcome", res.Outcome, "reply_sent", res.ReplySent,
+			}
+			if res.Err != "" {
+				attrs = append(attrs, "err", res.Err)
+			}
+			r.log.Info("serve", attrs...)
+		})
 		// 入站应答不经过 pipeline，这里补观测事件。
 		p.SetObserver(func(f session.Frame) {
 			var body proto.Message
@@ -284,7 +310,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 				body = msg
 			}
 			r.hook.OnFrame(interaction.Event{
-				Dir: "in", Cmd: f.Cmd, Seq: f.Seq, ClientID: f.ClientID,
+				Dir: "in", Cmd: f.Cmd, ClientID: f.ClientID,
 				Msg: interaction.MessageName(body), Body: body,
 			})
 		})
@@ -343,7 +369,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 							body = msg
 						}
 						r.hook.OnFrame(interaction.Event{
-							Dir: "out", Cmd: replyCmd, Seq: f.Seq, ClientID: p.ClientID(),
+							Dir: "out", Cmd: replyCmd, ClientID: p.ClientID(),
 							Msg: interaction.MessageName(body), Body: body, Dur: time.Since(start),
 						})
 					}

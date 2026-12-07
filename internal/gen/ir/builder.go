@@ -130,11 +130,10 @@ func normalize(raw *RawService) (Service, error) {
 		Timeout:   timeout,
 		Proto:     protoPath,
 		Codec:     CodecSpec{Type: codecName, Options: raw.CodecOpts},
-		Seq:       raw.Seq,
 	}
 
 	for i, r := range raw.Routes {
-		route, err := normalizeRoute(raw.Source, i, r, svc.Seq)
+		route, err := normalizeRoute(raw.Source, i, r)
 		if err != nil {
 			return Service{}, err
 		}
@@ -150,7 +149,7 @@ func normalize(raw *RawService) (Service, error) {
 }
 
 // normalizeRoute 归一化单条路由。
-func normalizeRoute(path string, i int, raw RawRoute, globalSeq string) (Route, error) {
+func normalizeRoute(path string, i int, raw RawRoute) (Route, error) {
 	from := Role(raw.From)
 	switch from {
 	case RoleClient, RoleServer:
@@ -166,14 +165,10 @@ func normalizeRoute(path string, i int, raw RawRoute, globalSeq string) (Route, 
 		From: from,
 		Req:  raw.Req,
 		Resp: raw.Resp,
-		Seq:  globalSeq,
 		Bind: raw.Bind,
 	}
 	if r.Name == "" {
 		r.Name = strings.TrimSuffix(raw.Req, "Req")
-	}
-	if raw.Seq != "" {
-		r.Seq = raw.Seq
 	}
 	if n, ok := toUint(raw.Cmd); ok {
 		r.Cmd, r.HasCmd = n, true

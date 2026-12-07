@@ -21,22 +21,22 @@ type Conn = interaction.Conn
 
 var _ Conn = dynConn{}
 
-// Call 把调用转发给当前活跃连接。
-func (d dynConn) Call(ctx context.Context, cmd uint32, seq uint64, payload []byte) ([]byte, error) {
+// Call 把调用转发给当前活跃连接（关联号由该连接分配）。
+func (d dynConn) Call(ctx context.Context, cmd uint32, payload []byte) ([]byte, error) {
 	p := d.r.currentPeer()
 	if p == nil {
 		return nil, session.ErrOffline
 	}
-	return p.Call(ctx, cmd, seq, payload)
+	return p.Call(ctx, cmd, payload)
 }
 
 // Send 把单向帧转发给当前活跃连接。
-func (d dynConn) Send(cmd uint32, seq uint64, payload []byte) error {
+func (d dynConn) Send(cmd uint32, payload []byte) error {
 	p := d.r.currentPeer()
 	if p == nil {
 		return session.ErrOffline
 	}
-	return p.Send(cmd, seq, payload)
+	return p.Send(cmd, payload)
 }
 
 // ClientID 优先返回活跃连接的身份，离线时回退到配置值。
@@ -76,20 +76,20 @@ type peerConn struct {
 	clientID string
 }
 
-func (p peerConn) Call(ctx context.Context, cmd uint32, seq uint64, payload []byte) ([]byte, error) {
+func (p peerConn) Call(ctx context.Context, cmd uint32, payload []byte) ([]byte, error) {
 	peer, ok := p.r.reg.To(p.clientID)
 	if !ok {
 		return nil, session.ErrOffline
 	}
-	return peer.Call(ctx, cmd, seq, payload)
+	return peer.Call(ctx, cmd, payload)
 }
 
-func (p peerConn) Send(cmd uint32, seq uint64, payload []byte) error {
+func (p peerConn) Send(cmd uint32, payload []byte) error {
 	peer, ok := p.r.reg.To(p.clientID)
 	if !ok {
 		return session.ErrOffline
 	}
-	return peer.Send(cmd, seq, payload)
+	return peer.Send(cmd, payload)
 }
 
 func (p peerConn) ClientID() string { return p.clientID }

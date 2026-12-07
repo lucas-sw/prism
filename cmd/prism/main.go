@@ -77,8 +77,10 @@ func usage() {
   services/<service>/         handler.go / api.go / logic.go / store.go（手写，gen 不覆盖）
 
 契约顶层键:
-  name use listen dial reconnect timeout proto codec seq route
-  [[route]]: from req resp req_cmd resp_cmd name seq bind interval
+  name use listen dial reconnect timeout proto codec route
+  [[route]]: from req resp req_cmd resp_cmd name bind interval
+
+并发能力由线格式决定：cmd32 / envelope 支持多路复用，cmd16 每命令单在途。
 `)
 }
 

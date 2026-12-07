@@ -12,8 +12,10 @@ import (
 
 // Conn 是单播收发能力，由 L3 连接实现；Device 提供该连接的身份。
 type Conn interface {
-	Call(ctx context.Context, cmd uint32, seq uint64, payload []byte) ([]byte, error)
-	Send(cmd uint32, seq uint64, payload []byte) error
+	// Call 发送请求并等待应答。关联号由连接自己分配，调用方不可见。
+	Call(ctx context.Context, cmd uint32, payload []byte) ([]byte, error)
+	// Send 发送单向消息（无关联号）。
+	Send(cmd uint32, payload []byte) error
 	ClientID() string
 }
 

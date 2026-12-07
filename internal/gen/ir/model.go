@@ -37,8 +37,6 @@ type Service struct {
 	Proto string
 	// Codec 是编解码规格。
 	Codec CodecSpec
-	// Seq 是全局默认流水号字段名。
-	Seq string
 	// Routes 是合并后的完整路由表（含经驱动的规范化结果）。
 	Routes []Route
 }
@@ -135,8 +133,6 @@ type Route struct {
 	HasCmd  bool
 	RespCmd uint32
 	HasResp bool
-	// Seq 是该路由生效的流水号字段名（route 覆盖全局）。
-	Seq string
 	// Bind 是登录绑定字段。
 	Bind string
 	// Interval 是周期发送间隔；0 表示非周期。

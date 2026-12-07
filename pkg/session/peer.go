@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 
 	stdnet "net"
 
@@ -23,9 +24,6 @@ var (
 	// ErrUnsupportedFraming 表示该 Framer 没有配套的 WireCodec。
 	ErrUnsupportedFraming = errors.New("prism/session: unsupported framing")
 )
-
-// SeqExtractor 从载荷中提取流水号（wire 扫描，不反序列化）。
-type SeqExtractor func(payload []byte) (uint64, bool)
 
 // Frame 是 L3 交给 L4 的入站帧：命令号、流水号、设备身份与载荷一次性透传。
 type Frame struct {
@@ -70,12 +68,17 @@ type Peer struct {
 
 	writeMu sync.Mutex
 
-	mu         sync.Mutex
-	observer   func(Frame)
-	extractors map[uint32]SeqExtractor
-	waiting    map[waitKey]chan []byte
-	handlers   map[uint32]HandlerFunc
-	key        string
+	mu       sync.Mutex
+	observer func(Frame)
+	// errResponder 是可选错误应答钩子（默认 nil）。
+	errResponder ErrorResponder
+	// serveObserver 是入站处理结果回调（默认 nil）。
+	serveObserver func(ServeResult)
+	// encoder 是应答编码器，由装配层注入。
+	encoder  ReplyEncoder
+	waiting  map[waitKey]chan []byte
+	handlers map[uint32]HandlerFunc
+	key      string
 
 	inflight sync.WaitGroup
 	done     chan struct{}
@@ -85,6 +88,9 @@ type Peer struct {
 	// 用 Header.ReqID 代替 Seq 做应答配对。
 	// 为 nil 时保持既有 Frame/Cmd/Seq 路径不变。
 	envelope EnvelopeCodec
+
+	// seqNo 是本连接的关联号分配器：seq 由会话层分配，业务不可见。
+	seqNo atomic.Uint64
 }
 
 // UseEnvelope 让本 Peer 改走信封收发。
@@ -101,14 +107,13 @@ func newPeer(conn stdnet.Conn, w pnet.Wirer, f pframe.Framer, m Matcher) *Peer {
 		wire = wc
 	}
 	return &Peer{
-		conn:       conn,
-		w:          w,
-		f:          f,
-		wire:       wire,
-		m:          m,
-		extractors: make(map[uint32]SeqExtractor),
-		waiting:    make(map[waitKey]chan []byte),
-		done:       make(chan struct{}),
+		conn:    conn,
+		w:       w,
+		f:       f,
+		wire:    wire,
+		m:       m,
+		waiting: make(map[waitKey]chan []byte),
+		done:    make(chan struct{}),
 	}
 }
 
@@ -140,30 +145,19 @@ func (p *Peer) SetObserver(fn func(Frame)) {
 	p.mu.Unlock()
 }
 
-// SetExtractor 注册某条请求/应答命令的流水号提取函数。
-func (p *Peer) SetExtractor(cmd uint32, fn SeqExtractor) {
-	p.mu.Lock()
-	if fn == nil {
-		delete(p.extractors, cmd)
-	} else {
-		p.extractors[cmd] = fn
+// carriesSeq 报告本连接能否并发多路复用。
+//
+// 只有线格式在线上有 seq 槽位时才为真：cmd32（帧头）与 envelope（信封）。
+// cmd16 没有槽位，同一命令一次只允许一个在途请求。
+func (p *Peer) carriesSeq() bool {
+	if p.envelope != nil {
+		return true
 	}
-	p.mu.Unlock()
+	return p.wire != nil && p.wire.CarriesSeq()
 }
 
-func (p *Peer) extract(cmd uint32, payload []byte) uint64 {
-	p.mu.Lock()
-	fn := p.extractors[cmd]
-	p.mu.Unlock()
-	if fn == nil {
-		return 0
-	}
-	v, ok := fn(payload)
-	if !ok {
-		return 0
-	}
-	return v
-}
+// nextSeq 分配一个关联号（仅在线格式支持时使用）。
+func (p *Peer) nextSeq() uint64 { return p.seqNo.Add(1) }
 
 // Close 关闭连接。
 func (p *Peer) Close() error {
@@ -205,18 +199,14 @@ func (p *Peer) readLoop() {
 			return
 		}
 
-		// 定长头格式（cmd16/cmd32）：头部与 WireCodec 共用同一份布局，
-		// 因此 seq 可能直接来自头部（cmd32），也可能落在载荷字段里（cmd16）。
+		// 关联号只来自线格式：cmd32 在帧头，cmd16 没有槽位（恒为 0）。
+		// 会话层不解析业务载荷，因此不做任何载荷级提取。
 		headCmd, headSeq, payload, err := p.locate(body)
 		if err != nil {
 			continue
 		}
 		cmd := headCmd
-
 		seq := uint64(headSeq)
-		if seq == 0 {
-			seq = p.extract(cmd, payload)
-		}
 		if p.m.IsReply(cmd) {
 			p.mu.Lock()
 			obs := p.observer
@@ -241,7 +231,7 @@ func (p *Peer) readLoop() {
 // locate 把帧体拆成 (cmd, seq, payload)。
 //
 // 有 WireCodec 时由它解析（与出站 Encode 完全对称）；
-// 否则回退到 Framer，seq 交给载荷级 SeqExtractor。
+// 否则回退到 Framer，seq 由 Framer 给出（不含槽位时为 0）。
 func (p *Peer) locate(body []byte) (uint32, uint32, []byte, error) {
 	if p.wire != nil {
 		return p.wire.Decode(body)
@@ -280,20 +270,111 @@ func (p *Peer) deliver(replyCmd uint32, seq uint64, sid string, payload []byte) 
 	}
 }
 
-func (p *Peer) serve(f Frame, h HandlerFunc) {
-	defer p.inflight.Done()
-	reply, err := h(context.Background(), f)
-	if err != nil || reply == nil {
-		return
-	}
-	replyCmd, ok := p.m.ReplyOf(f.Cmd)
-	if !ok {
-		return
-	}
-	_ = p.writeReply(replyCmd, f.Seq, f.Envelope, reply)
+// ServeResult 是一次入站请求的处理结果（供观测/日志使用）。
+type ServeResult struct {
+	Cmd       uint32
+	Seq       uint64
+	ClientID  string
+	Outcome   string // ok | biz_err | sys_err | unary
+	ReplySent bool
+	Err       string
 }
 
-// write 发送一帧。
+// serve 处理一次入站请求，并区分三种回包语义。
+//
+//	(err == nil,  reply != nil) → 正常回包：outcome=ok,      reply_sent=true
+//	(err != nil,  reply != nil) → 业务错误应答：outcome=biz_err, reply_sent=true
+//	(err != nil,  reply == nil) → 系统错误：有 ErrorResponder 时回包，否则不回
+//
+// 单向通知（无应答路由）始终保持 reply_sent=false。
+func (p *Peer) serve(f Frame, h HandlerFunc) {
+	defer p.inflight.Done()
+
+	replyCmd, hasReply := p.m.ReplyOf(f.Cmd)
+	if !hasReply {
+		// 单向通知：执行 handler 但永不回包。
+		_, err := h(context.Background(), f)
+		p.logServe(f, "unary", false, err)
+		return
+	}
+
+	reply, err := h(context.Background(), f)
+
+	switch {
+	case err == nil && reply != nil:
+		p.writeServeReply(replyCmd, f, reply)
+		p.logServe(f, "ok", true, nil)
+		return
+	case err != nil && reply != nil:
+		// 业务显式返回了带错误码的应答：照常回包。
+		p.writeServeReply(replyCmd, f, reply)
+		p.logServe(f, "biz_err", true, err)
+		return
+	}
+
+	// err != nil && reply == nil
+	if fn := p.errorResponder(); fn != nil {
+		if cmd, resp := fn(context.Background(), f.Cmd, nil, err); resp != nil {
+			if raw, encErr := p.encodeAny(cmd, resp); encErr == nil {
+				p.writeServeReply(cmd, f, raw)
+				p.logServe(f, "sys_err", true, err)
+				return
+			}
+		}
+	}
+	// 未配置钩子或钩子返回 nil：不写回任何字节。
+	p.logServe(f, "sys_err", false, err)
+}
+
+// writeServeReply 把应答写回对端。
+func (p *Peer) writeServeReply(cmd uint32, f Frame, raw []byte) {
+	_ = p.writeReply(cmd, f.Seq, f.Envelope, raw)
+}
+
+// logServe 输出结构化日志（字段：outcome / reply_sent / err）。
+func (p *Peer) logServe(f Frame, outcome string, replySent bool, err error) {
+	p.mu.Lock()
+	obs := p.serveObserver
+	p.mu.Unlock()
+	if obs == nil {
+		return
+	}
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	obs(ServeResult{
+		Cmd: f.Cmd, Seq: f.Seq, ClientID: p.ClientID(),
+		Outcome: outcome, ReplySent: replySent, Err: msg,
+	})
+}
+
+// SetServeObserver 注册入站处理结果回调（nil 表示关闭）。
+func (p *Peer) SetServeObserver(fn func(ServeResult)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.serveObserver = fn
+}
+
+// SetReplyEncoder 注入应答编码器（由生成代码提供，避免本层 import protobuf）。
+func (p *Peer) SetReplyEncoder(fn ReplyEncoder) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.encoder = fn
+}
+
+// encodeAny 用注入的编码器编码任意消息。
+func (p *Peer) encodeAny(cmd uint32, msg any) ([]byte, error) {
+	p.mu.Lock()
+	enc := p.encoder
+	p.mu.Unlock()
+	if enc == nil {
+		return nil, ErrUnsupportedFraming
+	}
+	return enc(cmd, msg)
+}
+
+// write 发送一帧。// write 发送一帧。
 //
 // 信封模式由 codec 决定头部布局，seq 作为 ReqID 写入；
 // 否则沿用既有 [cmd, payload] 格式。
@@ -351,7 +432,9 @@ func (p *Peer) writeReply(cmd uint32, seq uint64, req *Envelope, payload []byte)
 }
 
 // Send 发送单向消息；连接不在线时返回 ErrOffline。
-func (p *Peer) Send(cmd uint32, _ uint64, payload []byte) error {
+//
+// 单向消息没有应答，因此不分配关联号。
+func (p *Peer) Send(cmd uint32, payload []byte) error {
 	// 单向发送只要求该命令被声明过（有应答或无应答均可）。
 	if !p.m.IsReply(cmd) {
 		if c, ok := p.m.(interface{ IsRequest(uint32) bool }); ok && !c.IsRequest(cmd) {
@@ -369,13 +452,17 @@ func (p *Peer) Send(cmd uint32, _ uint64, payload []byte) error {
 
 // Call 发送请求并等待应答载荷。
 //
-// 并发语义由 seq 决定：
-//   - 注册了 SeqExtractor 的命令按 (应答号, seq) 匹配，可并发；
-//   - 否则按应答号匹配，同命令单在途，重复 Call 立即返回 ErrInFlight。
-func (p *Peer) Call(ctx context.Context, cmd uint32, seq uint64, payload []byte) ([]byte, error) {
+// 关联号由本连接分配（调用方不可见）：
+//   - 线格式有 seq 槽位（cmd32 / envelope）时为每个请求分配唯一值，可并发；
+//   - 没有槽位（cmd16）时恒为 0，同一命令单在途，重复 Call 返回 ErrInFlight。
+func (p *Peer) Call(ctx context.Context, cmd uint32, payload []byte) ([]byte, error) {
 	replyCmd, ok := p.m.ReplyOf(cmd)
 	if !ok {
 		return nil, ErrNoReply
+	}
+	var seq uint64
+	if p.carriesSeq() {
+		seq = p.nextSeq()
 	}
 	k := keyOf(replyCmd, seq, "")
 

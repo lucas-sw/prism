@@ -167,7 +167,7 @@ addr = "mem://hook"
 	}
 	defer func() { _ = conn.Close() }()
 
-	if _, err := conn.Call(ctx, 0x00, 0, []byte("dev-9")); err != nil {
+	if _, err := conn.Call(ctx, 0x00, []byte("dev-9")); err != nil {
 		t.Fatalf("call: %v", err)
 	}
 
@@ -226,7 +226,7 @@ addr = "mem://life"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Call(ctx, 0x00, 0, []byte("dev-1")); err != nil {
+	if _, err := conn.Call(ctx, 0x00, []byte("dev-1")); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(time.Second)
@@ -286,7 +286,7 @@ addr = "mem://online"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Call(ctx, 0x00, 0, []byte("dev-7")); err != nil {
+	if _, err := conn.Call(ctx, 0x00, []byte("dev-7")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -320,7 +320,7 @@ addr = "mem://online"
 		t.Fatalf("Peer after disconnect = %v, want ErrOffline", err)
 	}
 	// 已断开的连接发送也返回 ErrOffline
-	if err := peer.Send(0x00, 0, []byte("x")); !errors.Is(err, session.ErrOffline) {
+	if err := peer.Send(0x00, []byte("x")); !errors.Is(err, session.ErrOffline) {
 		t.Fatalf("send on closed peer = %v, want ErrOffline", err)
 	}
 
