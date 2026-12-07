@@ -328,6 +328,8 @@ func (r *Runtime) Start(ctx context.Context) error {
 					return nil, interaction.ErrUnknownCommand
 				}
 				c := interaction.NewContext(parent, p, f.ClientID, f.Cmd, f.Seq, f.Payload)
+				// 把调度器挂到上下文：业务可在 handler 内调整周期任务频率。
+				c.Base = interaction.WithScheduler(c.Base, r.sched)
 				// 信封模式下把命令号/关联号注入业务上下文，
 				// 使 service 层无需引用信封类型即可读取。
 				if f.Envelope != nil {

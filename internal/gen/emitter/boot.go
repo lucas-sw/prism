@@ -122,9 +122,31 @@ func (e BootEmitter) emitCodecFile(p *ir.Project, svc ir.Service) ([]byte, error
 	}
 	g.L("")
 
+	// 命令号只在单个协议内唯一：工厂必须按服务生成，
+	// 否则多协议同仓时相同 cmd 会互相覆盖，解出错误的类型。
+	g.L("// newMessage 按命令号构造本协议的消息。")
+	g.L("func newMessage(cmd uint32) proto.Message {")
+	g.L("\tswitch cmd {")
+	seenMsg := map[string]bool{}
+	for _, r := range svc.Routes {
+		if r.HasCmd && !seenMsg[fmt.Sprintf("0x%02X", r.Cmd)] {
+			seenMsg[fmt.Sprintf("0x%02X", r.Cmd)] = true
+			g.L("\tcase 0x%02X:", r.Cmd)
+			g.L("\t\treturn &%s.%s{}", pb, r.Req)
+		}
+		if r.HasResp && !seenMsg[fmt.Sprintf("0x%02X", r.RespCmd)] {
+			seenMsg[fmt.Sprintf("0x%02X", r.RespCmd)] = true
+			g.L("\tcase 0x%02X:", r.RespCmd)
+			g.L("\t\treturn &%s.%s{}", pb, r.Resp)
+		}
+	}
+	g.L("\t}")
+	g.L("\treturn nil")
+	g.L("}")
+	g.L("")
 	g.L("// Decode 按命令号解析载荷。")
 	g.L("func (Protocol) Decode(cmd uint32, payload []byte) (proto.Message, error) {")
-	g.L("\tmsg := %s.NewMessage(cmd)", pb)
+	g.L("\tmsg := newMessage(cmd)")
 	g.L("\tif msg == nil {")
 	g.L("\t\treturn nil, fmt.Errorf(\"unknown command 0x%%02X\", cmd)")
 	g.L("\t}")
@@ -244,18 +266,49 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 		g.L("\t\t\t}")
 		g.L("\t\t\treturn req")
 		g.L("\t\t},")
-		g.L("\t\tNewResp: func() proto.Message { return &%s.%s{} },", pb, r.Resp)
-		g.L("\t\tSend: func(c *%s.Context, req, resp proto.Message) error {", inter)
-		g.L("\t\t\tvar conn interaction.Conn = rt.ClientConn()")
-		g.L("\t\t\treturn rt.Egress().Call(c.Ctx(), conn, Cmd%s, req, resp)", ir.GoIdent(r.Name))
-		g.L("\t\t},")
-		g.L("\t\tOnReply: func(resp proto.Message, err error) {")
-		g.L("\t\t\tif err != nil {")
-		g.L("\t\t\t\tlogger.Warn(\"task failed\", \"task\", %s, \"err\", err)", quote(r.Name))
-		g.L("\t\t\t\treturn")
-		g.L("\t\t\t}")
-		g.L("\t\t\tlogger.Info(\"reply\", \"msg\", resp)")
-		g.L("\t\t},")
+		if r.Unary() {
+			// 单向周期任务：没有应答，直接用 Send。
+			g.L("\t\tSend: func(c *%s.Context, req, _ proto.Message) error {", inter)
+			if r.From == ir.RoleServer {
+				g.L("\t\t\tfor _, peer := range rt.Peers() {")
+				g.L("\t\t\t\t_ = rt.Egress().Send(c.Ctx(), peer, Cmd%s, req)", ir.GoIdent(r.Name))
+				g.L("\t\t\t}")
+				g.L("\t\t\treturn nil")
+			} else {
+				g.L("\t\t\treturn rt.Egress().Send(c.Ctx(), rt.ClientConn(), Cmd%s, req)", ir.GoIdent(r.Name))
+			}
+			g.L("\t\t},")
+			g.L("\t\tOnReply: func(_ proto.Message, err error) {")
+			g.L("\t\t\tif err != nil {")
+			g.L("\t\t\t\tlogger.Warn(\"task failed\", \"task\", %s, \"err\", err)", quote(r.Name))
+			g.L("\t\t\t\treturn")
+			g.L("\t\t\t}")
+			g.L("\t\t\tlogger.Info(\"sent\", \"task\", %s, \"cmd\", \"0x%02X\")", quote(r.Name), r.Cmd)
+			g.L("\t\t},")
+		} else {
+			if r.From == ir.RoleServer {
+				// 服务端周期推送：逐连接广播。
+				g.L("\t\tNewResp: func() proto.Message { return &%s.%s{} },", pb, r.Resp)
+				g.L("\t\tSend: func(c *%s.Context, req, resp proto.Message) error {", inter)
+				g.L("\t\t\tfor _, peer := range rt.Peers() {")
+				g.L("\t\t\t\t_ = rt.Egress().Call(c.Ctx(), peer, Cmd%s, req, resp)", ir.GoIdent(r.Name))
+				g.L("\t\t\t}")
+				g.L("\t\t\treturn nil")
+				g.L("\t\t},")
+			} else {
+				g.L("\t\tNewResp: func() proto.Message { return &%s.%s{} },", pb, r.Resp)
+				g.L("\t\tSend: func(c *%s.Context, req, resp proto.Message) error {", inter)
+				g.L("\t\t\treturn rt.Egress().Call(c.Ctx(), rt.ClientConn(), Cmd%s, req, resp)", ir.GoIdent(r.Name))
+				g.L("\t\t},")
+			}
+			g.L("\t\tOnReply: func(resp proto.Message, err error) {")
+			g.L("\t\t\tif err != nil {")
+			g.L("\t\t\t\tlogger.Warn(\"task failed\", \"task\", %s, \"err\", err)", quote(r.Name))
+			g.L("\t\t\t\treturn")
+			g.L("\t\t\t}")
+			g.L("\t\t\tlogger.Info(\"reply\", \"msg\", resp)")
+			g.L("\t\t},")
+		}
 		g.L("\t}); err != nil {")
 		g.L("\t\treturn err")
 		g.L("\t}")
@@ -589,7 +642,7 @@ func (e BootEmitter) emitEnvelope(p *ir.Project, svc ir.Service) ([]byte, bool, 
 	g.L("\tif m, ok := env.Body.Msg.(proto.Message); ok {")
 	g.L("\t\treturn m")
 	g.L("\t}")
-	g.L("\tmsg := %s.NewMessage(env.Cmd)", pb)
+	g.L("\tmsg := newMessage(env.Cmd)")
 	g.L("\tif msg == nil {")
 	g.L("\t\treturn nil")
 	g.L("\t}")

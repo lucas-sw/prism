@@ -1,7 +1,6 @@
 package emitter
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,7 +33,6 @@ func (PbEmitter) Emit(p *ir.Project) ([]Artifact, error) {
 // emitPBCommands 把全部路由的命令号汇总成常量与消息工厂（纯内存）。
 func emitPBCommands(p *ir.Project) ([]byte, error) {
 	g := codegen.NewGoFile("pb", Header)
-	g.Use("google.golang.org/protobuf/proto")
 
 	g.L("// 命令号常量与消息工厂：由 proto/ 下的全部 [[route]] 汇总生成。")
 	g.L("const (")
@@ -54,28 +52,6 @@ func emitPBCommands(p *ir.Project) ([]byte, error) {
 	}
 	g.L(")")
 	g.L("")
-
-	g.L("// NewMessage 按命令号构造空消息。")
-	g.L("func NewMessage(cmd uint32) proto.Message {")
-	g.L("\tswitch cmd {")
-	cases := map[string]bool{}
-	for _, svc := range sortedService(p) {
-		for _, r := range svc.Routes {
-			if r.HasCmd && !cases[fmt.Sprintf("0x%02X", r.Cmd)] {
-				cases[fmt.Sprintf("0x%02X", r.Cmd)] = true
-				g.L("\tcase 0x%02X:", r.Cmd)
-				g.L("\t\treturn &%s{}", r.Req)
-			}
-			if r.HasResp && !cases[fmt.Sprintf("0x%02X", r.RespCmd)] {
-				cases[fmt.Sprintf("0x%02X", r.RespCmd)] = true
-				g.L("\tcase 0x%02X:", r.RespCmd)
-				g.L("\t\treturn &%s{}", r.Resp)
-			}
-		}
-	}
-	g.L("\t}")
-	g.L("\treturn nil")
-	g.L("}")
 
 	return g.Bytes()
 }
