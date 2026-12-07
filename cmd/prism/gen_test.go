@@ -18,10 +18,7 @@ func TestRenderNamespace(t *testing.T) {
 		"apps/ceis/api/api.go":       "package api\n\ntype API interface{ Ping() error }\n",
 		"prism.toml":                 "[log]\nlevel = \"info\"\n",
 	})
-	proj, err := Discover(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	proj := demoProject(root)
 	apiSet, err := detectCrossServiceAPIs(proj)
 	if err != nil {
 		t.Fatal(err)
@@ -67,10 +64,7 @@ func TestWriteIdempotent(t *testing.T) {
 		"apps/ceis/proto/ceis.toml":  "[prism]\nroles=[\"server\"]\n[service]\nrole=\"server\"\n",
 		"prism.toml":                 "[log]\nlevel = \"info\"\n",
 	})
-	proj, err := Discover(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	proj := demoProject(root)
 	apiSet, _ := detectCrossServiceAPIs(proj)
 	if err := writeNamespace(proj, apiSet); err != nil {
 		t.Fatal(err)
@@ -84,21 +78,16 @@ func TestWriteIdempotent(t *testing.T) {
 	for _, f := range []string{
 		"internal/gen/p/prism.go", "internal/gen/app/run.go",
 		"main.go", "internal/common/consts.go",
-		"apps/ceis/app.go",
 	} {
 		snap[f] = readFileT(t, filepath.Join(root, f))
 	}
 
-	// 模拟用户改 app.go / controller.go
-	userSrc := snap["apps/ceis/app.go"] + "\n// 用户自定义\n"
-	if err := os.WriteFile(filepath.Join(root, "apps/ceis/app.go"), []byte(userSrc), 0o644); err != nil {
+	// 模拟用户改 main.go：ensureScaffold 不得覆盖。
+	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte(snap["main.go"]+"\n// 用户自定义\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	proj2, err := Discover(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	proj2 := demoProject(root)
 	apiSet2, _ := detectCrossServiceAPIs(proj2)
 	if err := writeNamespace(proj2, apiSet2); err != nil {
 		t.Fatal(err)
@@ -108,12 +97,27 @@ func TestWriteIdempotent(t *testing.T) {
 	}
 
 	// 本测试只覆盖 ensureScaffold + writeNamespace 的幂等性，不涉及四层生成。
-	for _, f := range []string{"internal/gen/p/prism.go", "internal/gen/app/run.go", "main.go", "internal/common/consts.go"} {
+	for _, f := range []string{"internal/gen/p/prism.go", "internal/gen/app/run.go", "internal/common/consts.go"} {
 		if got := readFileT(t, filepath.Join(root, f)); got != snap[f] {
 			t.Fatalf("%s 生成不稳定", f)
 		}
 	}
-	if got := readFileT(t, filepath.Join(root, "apps/ceis/app.go")); !strings.Contains(got, "用户自定义") {
+	if got := readFileT(t, filepath.Join(root, "main.go")); !strings.Contains(got, "用户自定义") {
 		t.Fatal("ensureScaffold 覆盖了用户文件")
+	}
+}
+
+// demoProject 构造一个等价的 Project（configs 模式下由契约推导出的形态）。
+func demoProject(root string) *Project {
+	return &Project{
+		Root:        root,
+		Module:      "example.com/demo",
+		ConfigsMode: true,
+		Protos: []Proto{
+			{Name: "ceis", ProtoDir: filepath.Join(root, "protocol", "ceis"), PkgName: "ceispb", Role: "server"},
+		},
+		Services: []Service{
+			{Name: "ceis", Proto: "ceis", Role: "server", AppDir: "apps/ceis", Cache: true},
+		},
 	}
 }

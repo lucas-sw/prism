@@ -139,7 +139,7 @@ $(go env GOPATH)/bin/prism version
 ```bash
 cd /tmp && rm -rf reltest
 prism init reltest -m example.com/reltest
-prism add echo --role=server --addr=127.0.0.1:19700
+# 写 configs/echo/{echo.proto, echo.server.toml}
 prism gen
 cd reltest && go get github.com/lucas-sw/prism@v0.0.3
 go build ./...

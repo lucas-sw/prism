@@ -15,13 +15,13 @@ import (
 
 	ceis "example.com/multi-service/apps/ceis"
 	svcCeis "example.com/multi-service/apps/ceis"
-	ceispb "example.com/multi-service/apps/ceis/proto"
 	ogcp "example.com/multi-service/apps/ogcp"
 	svcOgcp "example.com/multi-service/apps/ogcp"
-	ogcppb "example.com/multi-service/apps/ogcp/proto"
 	ogcpbackup "example.com/multi-service/apps/ogcp_backup"
 	svcOgcpBackup "example.com/multi-service/apps/ogcp_backup"
 	"example.com/multi-service/internal/gen/p"
+	ceispb "example.com/multi-service/protocol/ceis"
+	ogcppb "example.com/multi-service/protocol/ogcp"
 	"github.com/BurntSushi/toml"
 	"github.com/lucas-sw/prism/pkg/assembly"
 	"github.com/lucas-sw/prism/pkg/cache"
@@ -66,6 +66,14 @@ type serviceConfig struct {
 	CacheShards int    `toml:"cache_shards"`
 }
 
+// contractDefaults 是 configs/ 契约推导出的默认地址（服务名 -> host:port）。
+// 由 prism gen 生成；需要覆盖时在工程根放置 prism.toml。
+var contractDefaults = map[string]string{
+	"ceis":        "127.0.0.1:19100",
+	"ogcp":        "127.0.0.1:19200",
+	"ogcp_backup": "127.0.0.1:19201",
+}
+
 // loadConfig 读取运行期配置。
 //
 // configs 模式下配置来自契约（下方 defaults 常量），
@@ -74,7 +82,14 @@ func loadConfig(path string) (fileConfig, error) {
 	var cfg fileConfig
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return cfg, fmt.Errorf("read %s: %w", path, err)
+		// configs 模式：文件缺失时用契约默认值。
+		cfg.Log.Level = "info"
+		cfg.Services = map[string]serviceConfig{}
+		for name, d := range contractDefaults {
+			// 同一个地址：server 读 Listen，client 读 Dial。
+			cfg.Services[name] = serviceConfig{Listen: d, Dial: d, ClientID: name + "-001"}
+		}
+		return cfg, nil
 	}
 	if _, err := toml.Decode(string(data), &cfg); err != nil {
 		return cfg, fmt.Errorf("parse %s: %w", path, err)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prism 一键安装：检查环境并安装 prism 与 protoc-gen-prism。
+# Prism 一键安装：检查环境并安装 prism（单二进制，内含生成器）。
 #
 #   curl -fsSL https://raw.githubusercontent.com/lucas-sw/prism/main/scripts/install.sh | bash
 #   ./scripts/install.sh --check     仅检查，不安装
@@ -101,27 +101,19 @@ go_install_collect() {
   go install "$@" 2>"$GO_INSTALL_LOG"
 }
 
-dim "  安装 protoc-gen-prism ..."
-if ! go_install_collect "$REPO/cmd/protoc-gen-prism@$VERSION"; then
+dim "  安装 prism ..."
+if ! go_install_collect "$REPO/cmd/prism@$VERSION"; then
   explain_go_install_failure "$GO_INSTALL_LOG"
   exit 1
 fi
 
-dim "  安装 prism CLI ..."
-# CLI 只影响脚手架命令（init/add/gen/check），不阻断 protoc-gen-prism 可用性，
-# 所以不 exit；但必须把原因说清楚，而不是静默 || true。
-if ! go_install_collect "$REPO/cmd/prism@$VERSION"; then
-  red "  prism CLI 安装失败（protoc-gen-prism 已就绪，但脚手架命令不可用）"
-  explain_go_install_failure "$GO_INSTALL_LOG"
-fi
-
 echo
 blue "③ 验证"
-if command -v protoc-gen-prism >/dev/null 2>&1; then
-  green "  ✓ protoc-gen-prism 已就绪"
-  protoc-gen-prism -h 2>&1 | head -1 || true
+if command -v prism >/dev/null 2>&1; then
+  green "  ✓ prism 已就绪（生成器已内置）"
+  prism version 2>&1 | head -1 || true
 else
-  red "  ✗ protoc-gen-prism 未找到，请确认 $GOBIN 在 PATH 中"
+  red "  ✗ prism 未找到，请确认 $GOBIN 在 PATH 中"
   exit 1
 fi
 

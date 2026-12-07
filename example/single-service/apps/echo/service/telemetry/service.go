@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 
-	pb "example.com/single-service/apps/echo/proto"
+	pb "example.com/single-service/protocol/echo"
 )
 
 // ErrNotImplemented 表示业务尚未实现。

@@ -2,7 +2,7 @@
 
 package main
 
-// 重量级端到端测试：会构建 protoc-gen-prism 并调用 go build。
+// 重量级端到端测试：真实调用 protoc 与进程内生成器，再编译整个工程。
 // 与 `go test -race ./...` 并发执行会互相干扰，故用 e2e 标签隔离。
 //
 //	go test -tags e2e ./cmd/prism -run 'TestGenEndToEnd|TestGenOneProtoBothRoles'
@@ -15,44 +15,83 @@ import (
 	"testing"
 )
 
-// TestGenEndToEnd 端到端：脚手架 → 生成 → 编译（需 protoc）。
-func TestGenEndToEnd(t *testing.T) {
-	if _, err := exec.LookPath("protoc"); err != nil {
-		t.Skip("protoc 不可用，跳过端到端")
+// writeE2EProject 构造一个 configs 模式工程（一份 proto + 一份/多份契约）。
+func writeE2EProject(t *testing.T, module, group string, contracts map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module "+module+"\n\ngo 1.21\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
+	dir := filepath.Join(root, "configs", group)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	proto := "syntax = \"proto3\";\npackage " + group + ";\n" +
+		"option go_package = \"" + module + "/protocol/" + group + ";" + group + "pb\";\n\n" +
+		"message LoginReq { string client_id = 1; }\n" +
+		"message LoginAns { bool ok = 1; }\n"
+	if err := os.WriteFile(filepath.Join(dir, group+".proto"), []byte(proto), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range contracts {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
-		t.Fatal(err)
-	}
-	binDir := t.TempDir()
-	build := exec.Command("go", "build", "-o", filepath.Join(binDir, "protoc-gen-prism"), "./cmd/protoc-gen-prism")
-	build.Dir = repoRoot
-	build.Env = append(os.Environ(), "GOCACHE="+filepath.Join(os.TempDir(), "prism-e2e-gocache"))
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Skipf("构建 protoc-gen-prism 失败: %v\n%s", err, out)
-	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	root := t.TempDir()
-	if err := scaffoldInit(root, "example.com/e2e", false); err != nil {
-		t.Fatal(err)
-	}
-	if err := scaffoldAdd(root, "gateway", "server", true, "127.0.0.1:19500", ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := scaffoldAdd(root, "cloud", "client", false, "127.0.0.1:19600", ""); err != nil {
 		t.Fatal(err)
 	}
 	gomod := filepath.Join(root, "go.mod")
 	if err := os.WriteFile(gomod, []byte(readFileT(t, gomod)+"\nreplace github.com/lucas-sw/prism => "+repoRoot+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := scaffoldInit(root, module, true); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	return root
+}
+
+// contractServer 返回一份最小 server 契约。
+func contractServer(port int, group string) string {
+	return "port = " + itoa(port) + "\n\n[[command]]\n" +
+		"group = \"" + group + "\"\ninitiator = \"client\"\n" +
+		"req_cmd = 0x01\nreq_msg = \"LoginReq\"\n" +
+		"resp_cmd = 0x81\nresp_msg = \"LoginAns\"\nbind_field = \"client_id\"\n"
+}
+
+// contractClient 返回一份最小 client 契约（多一行 target）。
+func contractClient(port int, group, target string) string {
+	return "port = " + itoa(port) + "\ntarget = \"" + target + "\"\n\n[[command]]\n" +
+		"group = \"" + group + "\"\ninitiator = \"client\"\n" +
+		"req_cmd = 0x01\nreq_msg = \"LoginReq\"\n" +
+		"resp_cmd = 0x81\nresp_msg = \"LoginAns\"\nbind_field = \"client_id\"\n"
+}
+
+// TestGenEndToEnd 端到端：契约 → 生成 → 声明 API → 重建 → 编译（需 protoc）。
+func TestGenEndToEnd(t *testing.T) {
+	if _, err := exec.LookPath("protoc"); err != nil {
+		t.Skip("protoc 不可用，跳过端到端")
+	}
+	root := writeE2EProject(t, "example.com/e2e", "gateway", map[string]string{
+		"gateway.server.toml": contractServer(19500, "gateway"),
+		"gateway.client.toml": contractClient(19500, "gateway", "gateway-server"),
+	})
+
 	if err := generate(root, false); err != nil {
 		t.Fatalf("gen: %v", err)
 	}
+	// 协议产物落 protocol/<group>/，且不再有中间 route TOML
+	if _, err := os.Stat(filepath.Join(root, "protocol", "gateway", "gateway.pb.go")); err != nil {
+		t.Fatalf("缺少 protocol/gateway/gateway.pb.go: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "protocol", "gateway", "gateway.toml")); err == nil {
+		t.Fatal("protocol/ 下不应再生成 route TOML")
+	}
 
-	// 声明跨服 API 并反复生成：API 字段出现，且生成物幂等
-	apiPath := filepath.Join(root, "apps/gateway/api/api.go")
+	// 声明跨服 API，二次生成应出现字段
+	apiPath := filepath.Join(root, "apps/gateway-server/api/api.go")
 	if err := os.MkdirAll(filepath.Dir(apiPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -63,14 +102,14 @@ func TestGenEndToEnd(t *testing.T) {
 		t.Fatalf("二次 gen: %v", err)
 	}
 	prismGo := readFileT(t, filepath.Join(root, "internal/gen/p/prism.go"))
-	if !strings.Contains(prismGo, "gatewayapi.API") {
+	if !strings.Contains(prismGo, "gatewayserverapi.API") {
 		t.Fatalf("声明 API 后应生成字段:\n%s", prismGo)
 	}
 
-	// 跨服契约由 app.go 实现（四层布局下 controller 是生成物，不可手改）
-	ctrlPath := filepath.Join(root, "apps/gateway/app.go")
-	src := readFileT(t, ctrlPath) + "\n// Ping 实现 api.API。\nfunc (s *Service) Ping() error { return nil }\n"
-	if err := os.WriteFile(ctrlPath, []byte(src), 0o644); err != nil {
+	// 跨服契约由 app.go 实现（app.go 是用户所有的装配壳，仅首次写入）
+	appPath := filepath.Join(root, "apps/gateway-server/app.go")
+	src := readFileT(t, appPath) + "\n// Ping 实现 api.API。\nfunc (s *Service) Ping() error { return nil }\n"
+	if err := os.WriteFile(appPath, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := generate(root, false); err != nil {
@@ -96,57 +135,31 @@ func TestGenEndToEnd(t *testing.T) {
 	}
 }
 
-// TestGenOneProtoBothRoles 验证同一 proto 生成 server 与 client 两个服务。
+// TestGenOneProtoBothRoles 验证同一 proto 由两份契约产出 server 与 client 两个服务。
 func TestGenOneProtoBothRoles(t *testing.T) {
 	if _, err := exec.LookPath("protoc"); err != nil {
 		t.Skip("protoc 不可用，跳过端到端")
 	}
-	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	binDir := t.TempDir()
-	build := exec.Command("go", "build", "-o", filepath.Join(binDir, "protoc-gen-prism"), "./cmd/protoc-gen-prism")
-	build.Dir = repoRoot
-	build.Env = append(os.Environ(), "GOCACHE="+filepath.Join(os.TempDir(), "prism-e2e-gocache"))
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Skipf("构建 protoc-gen-prism 失败: %v\n%s", err, out)
-	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	root := writeE2EProject(t, "example.com/dual", "iot", map[string]string{
+		"iot.server.toml": contractServer(19100, "iot"),
+		"iot.client.toml": contractClient(19100, "iot", "iot-server"),
+	})
 
-	root := t.TempDir()
-	if err := scaffoldInit(root, "example.com/dual", false); err != nil {
-		t.Fatal(err)
-	}
-	// 一个协议 + 两个服务：基础 server，派生 client
-	if err := scaffoldAdd(root, "iot-core", "server", false, "127.0.0.1:19100", ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := scaffoldAdd(root, "iot-edge", "client", false, "127.0.0.1:19100", "iot-core"); err != nil {
-		t.Fatal(err)
-	}
-	gomod := filepath.Join(root, "go.mod")
-	if err := os.WriteFile(gomod, []byte(readFileT(t, gomod)+"\nreplace github.com/lucas-sw/prism => "+repoRoot+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	if err := generate(root, false); err != nil {
 		t.Fatalf("gen: %v", err)
 	}
 
-	// 基础协议只有 ServerService，派生角色胶水只有 ClientService 且重导出消息类型
-	core := readFileT(t, filepath.Join(root, "apps/iot-core/proto/iot-core_prism.go"))
-	if !strings.Contains(core, "type ServerService interface") || strings.Contains(core, "type ClientService interface") {
-		t.Fatalf("基础协议应只含 ServerService:\n%s", core)
+	// 双端胶水分别落在 protocol/<group>/{server,client}
+	for _, f := range []string{
+		"protocol/iot/server/iot_prism.go",
+		"protocol/iot/client/iot_prism.go",
+	} {
+		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
+			t.Fatalf("缺少 %s: %v", f, err)
+		}
 	}
-	edge := readFileT(t, filepath.Join(root, "apps/iot-edge/proto/iot-edge_prism.go"))
-	if !strings.Contains(edge, "type ClientService interface") {
-		t.Fatalf("派生胶水应含 ClientService:\n%s", edge)
-	}
-	if !strings.Contains(edge, "type LoginReq = ") {
-		t.Fatalf("派生胶水应重导出消息类型:\n%s", edge)
-	}
-	if !strings.Contains(readFileT(t, filepath.Join(root, "prism.toml")), `role = "client"`) {
-		t.Fatal("prism.toml 应记录派生实例角色")
+	if _, err := os.Stat(filepath.Join(root, "protocol", "iot", "iot.toml")); err == nil {
+		t.Fatal("protocol/ 下不应再生成 route TOML")
 	}
 
 	buildAll := exec.Command("go", "build", "./...")

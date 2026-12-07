@@ -4,7 +4,7 @@ package p
 
 import (
 	"errors"
-	echopb "example.com/single-service/apps/echo/proto"
+	echopb "example.com/single-service/protocol/echo"
 	"log/slog"
 	"sync"
 )

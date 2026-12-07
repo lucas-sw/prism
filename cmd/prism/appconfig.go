@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"github.com/lucas-sw/prism/internal/gen"
 )
 
 // 本文件实现「config/ 目录多 TOML」的解析与校验。
@@ -562,7 +563,7 @@ func projectFromConfig(root, configDir string) (*Project, error) {
 			ProtoDir:  filepath.Join(root, "protocol", stem),
 			ProtoFile: s.Proto,
 			TOMLFile:  s.Source,
-			PkgName:   protoPkg(stem),
+			PkgName:   protoPkgOfProto(s.Proto, stem),
 		}
 	}
 
@@ -575,6 +576,7 @@ func projectFromConfig(root, configDir string) (*Project, error) {
 			AppDir: filepath.Join("apps", s.App),
 			Role:   s.Type,
 			Addr:   fmt.Sprintf("127.0.0.1:%d", s.Port),
+			Cache:  s.Cache.Enabled,
 		})
 	}
 
@@ -601,15 +603,8 @@ func projectFromConfig(root, configDir string) (*Project, error) {
 		if err != nil {
 			return nil, err
 		}
-		dir := filepath.Join(root, "protocol", pr.Name)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, err
-		}
-		routePath := filepath.Join(dir, pr.Name+".toml")
-		if err := writeRouteTOML(routePath, pr, owners); err != nil {
-			return nil, err
-		}
-		pr.TOMLFile = routePath
+		pr.TOMLFile = pr.ProtoFile
+		pr.Route = buildRoute(pr, owners)
 		pr.Transport = pickTransport(owners)
 	}
 
@@ -631,11 +626,12 @@ func specsForProto(specs []appSpec, protoName string) ([]appSpec, error) {
 	return out, nil
 }
 
-// writeRouteTOML 把 config 契约里的协议级声明编译成生成器可读的 route TOML。
+// buildRoute 把 configs 契约里的协议级声明合并成生成器入参。
 //
-// 生成器只需要 [prism].roles/framing 与 [[command]]；app 编排信息（app/port/
-// depends/target）不参与代码生成，故不写入。
-func writeRouteTOML(path string, p *Proto, owners []appSpec) error {
+// 生成器只需要 roles/framing/cache/db/transport/envelope 与命令表；
+// app 编排信息（app/port/depends/target）不参与代码生成，故不合并。
+// 结果只在内存中传递，磁盘上不再产生 protocol/<name>/<name>.toml。
+func buildRoute(p *Proto, owners []appSpec) *gen.Route {
 	framing := ""
 	for _, o := range owners {
 		if o.Framing != "" {
@@ -646,7 +642,8 @@ func writeRouteTOML(path string, p *Proto, owners []appSpec) error {
 	if framing == "" {
 		framing = "cmd16"
 	}
-	// roles：本协议存在的全部端。
+
+	// roles：本协议存在的全部端，顺序固定为 server, client。
 	var roles []string
 	for _, r := range []string{"server", "client"} {
 		for _, o := range owners {
@@ -657,108 +654,61 @@ func writeRouteTOML(path string, p *Proto, owners []appSpec) error {
 		}
 	}
 
-	var b strings.Builder
-	b.WriteString("# 由 prism gen 从 configs/ 契约生成，请勿手改。\n")
-	b.WriteString("[prism]\n")
-	b.WriteString("roles = [")
-	for i, r := range roles {
-		if i > 0 {
-			b.WriteString(", ")
-		}
-		fmt.Fprintf(&b, "%q", r)
-	}
-	b.WriteString("]\n")
-	fmt.Fprintf(&b, "framing = %q\n", framing)
+	r := &gen.Route{Roles: roles, Framing: framing}
 
 	// 缓存/数据层：任一端启用即生效。
 	for _, o := range owners {
 		if o.Cache.Enabled {
-			b.WriteString("\n[cache]\nenabled = true\n")
+			r.CacheEnabled = true
 			break
 		}
 	}
 	for _, o := range owners {
 		if o.DB.Enabled {
-			b.WriteString("\n[db]\nenabled = true\n")
-			if o.DB.DDLDir != "" {
-				fmt.Fprintf(&b, "ddl_dir = %q\n", o.DB.DDLDir)
-			}
+			r.DBEnabled = true
+			r.DDLDir = o.DB.DDLDir
 			break
 		}
 	}
 
 	// configs 模式下协议产物统一落 protocol/<name>/，要求 go_package 匹配。
-	b.WriteString("\n[transport]\nstrict_layout = true\n")
-
-	// 传输外壳：任一端声明即生效。
-	if ts := pickTransport(owners); ts.Kind != "" || len(ts.Magic) > 0 || len(ts.Tail) > 0 || ts.CmdInProtobuf {
-		b.WriteString("\n[transport]\n")
-		if ts.Kind != "" {
-			fmt.Fprintf(&b, "kind = %q\n", ts.Kind)
-		}
-		if len(ts.Magic) > 0 {
-			fmt.Fprintf(&b, "magic = [%s]\n", byteList(ts.Magic))
-		}
-		if len(ts.Tail) > 0 {
-			fmt.Fprintf(&b, "tail = [%s]\n", byteList(ts.Tail))
-		}
-		if ts.Strip {
-			b.WriteString("strip = true\n")
-		}
-		if ts.CmdInProtobuf {
-			b.WriteString("cmd_in_protobuf = true\n")
-		}
+	ts := pickTransport(owners)
+	r.Transport = gen.RouteTransport{
+		Kind:          ts.Kind,
+		Magic:         ts.Magic,
+		Tail:          ts.Tail,
+		Strip:         ts.Strip,
+		CmdInProtobuf: ts.CmdInProtobuf,
+		StrictLayout:  true,
 	}
 
-	// 信封：任一端声明即生效（同一协议两端应一致）。
-	ev0 := pickEnvelope(owners)
-	if len(ev0.BinaryHeader) > 0 {
-		// 二进制头模式：逐字段写出字节布局。
-		b.WriteString("\n[envelope]\n")
-		if ev0.Endian != "" {
-			fmt.Fprintf(&b, "endian = %q\n", ev0.Endian)
-		}
-		if ev0.RespCmdMask != 0 {
-			fmt.Fprintf(&b, "resp_cmd_mask = 0x%02X\n", ev0.RespCmdMask)
-		}
-		for _, f := range ev0.BinaryHeader {
-			b.WriteString("\n[[envelope.binary_header]]\n")
-			fmt.Fprintf(&b, "field = %q\n", f.Field)
-			fmt.Fprintf(&b, "type = %q\n", f.Type)
-			if f.Value != 0 {
-				fmt.Fprintf(&b, "value = 0x%X\n", f.Value)
-			}
-			if f.Size != 0 {
-				fmt.Fprintf(&b, "size = %d\n", f.Size)
-			}
-			if f.Algorithm != "" {
-				fmt.Fprintf(&b, "algorithm = %q\n", f.Algorithm)
-			}
-			if f.Covers != "" {
-				fmt.Fprintf(&b, "covers = %q\n", f.Covers)
-			}
-		}
+	ev := pickEnvelope(owners)
+	r.Envelope = gen.RouteEnvelope{
+		Message:     ev.Message,
+		RespCmdMask: ev.RespCmdMask,
+		PayloadKind: ev.PayloadKind,
+		Endian:      ev.Endian,
+		Fields: gen.RouteEnvelopeFields{
+			Cmd:       ev.Fields.Cmd,
+			ReqID:     ev.Fields.ReqID,
+			SrcTermID: ev.Fields.SrcTermID,
+			DstTermID: ev.Fields.DstTermID,
+			Code:      ev.Fields.Code,
+			Payload:   ev.Fields.Payload,
+		},
 	}
-	if ev := ev0; ev.Message != "" {
-		b.WriteString("\n[envelope]\n")
-		fmt.Fprintf(&b, "message = %q\n", ev.Message)
-		if ev.RespCmdMask != 0 {
-			fmt.Fprintf(&b, "resp_cmd_mask = 0x%02X\n", ev.RespCmdMask)
-		}
-		if ev.PayloadKind != "" {
-			fmt.Fprintf(&b, "payload_kind = %q\n", ev.PayloadKind)
-		}
-		b.WriteString("\n[envelope.fields]\n")
-		fmt.Fprintf(&b, "cmd = %q\n", ev.Fields.Cmd)
-		fmt.Fprintf(&b, "req_id = %q\n", ev.Fields.ReqID)
-		fmt.Fprintf(&b, "src_term_id = %q\n", ev.Fields.SrcTermID)
-		fmt.Fprintf(&b, "dst_term_id = %q\n", ev.Fields.DstTermID)
-		fmt.Fprintf(&b, "code = %q\n", ev.Fields.Code)
-		fmt.Fprintf(&b, "payload = %q\n", ev.Fields.Payload)
+	for _, f := range ev.BinaryHeader {
+		r.Envelope.BinaryHeader = append(r.Envelope.BinaryHeader, gen.RouteBinaryHeaderField{
+			Field:     f.Field,
+			Type:      f.Type,
+			Value:     f.Value,
+			Size:      f.Size,
+			Algorithm: f.Algorithm,
+			Covers:    f.Covers,
+		})
 	}
 
-	// 命令：取各端声明的并集，按 (req_cmd, name) 去重。
-	// 两端是否写成一致由用户负责——框架只保证不丢命令。
+	// 命令：取各端声明的并集，按 req_cmd 去重（两端是否一致由用户负责）。
 	seen := map[uint32]bool{}
 	for _, o := range owners {
 		for _, c := range o.Commands {
@@ -766,29 +716,21 @@ func writeRouteTOML(path string, p *Proto, owners []appSpec) error {
 				continue
 			}
 			seen[c.ReqCmd] = true
-			b.WriteString("\n[[command]]\n")
-			fmt.Fprintf(&b, "group = %q\n", c.Group)
-			fmt.Fprintf(&b, "initiator = %q\n", c.Initiator)
-			fmt.Fprintf(&b, "req_cmd = 0x%02X\n", c.ReqCmd)
-			fmt.Fprintf(&b, "req_msg = %q\n", c.ReqMsg)
-			if c.NoReply {
-				b.WriteString("no_reply = true\n")
-			} else {
-				fmt.Fprintf(&b, "resp_cmd = 0x%02X\n", c.RespCmd)
-				fmt.Fprintf(&b, "resp_msg = %q\n", c.RespMsg)
-			}
-			if c.BindField != "" {
-				fmt.Fprintf(&b, "bind_field = %q\n", c.BindField)
-			}
-			if c.SeqField != "" {
-				fmt.Fprintf(&b, "seq_field = %q\n", c.SeqField)
-			}
-			if c.Periodic != "" {
-				fmt.Fprintf(&b, "periodic = %q\n", c.Periodic)
-			}
+			r.Commands = append(r.Commands, gen.RouteCommand{
+				Group:     c.Group,
+				Initiator: c.Initiator,
+				ReqCmd:    c.ReqCmd,
+				ReqMsg:    c.ReqMsg,
+				RespCmd:   c.RespCmd,
+				RespMsg:   c.RespMsg,
+				NoReply:   c.NoReply,
+				BindField: c.BindField,
+				SeqField:  c.SeqField,
+				Periodic:  c.Periodic,
+			})
 		}
 	}
-	return os.WriteFile(path, []byte(b.String()), 0o644)
+	return r
 }
 
 // protoPkg 返回协议生成包名（去分隔符 + pb 后缀）。

@@ -15,8 +15,8 @@ import (
 
 	echo "example.com/single-service/apps/echo"
 	svcEcho "example.com/single-service/apps/echo"
-	echopb "example.com/single-service/apps/echo/proto"
 	"example.com/single-service/internal/gen/p"
+	echopb "example.com/single-service/protocol/echo"
 	"github.com/BurntSushi/toml"
 	"github.com/lucas-sw/prism/pkg/assembly"
 	"github.com/lucas-sw/prism/pkg/interaction"
@@ -60,6 +60,12 @@ type serviceConfig struct {
 	CacheShards int    `toml:"cache_shards"`
 }
 
+// contractDefaults 是 configs/ 契约推导出的默认地址（服务名 -> host:port）。
+// 由 prism gen 生成；需要覆盖时在工程根放置 prism.toml。
+var contractDefaults = map[string]string{
+	"echo": "127.0.0.1:19400",
+}
+
 // loadConfig 读取运行期配置。
 //
 // configs 模式下配置来自契约（下方 defaults 常量），
@@ -68,7 +74,14 @@ func loadConfig(path string) (fileConfig, error) {
 	var cfg fileConfig
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return cfg, fmt.Errorf("read %s: %w", path, err)
+		// configs 模式：文件缺失时用契约默认值。
+		cfg.Log.Level = "info"
+		cfg.Services = map[string]serviceConfig{}
+		for name, d := range contractDefaults {
+			// 同一个地址：server 读 Listen，client 读 Dial。
+			cfg.Services[name] = serviceConfig{Listen: d, Dial: d, ClientID: name + "-001"}
+		}
+		return cfg, nil
 	}
 	if _, err := toml.Decode(string(data), &cfg); err != nil {
 		return cfg, fmt.Errorf("parse %s: %w", path, err)

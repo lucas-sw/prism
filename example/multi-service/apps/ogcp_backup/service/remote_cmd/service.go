@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 
-	pb "example.com/multi-service/apps/ogcp/proto"
+	pb "example.com/multi-service/protocol/ogcp"
 )
 
 // ErrNotImplemented 表示业务尚未实现。

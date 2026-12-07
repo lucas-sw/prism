@@ -65,7 +65,6 @@ git config --global url."ssh://git@10.15.17.52:2222/dcpc/prism".insteadOf \
 
 ```bash
 go install github.com/lucas-sw/prism/cmd/prism@v0.0.1
-go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@v0.0.1
 
 prism version
 prism doc web          # 打开 http://127.0.0.1:8099
@@ -88,9 +87,9 @@ go env -u GOPRIVATE GONOSUMDB
 > `github.com/lucas-sw/prism` 的 git 操作都会转到 GitLab。
 
 ```bash
-# 2. 生成工程 → 加一个服务 → 生成 → 检查 → 运行
+# 2. 生成工程 → 写 configs/echo/ 契约 → 生成 → 检查 → 运行
 prism init demo -m example.com/demo
-prism add echo --role=server --addr=127.0.0.1:19400
+# 写 configs/echo/{echo.proto, echo.server.toml}
 prism gen
 prism check
 go run .
@@ -99,7 +98,7 @@ go run .
 你只需要写「契约」和「控制器」这两处：
 
 ```toml
-# apps/echo/proto/echo.toml —— 编译期契约
+# configs/echo/echo.server.toml —— 编译期契约
 [prism]
 roles   = ["server"]
 framing = "cmd16"
@@ -172,7 +171,7 @@ prism 文档服务已启动
 | L2 分帧 | `pkg/frame` | 帧体 → `(cmd, payloadStart)`，零拷贝；禁止 import protobuf |
 | L3 会话 | `pkg/session` | 连接、身份绑定、请求/应答配对 |
 | L4 交互 | `pkg/interaction` | Context、Pipeline、Egress、Scheduler、Hook |
-| L5 生成 | `cmd/protoc-gen-prism` | descriptor + TOML → 协议胶水 |
+| L5 生成 | `internal/gen`（由 `prism gen` 进程内调用） | descriptor + `configs/` 契约 → 协议胶水 |
 | L6 装配 | `pkg/assembly` | 配置 + 生成物 → Runtime（Build 不联网） |
 | L7 业务 | `apps/<service>` | 你的业务代码 |
 
@@ -221,11 +220,11 @@ demo/
 关键特性：
 
 - **纯净 `.proto`，声明式 TOML。** 不写自定义 proto option；命令号、方向、
-  身份绑定与周期任务都写在同目录 `<svc>.toml`。
-- **默认轻服务。** 脚手架只生成 `app.go` + `controller/` + `proto/`；
-  `api/`、`service/`、`utils/` 按需自建，不预生成空抽屉。
-- **派生实例。** `prism add iot-edge --role=client --proto=iot-core`
-  让一份协议同时产出双端：基础端包提供消息类型，派生端得到对侧专属胶水并重导出类型。
+  身份绑定与周期任务都写在 `configs/<group>/*.toml`。
+- **默认轻服务。** `prism gen` 只生成 `app.go` + `controller/` + `service/`；
+  `api/`、`utils/` 按需自建，不预生成空抽屉。
+- **同协议双端。** `configs/<group>/` 下同时放 `.server.toml` 与 `.client.toml`，
+  一份协议产出 server 与 client 两套胶水（`protocol/<group>/{server,client}/`）。
 - **单向依赖 DAG。** `prism check` 静态校验 5 条红线
   （`main → internal/gen/app → apps/<svc> → internal/gen/p → apps/<svc>/{proto,api}`）。
 - **幂等生成。** `prism gen` 统一 `go/format`，内容一致不重写（保留 mtime），
@@ -250,7 +249,7 @@ demo/
 | [docs/GUIDE.md](docs/GUIDE.md) | **用户指南**：五分钟跑通、四个场景、组合速查 |
 | [docs/TOML.md](docs/TOML.md) | **TOML 关键字教程**：契约与运行期配置逐项说明 |
 | [docs/USAGE.md](docs/USAGE.md) | **主文档**：0.Quickstart / 1.简介 / 2.关键字含义 / 3.Usage 逐场景操作 |
-| [docs/INSTALL.md](docs/INSTALL.md) | 安装 `prism` / `protoc` / `protoc-gen-go` / `protoc-gen-prism` |
+| [docs/INSTALL.md](docs/INSTALL.md) | 安装 `prism` / `protoc` / `protoc-gen-go` |
 | [docs/CLI.md](docs/CLI.md) | `init` / `add` / `gen` / `check` / `proxy` / `doctor` 命令参考 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | L1–L7 分层、依赖 DAG、可选基础设施定位 |
 | [docs/PARADIGM.md](docs/PARADIGM.md) | 工程范式：N 个 service 单进程装配、四层职责、增量规则 |
@@ -264,14 +263,14 @@ demo/
 
 ```bash
 make cli          # 构建 .bin/prism
-make plugin       # 构建 .bin/protoc-gen-prism
+make cli          # 构建 .bin/prism（生成器已内置）
 go test ./... -race
 go vet ./...
 make arch         # archtest：分层与隔离断言
 ```
 
 仓库结构：`pkg/{net,frame,session,interaction,assembly,cache,db}`、
-`cmd/{prism,protoc-gen-prism}`、`archtest/`、`example/`、`docs/`。
+`cmd/prism`、`internal/gen`、`archtest/`、`example/`、`docs/`。
 
 ## 许可
 

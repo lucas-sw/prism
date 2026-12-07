@@ -280,7 +280,7 @@ reconnect = "1s"
 | --- | --- | --- |
 | 契约位置 | `apps/<svc>/proto/<svc>.{proto,toml}` | `config/<proto>.proto` + `config/<app>.{type}.toml` |
 | 协议产物 | 每个 app 一份 `apps/<svc>/proto/` | `protocol/<proto>/` 共享一份 |
-| 双端 | 派生实例 `prism add --proto` | 两份 TOML（server/client）一等公民 |
+| 双端 | 同目录两份 TOML（server/client） | 一等公民 |
 | 组合根 | `internal/gen/app/run.go` | `bootstrap/` |
 | 全局门面 | `internal/gen/p`（`p.Log`/`p.SvcX`） | `deps_gen.go` 显式注入 |
 | 公共桶 | `internal/common` | 删除 |

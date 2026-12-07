@@ -1,4 +1,4 @@
-# single-service：单服务示例（结构由 prism 工具生成）
+# single-service：单服务示例（configs/ 是唯一契约来源，结构由 prism gen 生成）
 ROOT    := ../..
 PRISM   := $(ROOT)/.bin/prism
 GOCACHE ?= /tmp/gocache-prism
@@ -9,7 +9,6 @@ export PATH := $(abspath $(ROOT)/.bin):$(PATH)
 tools:
 	@mkdir -p $(ROOT)/.bin
 	cd $(ROOT) && GOCACHE=$(GOCACHE) go build -o .bin/prism ./cmd/prism
-	cd $(ROOT) && GOCACHE=$(GOCACHE) go build -o .bin/protoc-gen-prism ./cmd/protoc-gen-prism
 
 gen: tools
 	$(PRISM) gen

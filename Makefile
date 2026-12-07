@@ -11,7 +11,7 @@ COMMIT    ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS   := -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildTime=$(BUILD_TIME)
 
-.PHONY: all build test arch plugin cli doctor clean verify verify-fast
+.PHONY: all build test arch cli doctor clean verify verify-fast
 
 all: build test
 
@@ -24,21 +24,15 @@ test:
 arch:
 	GOCACHE=$(GOCACHE) go test ./archtest -v -count=1
 
-# 给业务项目构建生成器二进制
-plugin: $(BIN)/protoc-gen-prism
-
-$(BIN)/protoc-gen-prism: $(wildcard cmd/protoc-gen-prism/*.go) go.mod
+# prism CLI：脚手架 + 生成器（单二进制，生成逻辑在 internal/gen 进程内调用）
+#
+# 刻意 phony：二进制里注入了 git 版本号，按文件时间戳判断会静默复用旧构建。
+# go build 自身有缓存，重复执行只多几十毫秒。
+cli:
 	@mkdir -p $(BIN)
-	GOCACHE=$(GOCACHE) go build -o $@ ./cmd/protoc-gen-prism
+	GOCACHE=$(GOCACHE) go build -ldflags "$(LDFLAGS)" -o $(BIN)/prism ./cmd/prism
 
-# prism CLI：脚手架与编排器
-cli: $(BIN)/prism
-
-$(BIN)/prism: $(wildcard cmd/prism/*.go) $(wildcard cmd/prism/templates/*.tmpl) go.mod
-	@mkdir -p $(BIN)
-	GOCACHE=$(GOCACHE) go build -ldflags "$(LDFLAGS)" -o $@ ./cmd/prism
-
-doctor: $(BIN)/prism
+doctor: cli
 	@$(BIN)/prism doctor
 
 # 每次改动后的完整验收：小白流程 + 功能修改 + 架构演进 + example 同步

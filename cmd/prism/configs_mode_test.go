@@ -57,11 +57,9 @@ func TestConfigsModeNoPrismTOML(t *testing.T) {
 		t.Fatal("projectFromConfig 应标记 ConfigsMode")
 	}
 
-	// 模拟 gen 中的条件逻辑
+	// 契约模式恒为真：gen 不再有「生成根 prism.toml」的分支。
 	if !proj.ConfigsMode {
-		if err := ensurePrismTOML(proj); err != nil {
-			t.Fatal(err)
-		}
+		t.Fatal("projectFromConfig 必须标记 ConfigsMode")
 	}
 
 	if _, err := os.Stat(filepath.Join(root, "prism.toml")); err == nil {

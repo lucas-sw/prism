@@ -28,8 +28,6 @@ func run(args []string) int {
 	switch args[0] {
 	case "init":
 		return cmdInit(args[1:])
-	case "add":
-		return cmdAdd(args[1:])
 	case "gen":
 		return cmdGen(args[1:])
 	case "check":
@@ -68,8 +66,6 @@ func usage() {
   prism init [dir] [-m|--module <go-module>]
                                           初始化工程骨架
                                           dir 是落盘目录（默认 .）；-m 省略时取目录名
-  prism add <name> --role=server|client    新增服务（apps/<name>/）
-                [--cache] [--addr=host:port] [--proto <base>]
   prism gen                               生成协议代码并装配全部服务
   prism check                             校验服务隔离红线
   prism doctor [-install]                 检查工具链（protoc / protoc-gen-go / protoc-gen-prism）
@@ -219,32 +215,6 @@ func printInitUsage(w io.Writer) {
   prism init opss -m example.com/opss     目录与 module 分别指定
   prism init opss -m github.com/acme/opss 模块路径带域名
 `)
-}
-
-// cmdAdd 新增协议目录。
-func cmdAdd(args []string) int {
-	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "用法: prism add <name> --role=server|client")
-		return 2
-	}
-	name := args[0]
-	fs := flag.NewFlagSet("add", flag.ContinueOnError)
-	role := fs.String("role", "server", "server|client")
-	cache := fs.Bool("cache", false, "启用该服务的本地缓存")
-	addr := fs.String("addr", "", "监听地址或拨号地址（留空按角色生成默认值）")
-	base := fs.String("proto", "", "派生服务：复用已有服务的协议目录，如 --proto ceis")
-	if err := fs.Parse(args[1:]); err != nil {
-		return 2
-	}
-	if *role != "server" && *role != "client" {
-		fmt.Fprintf(os.Stderr, "role 必须是 server 或 client，得到 %q\n", *role)
-		return 2
-	}
-	if err := scaffoldAdd(".", name, *role, *cache, *addr, *base); err != nil {
-		fmt.Fprintln(os.Stderr, "add 失败:", err)
-		return 1
-	}
-	return 0
 }
 
 // cmdGen 执行完整生成。

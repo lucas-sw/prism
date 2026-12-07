@@ -5,9 +5,9 @@ Prism 由两部分组成：
 | 组件 | 作用 | 安装方式 |
 | --- | --- | --- |
 | **库** `github.com/lucas-sw/prism` | 框架本体，被业务项目引用 | `go.mod` 加 require |
-| **生成器** `protoc-gen-prism` | 读 TOML + proto，生成代码 | `go install` |
+| **CLI** `prism` | 脚手架 + 代码生成（生成器已内置，单二进制） | `go install` |
 
-只需要 Go 和 protoc，没有 Node、没有 Docker、没有外部服务。
+只需要 Go、protoc 与 protoc-gen-go，没有 Node、没有 Docker、没有外部服务。
 
 ---
 
@@ -19,7 +19,7 @@ Prism 由两部分组成：
 ```bash
 git clone ssh://git@10.15.17.52:2222/dcpc/prism.git
 cd prism
-make cli && make plugin            # 产出 .bin/prism 与 .bin/protoc-gen-prism
+make cli                           # 产出 .bin/prism（生成器已内置）
 export PATH="$PWD/.bin:$PATH"
 prism doctor
 ```
@@ -34,7 +34,7 @@ prism doctor
 curl -fsSL https://raw.githubusercontent.com/lucas-sw/prism/main/scripts/install.sh | bash
 ```
 
-脚本会检查依赖、安装工具、验证结果。卸载：删除 `$(go env GOPATH)/bin/protoc-gen-prism` 即可。
+脚本会检查依赖、安装工具、验证结果。卸载：删除 `$(go env GOPATH)/bin/prism` 即可。
 
 ---
 
@@ -84,17 +84,20 @@ protoc 生成 proto 消息代码用的官方插件：
 go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.31.0   # 最低版本，可装更新版本
 ```
 
-### 4. 安装 protoc-gen-prism
+### 4. 安装 prism CLI
+
+**不需要**再单独安装生成器插件：代码生成已经内置在 `prism` 里，
+`prism gen` 在进程内完成协议胶水与装配层生成。
 
 ```bash
-go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@latest
+go install github.com/lucas-sw/prism/cmd/prism@latest
 ```
 
 > 本地开发（未发布到 Go proxy 时）：
 >
 > ```bash
 > git clone git@github.com:lucas-sw/prism.git
-> cd prism && make plugin    # 产出 .bin/protoc-gen-prism
+> cd prism && make cli       # 产出 .bin/prism
 > export PATH=$PWD/.bin:$PATH
 > ```
 
@@ -119,7 +122,6 @@ prism doctor  (darwin/arm64, go go1.21.5)
   ✓ go                     go version go1.21.5 darwin/arm64
   ✓ protoc                 libprotoc 3.19.4
   ✓ protoc-gen-go          /Users/you/go/bin/protoc-gen-go
-  ✓ protoc-gen-prism       /Users/you/go/bin/protoc-gen-prism
   ✓ prism 模块来源             默认 GitHub (github.com/lucas-sw/prism)
   ✓ GOPATH/bin 在 PATH 中
 
@@ -172,8 +174,8 @@ replace github.com/lucas-sw/prism => ../prism
 
 ```bash
 prism init myservice -m example.com/myservice   # go.mod / main.go / internal/common
-prism add myservice --role=server --cache --addr=127.0.0.1:19100
-prism gen                            # protoc + 协议胶水 + internal/gen 装配层
+# 写 configs/myservice/ 三件套（proto + server.toml + client.toml）
+prism gen                                       # protoc + 协议胶水 + 四层目录 + internal/gen 装配层
 ```
 
 生成的工程结构（目录即服务）：
@@ -181,11 +183,13 @@ prism gen                            # protoc + 协议胶水 + internal/gen 装�
 ```text
 myservice/
 ├── main.go                 app.MustRun(ctx)
-├── prism.toml              拓扑 / 端口 / 重连 / 缓存 / 日志
-├── apps/myservice/
-│   ├── app.go              极薄装配壳（service + controller）
-│   ├── proto/              myservice.proto + myservice.toml + 生成胶水
-│   └── controller/         入站处理，按业务拆文件
+├── configs/myservice/      ★ 唯一契约来源：.proto + .server.toml + .client.toml
+├── protocol/myservice/     ★ 生成物：myservice.pb.go + 胶水（不含任何 .toml）
+├── apps/myservice-server/
+│   ├── app.go              装配壳（仅首次写入，之后归用户）
+│   ├── api.go / app_gen.go 生成物
+│   ├── controller/<group>/ 入站处理（生成物）
+│   └── service/<group>/    业务实现（仅首次写入，之后归用户）
 └── internal/
     ├── common/             全局基座（consts / vars / errors / utils）
     └── gen/{p,app}         全局门面 + 全局装配（100% 机生）
@@ -194,8 +198,8 @@ myservice/
 编写业务只需改两处：
 
 ```bash
-vim apps/myservice/proto/myservice.proto   # 消息定义
-vim apps/myservice/controller/controller.go # 处理逻辑（日志用 p.Log）
+vim configs/myservice/myservice.proto                  # 消息定义
+vim apps/myservice-server/service/<group>/service.go   # 处理逻辑（日志用 p.Log）
 prism gen && go run .
 ```
 
@@ -204,19 +208,18 @@ prism gen && go run .
 
 ## 常见问题
 
-### `protoc-gen-prism: command not found`
+### `prism: command not found`
 
 ```bash
-go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@latest
+go install github.com/lucas-sw/prism/cmd/prism@latest
 export PATH=$PATH:$(go env GOPATH)/bin
 ```
 
-### `protoc-gen-prism: program not found or is not executable`
+### 升级后仍在用旧生成逻辑
 
-protoc 找不到插件。确认：
-
-1. `protoc-gen-prism` 在 PATH 中（`which protoc-gen-prism`）
-2. 或显式指定：`protoc --plugin=protoc-gen-prism=$(which protoc-gen-prism) ...`
+`prism` 是单二进制，生成器与 CLI 一起发布——升级 = 重装 `prism` 一个命令即可。
+旧版本如果装过 `protoc-gen-prism`，可以直接删除（`rm $(go env GOPATH)/bin/protoc-gen-prism`），
+`prism gen` 不再调用它。
 
 ### `go: module github.com/lucas-sw/prism: unrecognized import path`
 
@@ -259,7 +262,6 @@ lsof -i :9000        # 找到进程
 | Go | 1.21 | ✅ | 编译框架与业务 |
 | protoc | 3.3 | ✅ | 编译 proto（`--go_opt` 自 3.3 引入） |
 | protoc-gen-go | 1.31 | ✅ | 生成消息代码 |
-| protoc-gen-prism | latest | ✅ | 生成协议胶水 |
 | make | 任意 | 可选 | 简化构建命令 |
 | protobuf runtime | 1.31 | 自动 | 由 go.mod 引入 |
 

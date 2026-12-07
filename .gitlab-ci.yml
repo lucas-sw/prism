@@ -2,7 +2,7 @@
 #
 # 覆盖：构建 → 静态检查 → 单测(race) → 架构断言 → 示例工程生成幂等。
 # 需求：GitLab Runner 使用 docker executor；示例工程通过 replace => ../../ 引用本仓库，
-#       因此必须在仓库根构建 .bin/prism 与 .bin/protoc-gen-prism 后再进示例目录。
+#       因此必须在仓库根构建 .bin/prism 后再进示例目录。
 
 stages:
   - test
@@ -36,12 +36,11 @@ test:
 example:
   stage: example
   script:
-    # 构建本仓库的 CLI 与 protoc 插件
+    # 构建本仓库的 CLI（单二进制，生成器已内置）
     - mkdir -p .bin
-    - go build -o .bin/protoc-gen-prism ./cmd/protoc-gen-prism
     - go build -o .bin/prism ./cmd/prism
     - export PATH="$CI_PROJECT_DIR/.bin:$PATH"
-    - which prism protoc-gen-prism
+    - which prism
     # 单服务示例：生成 → 构建 → 隔离检查
     - cd example/single-service
     - prism gen

@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/BurntSushi/toml"
+	"github.com/lucas-sw/prism/internal/gen"
 )
 
 // Project 是整个工程的中间表示（ProjectIR）。
@@ -63,6 +63,9 @@ type Proto struct {
 	PkgName string // 生成包名，如 ceispb
 	// Transport 是 [transport] 段（configs 模式下由 CLI 解析）。
 	Transport transportSpec
+	// Route 是交给生成器的协议级声明（configs 模式下由契约合并而成）。
+	// 进程内直接传入，不再落任何中间 TOML。
+	Route *gen.Route
 }
 
 // Service 是运行期服务实例（可与 Proto 一对一，也可同协议派生多实例）。
@@ -142,38 +145,6 @@ func (p *Project) ProtoByName(name string) (Proto, bool) {
 	return Proto{}, false
 }
 
-// Discover 解析整个工程，构建 ProjectIR。
-func Discover(root string) (*Project, error) {
-	abs, err := filepath.Abs(root)
-	if err != nil {
-		return nil, err
-	}
-	proj := &Project{Root: abs}
-
-	module, err := readModule(abs)
-	if err != nil {
-		return nil, err
-	}
-	proj.Module = module
-
-	cfgPath := filepath.Join(abs, "prism.toml")
-	if data, err := os.ReadFile(cfgPath); err == nil {
-		if _, err := toml.Decode(string(data), &proj.Config); err != nil {
-			return nil, fmt.Errorf("prism.toml: %w", err)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-
-	protos, err := scanProtos(abs)
-	if err != nil {
-		return nil, err
-	}
-	proj.Protos = protos
-	proj.Services = deriveServices(proj.Config, protos)
-	return proj, nil
-}
-
 // readModule 从 go.mod 读取模块路径。
 func readModule(root string) (string, error) {
 	data, err := os.ReadFile(filepath.Join(root, "go.mod"))
@@ -188,111 +159,6 @@ func readModule(root string) (string, error) {
 	}
 	return "", errors.New("go.mod: module directive not found")
 }
-
-// scanProtos 扫描 apps/<name>/proto/<name>.proto。
-func scanProtos(root string) ([]Proto, error) {
-	base := filepath.Join(root, "apps")
-	entries, err := os.ReadDir(base)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	var out []Proto
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		appDir := filepath.Join(base, name)
-		protoDir := filepath.Join(appDir, "proto")
-		protoFile := filepath.Join(protoDir, name+".proto")
-		if _, err := os.Stat(protoFile); err != nil {
-			continue // 派生实例没有自己的 proto/
-		}
-		pr := Proto{
-			Name: name, AppDir: appDir, ProtoDir: protoDir, ProtoFile: protoFile,
-			TOMLFile: filepath.Join(protoDir, name+".toml"), PkgName: protoPkg(name),
-		}
-		if f, err := os.Open(pr.TOMLFile); err == nil {
-			var rt routeMeta
-			if _, err := toml.NewDecoder(f).Decode(&rt); err == nil {
-				pr.Role = rt.Service.Role
-				pr.Addr = rt.Service.Addr
-				pr.Cache = rt.Cache.Enabled
-			}
-			_ = f.Close()
-		}
-		if pr.Role == "" {
-			pr.Role = defaultRole
-		}
-		out = append(out, pr)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, nil
-}
-
-// routeMeta 只读取协议 TOML 的少数字段。
-type routeMeta struct {
-	Service struct {
-		Role string `toml:"role"`
-		Addr string `toml:"addr"`
-	} `toml:"service"`
-	Cache struct {
-		Enabled bool `toml:"enabled"`
-	} `toml:"cache"`
-}
-
-// deriveServices 由协议目录与 [services.<alias>] 派生服务列表。
-func deriveServices(cfg PrismConfig, protos []Proto) []Service {
-	byProto := map[string]Proto{}
-	for _, p := range protos {
-		byProto[p.Name] = p
-	}
-	var out []Service
-	seen := map[string]bool{}
-	claim := func(name, proto string) {
-		if seen[name] {
-			return
-		}
-		pr, ok := byProto[proto]
-		if !ok {
-			return
-		}
-		seen[name] = true
-		role := pr.Role
-		if rc, ok := cfg.Services[name]; ok && rc.Role != "" {
-			role = rc.Role
-		}
-		out = append(out, Service{
-			Name: name, Proto: proto, AppDir: filepath.Join("apps", name),
-			Role: role, Addr: pr.Addr, Cache: pr.Cache,
-			SeparateGlue: name != proto && role != pr.Role,
-		})
-	}
-
-	names := make([]string, 0, len(cfg.Services))
-	for name := range cfg.Services {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		proto := cfg.Services[name].Proto
-		if proto == "" {
-			proto = name
-		}
-		claim(name, proto)
-	}
-	for _, p := range protos {
-		claim(p.Name, p.Name)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
-}
-
-// defaultRole 在协议 TOML 缺失时使用。
-const defaultRole = "server"
 
 // sortedServices 返回按名称排序的服务。
 func sortedServices(proj *Project) []Service {

@@ -9,7 +9,6 @@ export PATH := $(abspath $(ROOT)/.bin):$(PATH)
 tools:
 	@mkdir -p $(ROOT)/.bin
 	cd $(ROOT) && GOCACHE=$(GOCACHE) go build -o .bin/prism ./cmd/prism
-	cd $(ROOT) && GOCACHE=$(GOCACHE) go build -o .bin/protoc-gen-prism ./cmd/protoc-gen-prism
 
 gen: tools
 	$(PRISM) gen

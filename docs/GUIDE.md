@@ -6,8 +6,7 @@
 
 ```bash
 # 1. 装工具（一次性）
-go install github.com/lucas-sw/prism/cmd/prism@v0.1.0-opss.3
-go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@v0.1.0-opss.3
+go install github.com/lucas-sw/prism/cmd/prism@latest   # 单二进制：生成器已内置
 
 # 2. 建工程
 prism init mydemo -m example.com/mydemo

@@ -1,18 +1,24 @@
 # prism CLI：目录即服务
 
-`cmd/prism` 是工程脚手架与编排器；`cmd/protoc-gen-prism` 只负责单协议胶水生成。
+`cmd/prism` 是**唯一的二进制**：脚手架、编排器与代码生成器都在里面。
+
+```text
+prism gen
+  ├─ 1. 读 configs/（唯一配置源，旧的 apps/ 扫描已移除）
+  ├─ 2. exec protoc → .pb.go + 临时 descriptor（os.TempDir，读完即删）
+  └─ 3. 进程内把 (Route, FileDescriptorSet) 交给 internal/gen → 协议胶水 + 四层目录
+```
+
+生成过程**不使用任何外部插件二进制**：既没有 `protoc-gen-prism`，
+`protocol/` 下也不会再落中间 `.toml`——契约只存在于 `configs/`。
 
 ## 快速开始
 
 ```bash
 prism proxy /path/to/prism                       # 可选：指定 prism 模块来源（默认 GitHub）
 prism init demo -m example.com/demo             # 在 ./demo 初始化：go.mod / main.go / internal/common
-prism add ceis --role=server --cache --addr=127.0.0.1:19100
-prism add ogcp --role=client --addr=127.0.0.1:19100
-prism add ogcp_backup --role=client --proto=ogcp --addr=127.0.0.1:19201
-# 同一 proto 生成双端：基础 server + 派生 client（role 覆盖写进 prism.toml）
-prism add iot-edge --role=client --proto=iot-core --addr=127.0.0.1:19100
-prism gen                                       # 协议胶水 + internal/gen 装配层 + 隔离检查
+# 写 configs/<group>/ 三件套（proto + server.toml + client.toml）
+prism gen                                       # 协议胶水 + 四层目录 + internal/gen 装配层 + 隔离检查
 prism check                                     # 只跑 5 条隔离红线
 go run .
 ```

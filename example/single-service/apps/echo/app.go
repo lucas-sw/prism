@@ -1,10 +1,12 @@
-// Package echo 是服务 echo 的装配壳：负责生命周期，装配由 app_gen.go 完成。
+// Package echo 是服务 echo 的装配壳：负责生命周期，分组装配由 app_gen.go 完成。
+//
+// 业务实现写在 service/<group>/；跨服契约写在 api/ 并由本文件实现。
 package echo
 
 import (
 	"context"
 
-	echopb "example.com/single-service/apps/echo/proto"
+	echopb "example.com/single-service/protocol/echo"
 	"github.com/lucas-sw/prism/pkg/interaction"
 )
 

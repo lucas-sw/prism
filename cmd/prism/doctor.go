@@ -78,19 +78,6 @@ func checks() []check {
 			fix: []string{"go", "install", "google.golang.org/protobuf/cmd/protoc-gen-go@v1.31.0"},
 		},
 		{
-			name:     "protoc-gen-prism",
-			required: true,
-			hint:     "go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@latest",
-			probe: func() (string, error) {
-				p, err := exec.LookPath("protoc-gen-prism")
-				if err != nil {
-					return "", err
-				}
-				return p, nil
-			},
-			fix: []string{"go", "install", "github.com/lucas-sw/prism/cmd/protoc-gen-prism@latest"},
-		},
-		{
 			// 只展示 prism 自身模块从哪里取，不阻断 doctor：
 			// 未配置时默认 GitHub；配置为本地目录或模块代理时给出可用性判断。
 			name:     "prism 模块来源",

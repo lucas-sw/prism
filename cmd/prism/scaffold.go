@@ -222,81 +222,8 @@ require (
 `, module, prismImportPath)
 }
 
-// scaffoldAdd 创建服务目录（普通服务含 proto/，派生服务复用 base 协议）。
-func scaffoldAdd(root, name, role string, cache bool, addr, baseProto string) error {
-	if name == "" || strings.ContainsAny(name, `/\`) {
-		return fmt.Errorf("服务名 %q 非法", name)
-	}
-	module, err := readModule(root)
-	if err != nil {
-		return err
-	}
-	appDir := filepath.Join(root, "apps", name)
-	if err := os.MkdirAll(appDir, 0o755); err != nil {
-		return err
-	}
-	proj := &Project{Root: root, Module: module}
-
-	if baseProto != "" {
-		if _, err := os.Stat(filepath.Join(root, "apps", baseProto, "proto")); err != nil {
-			return fmt.Errorf("派生服务需要先存在协议目录 apps/%s/proto", baseProto)
-		}
-		if err := registerDerivedService(root, name, baseProto, role, addr); err != nil {
-			return err
-		}
-	} else {
-		protoDir := filepath.Join(appDir, "proto")
-		if err := os.MkdirAll(protoDir, 0o755); err != nil {
-			return err
-		}
-		if err := writeGeneratedTemplate(filepath.Join(protoDir, name+".proto"), "proto.go.tmpl", newProtoVM(proj, name)); err != nil {
-			return err
-		}
-		if err := writeGeneratedTemplate(filepath.Join(protoDir, name+".toml"), "service.toml.tmpl", newTomlVM(proj, name, role, cache, addr)); err != nil {
-			return err
-		}
-	}
-
-	// 重新 Discover 后渲染 app.go / controller.go
-	proj, err = Discover(root)
-	if err != nil {
-		return err
-	}
-	svc, ok := findService(proj, name)
-	if !ok {
-		return fmt.Errorf("服务 %s 未被识别（检查 apps/%s/proto 是否存在）", name, name)
-	}
-	if svc.SeparateGlue {
-		// 派生实例角色与基础协议相反：需要自己的角色专属胶水目录
-		if err := os.MkdirAll(filepath.Join(appDir, "proto"), 0o755); err != nil {
-			return err
-		}
-	}
-	if err := writeGeneratedTemplate(filepath.Join(appDir, "app.go"), "app.go.tmpl", newAppVM(proj, svc)); err != nil {
-		return err
-	}
-	appAbs := appDir
-	if abs, err := filepath.Abs(appDir); err == nil {
-		appAbs = abs
-	}
-	fmt.Printf("✓ 已创建服务 %s\n", name)
-	fmt.Printf("  位置    %s\n", appAbs)
-	if baseProto != "" {
-		fmt.Printf("  复用协议 apps/%s/proto\n", baseProto)
-	}
-	fmt.Println()
-	fmt.Println("  下一步：")
-	fmt.Printf("    1) 编辑 apps/%s/proto/%s.{proto,toml}   定义消息与命令号\n", name, name)
-	if baseProto == "" {
-		fmt.Printf("    2) go mod edit -replace %s=%s\n", prismImportPath, prismModuleDir())
-		fmt.Println("       go mod tidy                         首次需补依赖")
-	}
-	fmt.Printf("    3) 编辑 apps/%s/service/<group>/service.go   实现业务（prism gen 后生成）\n", name)
-	return nil
-}
-
 // prismSourceDir 返回可用的本机 prism 源码目录（含 go.mod）；定位不到时返回空串。
-// 用于在 go.mod 中自动写入 replace，规避内网无法访问模块代理的问题。
+// 用于在「下一步」里提示 prism proxy 的取值。
 func prismSourceDir() string {
 	dir := prismModuleDir()
 	if dir == "" || !filepath.IsAbs(dir) {
@@ -308,14 +235,13 @@ func prismSourceDir() string {
 	return dir
 }
 
-// prismModuleDir 返回本 CLI 所在的 prism 源码目录，用于提示 replace 指令。
+// prismModuleDir 返回本 CLI 所在的 prism 源码目录。
 // 通过 go install 安装时无法得知源码位置，此时给出占位说明。
 func prismModuleDir() string {
 	exe, err := os.Executable()
 	if err != nil {
 		return "<path-to-prism>"
 	}
-	// 本仓库约定的本地二进制位置是 <repo>/.bin/prism。
 	dir := filepath.Dir(exe)
 	if filepath.Base(dir) == ".bin" {
 		if repo, err := filepath.Abs(filepath.Dir(dir)); err == nil {
@@ -323,94 +249,6 @@ func prismModuleDir() string {
 		}
 	}
 	return "<path-to-prism>"
-}
-
-// findService 按名称查找服务。
-func findService(proj *Project, name string) (Service, bool) {
-	for _, s := range proj.Services {
-		if s.Name == name {
-			return s, true
-		}
-	}
-	return Service{}, false
-}
-
-// registerDerivedService 把派生服务写入 prism.toml 的 [services.<alias>]。
-func registerDerivedService(root, name, base, role, addr string) error {
-	path := filepath.Join(root, "prism.toml")
-	data, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	content := string(data)
-	if hasTOMLSection(content, "services."+name) {
-		return nil
-	}
-	if addr == "" {
-		if role == "client" {
-			addr = "127.0.0.1:19200"
-		} else {
-			addr = "127.0.0.1:19100"
-		}
-	}
-	var b strings.Builder
-	b.WriteString("\n[services." + name + "]\n")
-	b.WriteString("proto = \"" + base + "\"\n")
-	b.WriteString("role = \"" + role + "\"\n")
-	if role == "server" {
-		b.WriteString("listen = \"" + addr + "\"\n")
-	} else {
-		b.WriteString("dial = \"" + addr + "\"\n")
-		b.WriteString("client_id = \"" + name + "-001\"\n")
-		b.WriteString("reconnect = \"1s\"\n")
-	}
-	b.WriteString("timeout = 5\n")
-	return writeFile(path, []byte(content+b.String()))
-}
-
-// ensurePrismTOML 为缺失的服务补上运行期配置条目，不覆盖已有值。
-func ensurePrismTOML(proj *Project) error {
-	path := filepath.Join(proj.Root, "prism.toml")
-	data, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	existing := string(data)
-	if existing == "" {
-		// 首次创建：写一个最小可用的头部，[log] 缺省为 info。
-		existing = "# 运行期配置：日志与各服务地址。\n\n[log]\nlevel = \"info\"\n"
-	}
-	changed := false
-	for _, s := range sortedServices(proj) {
-		if hasTOMLSection(existing, "services."+s.Name) {
-			continue
-		}
-		var b strings.Builder
-		b.WriteString("\n[services." + s.Name + "]\n")
-		// 优先沿用契约 [service].addr（即 prism add --addr 的取值），
-		// 未声明时才回落到按角色的默认地址，避免 --addr 被静默丢弃。
-		addr := s.Addr
-		if addr == "" {
-			addr = "127.0.0.1:19000"
-		}
-		if s.Role == "server" {
-			b.WriteString("listen = \"" + addr + "\"\n")
-		} else {
-			b.WriteString("dial = \"" + addr + "\"\n")
-			b.WriteString("client_id = \"" + s.Name + "-001\"\n")
-			b.WriteString("reconnect = \"1s\"\n")
-		}
-		b.WriteString("timeout = 5\n")
-		if s.Cache {
-			b.WriteString("cache = \"10m\"\n")
-		}
-		existing += b.String()
-		changed = true
-	}
-	if !changed {
-		return nil
-	}
-	return writeFile(path, []byte(existing))
 }
 
 // writeGeneratedTemplate 渲染模板并按「仅首次」写入。

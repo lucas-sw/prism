@@ -8,8 +8,8 @@ import (
 	"time"
 
 	ceisutils "example.com/multi-service/apps/ceis/utils"
-	pb "example.com/multi-service/apps/ceis/proto"
-	ogcppb "example.com/multi-service/apps/ogcp/proto"
+	pb "example.com/multi-service/protocol/ceis"
+	ogcppb "example.com/multi-service/protocol/ogcp"
 	"example.com/multi-service/internal/gen/p"
 )
 

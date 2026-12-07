@@ -118,7 +118,7 @@ func TestFrameworkHasNoPanel(t *testing.T) {
 	for _, pkg := range []string{
 		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
 		mod + "/pkg/interaction", mod + "/pkg/assembly", mod + "/cmd/prism",
-		mod + "/cmd/protoc-gen-prism",
+		mod + "/internal/gen",
 	} {
 		deps := depsOf(t, pkg)
 		for bad := range forbidden {
@@ -205,7 +205,7 @@ func TestCoreStackDoesNotImportOptionalOrAssembly(t *testing.T) {
 		mod + "/pkg/frame",
 		mod + "/pkg/session",
 		mod + "/pkg/interaction",
-		mod + "/cmd/protoc-gen-prism",
+		mod + "/internal/gen",
 	} {
 		deps := depsOf(t, pkg)
 		for _, bad := range forbidden {
@@ -221,7 +221,7 @@ func TestOptionalInfraHasNoReverseCoupling(t *testing.T) {
 	core := []string{
 		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
 		mod + "/pkg/interaction", mod + "/pkg/assembly",
-		mod + "/cmd/prism", mod + "/cmd/protoc-gen-prism",
+		mod + "/cmd/prism", mod + "/internal/gen",
 	}
 	for _, infra := range []string{mod + "/pkg/cache", mod + "/pkg/db"} {
 		deps := depsOf(t, infra)

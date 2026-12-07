@@ -15,7 +15,7 @@
 | L2 分帧 | `pkg/frame` | 从帧体定位命令号与载荷，零拷贝 | 不 import protobuf |
 | L3 会话 | `pkg/session` | 连接、身份绑定、请求/应答配对、有序关闭 | 不反序列化业务消息 |
 | L4 交互 | `pkg/interaction` | `Context`、Pipeline、Egress、Scheduler、Hook | 不依赖装配与生成物 |
-| L5 生成 | `cmd/protoc-gen-prism` | descriptor + TOML → 协议胶水 | 纯代码生成，不联网 |
+| L5 生成 | `internal/gen`（由 `cmd/prism gen` 进程内调用） | descriptor + `configs/` 契约 → 协议胶水与装配层 | 纯代码生成，不联网、不起子进程 |
 | L6 装配 | `pkg/assembly` | 配置 + 生成物 → `Runtime`（`Build` 不联网） | 网络副作用只在 `Start` |
 | L7 业务 | `apps/<svc>`、`internal/gen/app` | 业务处理与进程级装配 | 只依赖 L6 与生成的协议包 |
 

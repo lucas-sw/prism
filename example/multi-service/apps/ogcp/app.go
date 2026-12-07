@@ -4,7 +4,7 @@ package ogcp
 import (
 	"context"
 
-	ogcppb "example.com/multi-service/apps/ogcp/proto"
+	ogcppb "example.com/multi-service/protocol/ogcp"
 	"example.com/multi-service/internal/gen/p"
 	"github.com/lucas-sw/prism/pkg/interaction"
 )

@@ -19,45 +19,37 @@ prism init iot-demo -m example.com/iot-demo
 
 ### 2. 建两个服务，设备端复用平台端协议
 
+一份协议 + 两份契约（server 端与 client 端）：
+
+```text
+configs/iot/
+├── iot.proto
+├── iot.server.toml     # 平台端：port = 19100
+└── iot.client.toml     # 设备端：port = 19100, target = "iot-server"
+```
+
 ```bash
-prism add iot-core --role=server --addr=127.0.0.1:19100   # 平台端（server）
-prism add iot-edge --role=client --proto=iot-core --addr=127.0.0.1:19100  # 设备端（client，复用协议）
+prism gen           # 产出 protocol/iot/{server,client}/ + apps/{iot-server,iot-client}/
 ```
-
-`prism.toml` 自动写入：
-
-```toml
-[services.iot-core]
-listen = "127.0.0.1:19100"
-timeout = 5
-
-[services.iot-edge]
-proto = "iot-core"          # 复用 apps/iot-core/proto
-role  = "client"            # 与基础协议相反的角色
-dial  = "127.0.0.1:19100"
-client_id = "iot-edge-001"
-reconnect = "1s"
-timeout = 5
-```
-
-工程结构（`--proto` 派生实例没有自己的 `.proto`，只有角色专属胶水）：
 
 ```text
 iot-demo/
-├── apps/iot-core/{app.go, controller/, proto/iot-core.{proto,toml}}
-├── apps/iot-edge/{app.go, controller/, proto/}
+├── configs/iot/{iot.proto, iot.server.toml, iot.client.toml}
+├── protocol/iot/{iot.pb.go, server/, client/}     # 两份胶水，无任何 .toml
+├── apps/iot-server/{app.go, controller/, service/}
+├── apps/iot-client/{app.go, controller/, service/}
 ├── internal/{common, gen/{p,app}}
-└── main.go / prism.toml
+└── main.go
 ```
 
 ### 3. 只写一次协议
 
-把 `prism add` 生成的示例协议替换为下面内容（`apps/iot-core/proto/iot-core.proto`）：
+把 `configs/iot/iot.proto` 替换为下面内容：
 
 ```proto
 syntax = "proto3";
 package iotcore;
-option go_package = "example.com/iot-demo/apps/iot-core/proto;iotcorepb";
+option go_package = "example.com/iot-demo/protocol/iot;iotpb";
 
 message LoginReq { string client_id = 1; }
 message LoginAns { bool ok = 1; }
@@ -69,7 +61,7 @@ message CommandReq { uint32 request_id = 1; string device_id = 2; string cmd = 3
 message CommandAns { uint32 request_id = 1; bool ok = 2; }
 ```
 
-`apps/iot-core/proto/iot-core.toml`（命令方向写一次，两端自动按角色取用）：
+`configs/iot/iot.server.toml` 与 `iot.client.toml`（命令方向写一次，两端自动按角色取用）：
 
 ```toml
 [prism]
@@ -116,22 +108,23 @@ prism gen
 
 | 位置 | 内容 |
 | --- | --- |
-| `apps/iot-core/proto/iot-core_prism.go` | `ServerService`（平台端出站 + 入站注册） |
-| `apps/iot-edge/proto/iot-edge_prism.go` | `ClientService`（设备端出站 + 入站注册），并重导出消息类型 |
+| `protocol/iot/server/` | `ServerService`（平台端出站 + 入站注册） |
+| `protocol/iot/client/` | `ClientService`（设备端出站 + 入站注册），并重导出消息类型 |
+| `apps/{iot-server,iot-client}/` | 四层目录（controller 生成 / service 业务） |
 | `internal/gen/{p,app}` | 全局门面与装配层（100% 机生） |
 
-设备端业务只 import 自己的包即可：
+设备端业务 import 自己的角色子包即可：
 
 ```go
-// apps/iot-edge/proto/iot-edge_prism.go 内自动生成
-type LoginReq = iotcorepb.LoginReq   // 消息类型重导出
+// protocol/iot/client/ 内自动生成
+type LoginReq = iotpb.LoginReq   // 消息类型重导出
 ```
 
 ### 5. 平台端业务（server）
 
 ```go
-// apps/iot-core/controller/controller.go（注册入站）
-func New(out iotcorepb.ServerService) *Controller {
+// apps/iot-server/controller/session/controller.go（生成物：注册入站）
+func New(out iotpb.ServerService) *Controller {
 	c := &Controller{Out: out}
 	out.RegisterSessionHandler(c)
 	out.RegisterTelemetryHandler(c)
@@ -139,9 +132,9 @@ func New(out iotcorepb.ServerService) *Controller {
 }
 
 // 设备上报：落库/缓存后回执；可继续调用 p.SvcXxx 或其他服务
-func (c *Controller) ReportReq(ctx *interaction.Context, req *iotcorepb.ReportReq) (*iotcorepb.ReportAns, error) {
+func (c *Controller) ReportReq(ctx *interaction.Context, req *iotpb.ReportReq) (*iotpb.ReportAns, error) {
 	p.Log.Info("上报", "device", req.GetClientId(), "payload", req.GetPayload())
-	return &iotcorepb.ReportAns{Ok: true}, nil
+	return &iotpb.ReportAns{Ok: true}, nil
 }
 ```
 
@@ -149,20 +142,20 @@ func (c *Controller) ReportReq(ctx *interaction.Context, req *iotcorepb.ReportRe
 
 ```go
 _, err := c.Out.To("iot-edge-001").RemoteCmd().
-	CommandReq(ctx, &iotcorepb.CommandReq{RequestId: 1, DeviceId: "iot-edge-001", Cmd: "reboot"})
+	CommandReq(ctx, &iotpb.CommandReq{RequestId: 1, DeviceId: "iot-edge-001", Cmd: "reboot"})
 ```
 
 ### 6. 设备端业务（client）
 
 ```go
-// apps/iot-edge/app.go：拨号完成后启动登录循环
+// apps/iot-client/app.go：拨号完成后启动登录循环
 func (s *Service) OnStart(ctx context.Context) error { return s.Controller.Start(ctx) }
 
-// apps/iot-edge/controller/controller.go
+// apps/iot-client/controller/controller.go
 func (c *Controller) Start(ctx context.Context) error {
 	go func() {
 		for {
-			if _, err := c.Out.Session().LoginReq(ctx, &iotedgepb.LoginReq{ClientId: "iot-edge-001"}); err == nil {
+			if _, err := c.Out.Session().LoginReq(ctx, &iotclientpb.LoginReq{ClientId: "iot-edge-001"}); err == nil {
 				return
 			}
 			select {
@@ -179,7 +172,7 @@ func (c *Controller) Start(ctx context.Context) error {
 设备上报：
 
 ```go
-_, err := c.Out.Telemetry().ReportReq(ctx, &iotedgepb.ReportReq{ClientId: "iot-edge-001", Payload: `{"temp":21.5}`})
+_, err := c.Out.Telemetry().ReportReq(ctx, &iotclientpb.ReportReq{ClientId: "iot-edge-001", Payload: `{"temp":21.5}`})
 ```
 
 ### 7. 跑起来 / 端到端测试
@@ -226,8 +219,8 @@ go test ./... -race
 ### 1. 把 X / Y 作为独立服务接入（若已存在可跳过）
 
 ```bash
-prism add warehouse --role=server --addr=127.0.0.1:19800
-prism add ticket    --role=server --addr=127.0.0.1:19801
+mkdir -p configs/warehouse configs/ticket
+# 各自写 <group>.proto 与 <group>.server.toml（port 分别 19800 / 19801）
 prism gen
 ```
 
@@ -257,7 +250,7 @@ type API interface {
 
 ### 2. 在业务服务内建「临时对接层」
 
-目录：`apps/iot-core/service/integration/integration.go`
+目录：`apps/iot-server/service/integration/integration.go`
 
 ```go
 // Package integration 是临时对接层：X/Y 收敛成两个小接口，随时可删。
@@ -308,23 +301,23 @@ func (c Clients) DeviceContext(ctx context.Context, deviceID string) (model, tic
 ### 3. 装配与调用
 
 ```go
-// apps/iot-core/app.go —— 只多一行注入
-func New(out iotcorepb.ServerService) *Service {
+// apps/iot-server/app.go —— 只多一行注入
+func New(out iotpb.ServerService) *Service {
 	return &Service{Out: out, Controller: controller.New(out, integration.New())}
 }
 ```
 
 ```go
-// apps/iot-core/controller/controller.go —— 业务只依赖本服抽象
+// apps/iot-server/controller/controller.go —— 业务只依赖本服抽象
 type Controller struct {
-	Out  iotcorepb.ServerService
+	Out  iotpb.ServerService
 	Deps integration.Clients
 }
 
-func (c *Controller) LoginReq(ctx *interaction.Context, req *iotcorepb.LoginReq) (*iotcorepb.LoginAns, error) {
+func (c *Controller) LoginReq(ctx *interaction.Context, req *iotpb.LoginReq) (*iotpb.LoginAns, error) {
 	model, ticket := c.Deps.DeviceContext(ctx.Ctx(), req.GetClientId())
 	p.Log.Info("临时对接", "model", model, "ticket", ticket)
-	return &iotcorepb.LoginAns{Ok: true}, nil
+	return &iotpb.LoginAns{Ok: true}, nil
 }
 ```
 
@@ -332,14 +325,14 @@ func (c *Controller) LoginReq(ctx *interaction.Context, req *iotcorepb.LoginReq)
 
 | 允许 | 禁止 |
 | --- | --- |
-| `apps/iot-core` → `apps/warehouse/api`、`apps/ticket/api` | `apps/iot-core` → `apps/warehouse`（业务包） |
+| `apps/iot-server` → `apps/warehouse/api`、`apps/ticket/api` | `apps/iot-server` → `apps/warehouse`（业务包） |
 | 业务 → `internal/gen/p`、`internal/common` | 业务 → `internal/gen/app` |
 
 ### 4. 下线清单（三个月后）
 
 ```bash
 # 1) 删除临时对接层与注入
-rm -rf apps/iot-core/service/integration
+rm -rf apps/iot-server/service/integration
 # 2) 去掉 app.go 的 integration.New() 与 controller 的 Deps 字段/调用
 # 3) 删除 X/Y 服务（gen 不会自动删代码，只告警）
 rm -rf apps/warehouse apps/ticket

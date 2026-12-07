@@ -42,8 +42,7 @@ git config --global url."ssh://git@10.15.17.52:2222/dcpc/prism".insteadOf \
 ```
 
 ```bash
-go install github.com/lucas-sw/prism/cmd/prism@v0.0.1
-go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@v0.0.1
+go install github.com/lucas-sw/prism/cmd/prism@latest
 prism doc web          # 打开 http://127.0.0.1:8099
 ```
 
@@ -108,21 +107,16 @@ prism init tutorial -m example.com/tutorial
 
 ## 0.3 加服务
 
-```bash
-prism add echo --role=server --addr=127.0.0.1:19700
-```
-
-生成 3 个文件，都是**你的**：
+服务 = `configs/` 下的一组契约，没有额外的「新增服务」命令：
 
 ```
-apps/echo/
-├── app.go              装配壳（生命周期）
-└── proto/
-    ├── echo.proto      ★ 消息定义
-    └── echo.toml       ★ 命令表
+configs/echo/
+├── echo.proto            ★ 消息定义
+└── echo.server.toml      ★ 命令表 + port（需要双端时再加 echo.client.toml）
 ```
 
-`controller/<group>/` 与 `service/<group>/` 要等 `prism gen` 之后才出现（下一步）。
+写好契约后执行 `prism gen`，产出 `protocol/echo/`（消息 + 胶水）与
+`apps/echo-server/`（controller / service / 装配壳）。
 
 ## 0.4 生成并运行（先用脚手架自带协议）
 
@@ -301,7 +295,7 @@ go run ./cmd/probe
 | L2 分帧 | `pkg/frame` | 从帧体定位命令号与载荷，零拷贝 |
 | L3 会话 | `pkg/session` | 连接、身份绑定、请求/应答配对 |
 | L4 交互 | `pkg/interaction` | Context、Pipeline、Egress、Scheduler、Hook |
-| L5 生成 | `cmd/protoc-gen-prism` | descriptor + TOML → 胶水代码 |
+| L5 生成 | `internal/gen`（`prism gen` 进程内调用） | descriptor + configs 契约 → 胶水代码 |
 | L6 装配 | `pkg/assembly` | 配置 + 生成物 → Runtime（Build 不联网） |
 | L7 业务 | `apps/<svc>` | 你的业务代码 |
 
@@ -368,7 +362,7 @@ Prism 有两类 TOML，用途完全不同，**不要混**：
 
 | 文件 | 位置 | 谁读 | 何时生效 |
 | --- | --- | --- | --- |
-| 服务契约 `<svc>.toml` | `apps/<svc>/proto/` | `protoc-gen-prism`（生成期） | 改完必须 `prism gen` |
+| 服务契约 `<group>.{server,client}.toml` | `configs/<group>/` | `prism gen` | 改完必须 `prism gen` |
 | 运行期配置 `prism.toml` | 工程根 | 生成出的 `run.go`（运行期） | 改完重启即可，**不需要重新生成** |
 
 ## 2.1 服务契约 `<svc>.toml`
@@ -1055,8 +1049,8 @@ undefined: req.GetLocation
 ### 新增
 
 ```bash
-prism add stat --role=server --addr=127.0.0.1:19701
-# 写 apps/stat/proto/{stat.proto,stat.toml}（参考第 2 章）
+mkdir -p configs/stat
+# 写 configs/stat/{stat.proto,stat.server.toml}（参考第 2 章）
 prism gen
 ```
 
@@ -1065,8 +1059,7 @@ prism gen
 ### 删除
 
 ```bash
-rm -rf apps/stat
-# 手工删除根 prism.toml 里的 [services.stat] 段
+rm -rf configs/stat      # 契约是唯一事实来源
 prism gen
 ```
 
@@ -1083,26 +1076,21 @@ prism gen
 ### 同协议双端（一个进程跑 server + client）
 
 ```bash
-prism add echo-cli --role=client --proto=echo --addr=127.0.0.1:19700
+# 在 configs/echo/ 下再加一份 client 契约（target 指向 server 的 app 名）
+$EDITOR configs/echo/echo.client.toml
 prism gen
 ```
 
-**应该看到**：
+**应该看到**：`protocol/echo/{server,client}/` 两套胶水 + `apps/echo-client/`。
 
-```
-✓ 已创建服务 echo-cli
-  复用协议 apps/echo/proto
-```
-
-根配置自动新增：
+`configs/echo/echo.client.toml`：
 
 ```toml
-[services.echo-cli]
-proto = "echo"
-role = "client"
-dial = "127.0.0.1:19700"
-client_id = "echo-cli-001"
-reconnect = "1s"
+app    = "echo-client"
+type   = "client"
+port   = 19700
+target = "echo-server"
+# …命令表与 server 端一致
 ```
 
 `prism gen && go run .` 后应该看到：
@@ -1117,8 +1105,7 @@ reconnect = "1s"
 ### 删除
 
 ```bash
-rm -rf apps/echo-cli
-# 删除根 prism.toml 里的 [services.echo-cli] 段
+rm configs/echo/echo.client.toml   # 删掉 client 契约即可
 prism gen
 ```
 

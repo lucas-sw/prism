@@ -7,7 +7,7 @@ import (
 	"context"
 
 	ceisapi "example.com/multi-service/apps/ceis/api"
-	ceispb "example.com/multi-service/apps/ceis/proto"
+	ceispb "example.com/multi-service/protocol/ceis"
 	"example.com/multi-service/internal/gen/p"
 	"github.com/lucas-sw/prism/pkg/interaction"
 )

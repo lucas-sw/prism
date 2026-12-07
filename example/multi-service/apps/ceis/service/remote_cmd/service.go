@@ -6,7 +6,7 @@ import (
 	"context"
 	"fmt"
 
-	pb "example.com/multi-service/apps/ceis/proto"
+	pb "example.com/multi-service/protocol/ceis"
 	"example.com/multi-service/internal/gen/p"
 )
 

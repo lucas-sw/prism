@@ -60,18 +60,16 @@ step "go test -tags e2e（生成-编译集成）" env GOCACHE="${GOCACHE:-/tmp/g
 step "archtest 架构断言"    env GOCACHE="${GOCACHE:-/tmp/gocache-prism}" go test ./archtest -count=1
 
 # ---------------------------------------------------------------------------
-blue "③ 构建 CLI 与插件"
+blue "③ 构建 CLI"
 # ---------------------------------------------------------------------------
 step "构建 .bin/prism"             make -C "$ROOT" cli
-step "构建 .bin/protoc-gen-prism"  make -C "$ROOT" plugin
 export PATH="$ROOT/.bin:$PATH"
 
-# 插件版本一致性：避免 PATH 里的旧插件掩盖问题
-PLUGIN="$(command -v protoc-gen-prism)"
-if [[ "$PLUGIN" == "$ROOT/.bin/protoc-gen-prism" ]]; then
-  ok "protoc-gen-prism 指向仓库 .bin"
+# 单二进制：生成器在进程内；PATH 里残留旧插件只提示（不影响本次生成）
+if command -v protoc-gen-prism >/dev/null 2>&1; then
+  dim "注意：PATH 中残留旧插件 $(command -v protoc-gen-prism)，prism gen 已不再使用它，可安全删除"
 else
-  bad "protoc-gen-prism 使用了外部路径：$PLUGIN"
+  ok "未安装旧版 protoc-gen-prism 插件"
 fi
 
 # ---------------------------------------------------------------------------

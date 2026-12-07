@@ -33,7 +33,6 @@ jobs:
 
       - name: Build tools
         run: |
-          go build -o .bin/protoc-gen-prism ./cmd/protoc-gen-prism
           go build -o .bin/prism ./cmd/prism
 
       - name: Doctor smoke test
@@ -69,7 +68,6 @@ jobs:
 
       - name: Build tools
         run: |
-          go build -o .bin/protoc-gen-prism ./cmd/protoc-gen-prism
           go build -o .bin/prism ./cmd/prism
           echo "$PWD/.bin" >> "$GITHUB_PATH"
 

@@ -49,11 +49,11 @@ make verify-fast     # 本地快速迭代（跳过 example，约 30 秒）
 
 | 检查 | 说明 |
 | --- | --- |
-| `make cli` / `make plugin` | 构建两个二进制 |
-| `protoc-gen-prism` 路径 | 必须指向仓库 `.bin`，防止 PATH 里的旧插件掩盖问题 |
+| `make cli` | 构建单二进制 `prism`（生成器内置） |
+| 旧插件检测 | PATH 里残留 `protoc-gen-prism` 只提示，不影响生成 |
 
-> 这一项专门防一个坑：若 PATH 上有旧的 `protoc-gen-prism`，
-> 会出现 `group "xxx" not allowed` 这类**旧版报错**，让人误判为代码问题。
+> `prism gen` 已改为进程内调用生成器，不再依赖任何外部插件；
+> 残留的旧 `protoc-gen-prism` 可以安全删除。
 
 ### ④ 小白流程（configs 布局）
 
@@ -109,15 +109,15 @@ go build ./...
 
 ## 失败排查
 
-### `protoc-gen-prism 使用了外部路径`
+### 生成报出与 configs 不一致的旧错误
+
+`prism gen` 不再调用外部插件，但 PATH 里如果残留旧版 `protoc-gen-prism`，
+verify 会给出提示。确认并清理：
 
 ```bash
-# 查看实际使用哪个
-which protoc-gen-prism
-# 应为 <repo>/.bin/protoc-gen-prism
+command -v protoc-gen-prism   # 若指向 ~/go/bin，可删除
+rm "$(go env GOPATH)/bin/protoc-gen-prism"
 ```
-
-旧插件会产生过时校验（如 `group not allowed`）。运行 `make plugin` 重建。
 
 ### example 产生 diff
 

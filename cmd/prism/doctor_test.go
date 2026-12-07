@@ -10,7 +10,7 @@ import (
 func TestChecksCoverCoreTools(t *testing.T) {
 	cs := checks()
 	want := map[string]bool{
-		"go": false, "protoc": false, "protoc-gen-go": false, "protoc-gen-prism": false,
+		"go": false, "protoc": false, "protoc-gen-go": false,
 	}
 	for _, c := range cs {
 		if _, ok := want[c.name]; ok {

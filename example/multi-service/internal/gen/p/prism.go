@@ -5,8 +5,8 @@ package p
 import (
 	"errors"
 	ceisapi "example.com/multi-service/apps/ceis/api"
-	ceispb "example.com/multi-service/apps/ceis/proto"
-	ogcppb "example.com/multi-service/apps/ogcp/proto"
+	ceispb "example.com/multi-service/protocol/ceis"
+	ogcppb "example.com/multi-service/protocol/ogcp"
 	"github.com/lucas-sw/prism/pkg/cache"
 	"log/slog"
 	"sync"

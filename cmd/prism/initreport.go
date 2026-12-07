@@ -125,7 +125,6 @@ func (r *initReport) contractHints() []string {
 		"    <group>.proto          消息定义",
 		"    <group>.server.toml    server 命令表 + port",
 		"    <group>.client.toml    client 命令表 + port + target",
-		"  或：prism add <service> --role=server   改用 apps/ 布局",
 	}
 }
 
