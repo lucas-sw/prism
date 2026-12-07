@@ -309,3 +309,96 @@ resp_cmd = 0x81
 		t.Fatalf("重复 resp_cmd 应报错，得到 %v", err)
 	}
 }
+
+// TestRouteModel 固化四种业务模型的判定。
+//
+// 模型 = 谁发起 × 要不要回，与 interval 正交（interval 只是调度属性）。
+func TestRouteModel(t *testing.T) {
+	cli := ir.RoleClient
+	srv := ir.RoleServer
+	cases := []struct {
+		name string
+		r    ir.Route
+		role ir.Role
+		want ir.Model
+	}{
+		{"send-recv", ir.Route{From: cli, Resp: "Ans"}, cli, ir.ModelSendRecv},
+		{"send-only", ir.Route{From: cli}, cli, ir.ModelSendOnly},
+		{"recv-send", ir.Route{From: cli, Resp: "Ans"}, srv, ir.ModelRecvSend},
+		{"recv-only", ir.Route{From: cli}, srv, ir.ModelRecvOnly},
+	}
+	for _, c := range cases {
+		if got := c.r.Model(c.role); got != c.want {
+			t.Fatalf("%s: Model() = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestIntervalOnReceiverRejected 接收端挂 interval 永远不会触发，必须报错。
+func TestIntervalOnReceiverRejected(t *testing.T) {
+	root := project(t, map[string]string{
+		"proto/echo/echo.proto": basicProto,
+		"proto/echo/echo.server.toml": `
+listen = "tcp://127.0.0.1:1"
+[[route]]
+from     = "client"
+req      = "PingReq"
+req_cmd  = 0x01
+interval = "1s"
+`,
+	})
+	_, err := ir.Build(root)
+	if err == nil || !strings.Contains(err.Error(), "interval") {
+		t.Fatalf("接收端 interval 应报错，得到 %v", err)
+	}
+}
+
+// TestIntervalOnSenderAllowed 发起端两种模型都可挂 interval（send-recv / send-only）。
+func TestIntervalOnSenderAllowed(t *testing.T) {
+	root := project(t, map[string]string{
+		"proto/echo/echo.proto": basicProto,
+		"proto/echo/echo.client.toml": `
+dial = "tcp://127.0.0.1:1"
+[[route]]
+from     = "client"
+req      = "PingReq"
+resp     = "PingAns"
+req_cmd  = 0x01
+resp_cmd = 0x81
+interval = "1s"
+[[route]]
+from     = "client"
+req      = "PingAns"
+req_cmd  = 0x02
+interval = "2s"
+`,
+	})
+	p, err := ir.Build(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(p.Services[0].IntervalRoutes()); n != 2 {
+		t.Fatalf("两条周期路由都应保留，得到 %d", n)
+	}
+}
+
+// TestBindValueOnReceiverRejected 接收端不该填身份值。
+func TestBindValueOnReceiverRejected(t *testing.T) {
+	root := project(t, map[string]string{
+		"proto/echo/echo.proto": basicProto,
+		"proto/echo/echo.server.toml": `
+listen = "tcp://127.0.0.1:1"
+[[route]]
+from       = "client"
+req        = "PingReq"
+resp       = "PingAns"
+req_cmd    = 0x01
+resp_cmd   = 0x81
+bind       = "msg"
+bind_value = "x"
+`,
+	})
+	if _, err := ir.Build(root); err == nil || !strings.Contains(err.Error(), "bind_value") {
+		t.Fatalf("接收端 bind_value 应报错，得到 %v", err)
+	}
+}

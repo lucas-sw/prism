@@ -255,7 +255,7 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 			g.L("\t\t\treturn fmt.Errorf(%s, c.Req)", quote("unexpected request for "+r.Req+": %T"))
 			g.L("\t\t}")
 			g.L("\t\tctx := %s.New(c, h.Store, %s.To(h.lookup))", q, q)
-			if r.Unary() {
+			if r.Model(svc.Role) == ir.ModelRecvOnly {
 				g.L("\t\treturn h.%s(ctx, req)", r.Name)
 			} else {
 				g.L("\t\tres, err := h.%s(ctx, req)", r.Name)
@@ -294,6 +294,12 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 	life.L("")
 	life.L("// OnStop 在运行时停止后回调。")
 	life.L("func (h *Handler) OnStop(ctx context.Context) error { return nil }")
+	life.L("")
+	life.L("// OnReply 在本端发出的请求收到应答（或失败）后回调。")
+	life.L("//")
+	life.L("// 周期任务与单发都不会进 handler，业务要感知结果就写在这里。")
+	life.L("func (h *Handler) OnReply(cmd uint32, resp proto.Message, err error) {}")
+	life.Use("google.golang.org/protobuf/proto")
 	lsrc, err := life.Bytes()
 	if err != nil {
 		return nil, err
@@ -322,7 +328,7 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 func handlerMethods(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc, routes []ir.Route) string {
 	var b strings.Builder
 	for _, r := range routes {
-		if r.Unary() {
+		if r.Model(svc.Role) == ir.ModelRecvOnly {
 			fmt.Fprintf(&b, "// %s 处理 %s（骨架：在此写业务）。\n", r.Name, r.Req)
 			fmt.Fprintf(&b, "func (h *Handler) %s(ctx *reqctx.ReqCtx, req *pb.%s) error {\n", r.Name, r.Req)
 			fmt.Fprintf(&b, "\t_ = ctx\n\t_ = req\n\treturn nil\n}\n\n")

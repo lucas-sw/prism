@@ -123,7 +123,7 @@ func (e SkeletonEmitter) emitHandler(p *ir.Project, svc ir.Service) ([]byte, err
 	// 生成（见 emitHandlers），services/ 只承载业务。
 	for _, r := range incoming {
 		g.L("// %s 处理 %s 请求。", r.Name, r.Req)
-		if r.Unary() {
+		if r.Model(svc.Role) == ir.ModelRecvOnly {
 			g.L("func (s *Service) %s(ctx context.Context, req *%s.%s) error {", r.Name, pb, r.Req)
 			g.L("\treturn s.Logic.%s(ctx, req)", r.Name)
 			g.L("}")
@@ -195,7 +195,7 @@ func (e SkeletonEmitter) emitLogic(p *ir.Project, svc ir.Service) ([]byte, error
 	g.L("")
 
 	for _, r := range incoming {
-		if r.Unary() {
+		if r.Model(svc.Role) == ir.ModelRecvOnly {
 			g.L("// %s 处理 %s。", r.Name, r.Req)
 			g.L("func (l *Logic) %s(ctx context.Context, req *%s.%s) error {", r.Name, pb, r.Req)
 			g.L("\t_ = req")

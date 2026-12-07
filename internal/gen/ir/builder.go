@@ -276,6 +276,48 @@ func checkRoutes(path string, svc Service) error {
 			seenResp[k] = true
 		}
 	}
+
+	// 模型 × 属性矩阵：不同业务模型可选的键不同，配错立刻报错。
+	for i, r := range svc.Routes {
+		if err := checkModelOptions(path, i, r, svc.Role); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkModelOptions 按业务模型校验可选属性。
+//
+// 业务模型由「谁发起」× 「要不要回」决定，属性可用性如下：
+//
+//	模型         req  req_cmd  resp  resp_cmd  interval  bind  bind_value
+//	send-recv     ✓     ✓       ✓      ✓          ✓       ✓       ✓
+//	send-only     ✓     ✓       ✗      ✗          ✓       ✓       ✗
+//	recv-send     ✓     ✓       ✓      ✓          ✗       ✓       ✗
+//	recv-only     ✓     ✓       ✗      ✗          ✗       ✓       ✗
+//
+// 说明：
+//   - interval 只对「本端发起」有意义，接收端挂它永远不会触发；
+//   - bind 两端都用（发送端声明哪个字段带身份、接收端据此登记），
+//     所以三种模型都允许；bind_value 只有发送端会用到。
+func checkModelOptions(path string, i int, r Route, role Role) error {
+	m := r.Model(role)
+	where := fmt.Sprintf("[ir:route] %s: 第 %d 条(%s) 是 %s", rel(path), i+1, r.Name, m)
+
+	if r.Interval > 0 && m != ModelSendRecv && m != ModelSendOnly {
+		return fmt.Errorf("%s，但 interval 只能挂在发起端（send-recv / send-only）"+
+			" -> Hint: 接收端挂 interval 永远不会触发；要周期拉取请写在发起端的契约里", where)
+	}
+	if r.Interval > 0 && r.From != role {
+		return fmt.Errorf("%s，由 %s 发起而本端角色是 %s -> Hint: interval 必须写在本端发起的路由上",
+			where, r.From, role)
+	}
+	if r.Resp == "" && r.HasResp {
+		return fmt.Errorf("%s，声明了 resp_cmd 却没有 resp -> Hint: 单向通知不放回包", where)
+	}
+	if r.BindValue != "" && m != ModelSendRecv && m != ModelSendOnly {
+		return fmt.Errorf("%s，bind_value 只能出现在发起端 -> Hint: 接收端不填值，只按 bind 字段取名", where)
+	}
 	return nil
 }
 

@@ -143,6 +143,16 @@ func (p *Pipeline) resolveCmds(proj *ir.Project) error {
 			}
 			svc.Routes = routes
 		}
+		// 驱动回填之后再校验命令号完整性：envelope 的 resp_cmd 来自 oneof。
+		for i, rt := range svc.Routes {
+			if rt.Resp != "" && !rt.HasResp {
+				return fmt.Errorf("[codec] %s: 第 %d 条(%s) 声明了 resp = %q 但没有 resp_cmd -> Hint: 该线格式需要显式 resp_cmd",
+					svc.Name, i+1, rt.Name, rt.Resp)
+			}
+			if rt.Req != "" && !rt.HasCmd {
+				return fmt.Errorf("[codec] %s: 第 %d 条(%s) 缺少 req_cmd", svc.Name, i+1, rt.Name)
+			}
+		}
 	}
 	return nil
 }

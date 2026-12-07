@@ -101,14 +101,27 @@ func (s Service) BindRoute() (Route, bool) {
 	return Route{}, false
 }
 
-// IntervalRoute 返回声明了周期发送的路由。
+// IntervalRoute 返回第一条周期发送路由（保留兼容）。
 func (s Service) IntervalRoute() (Route, bool) {
+	rs := s.IntervalRoutes()
+	if len(rs) == 0 {
+		return Route{}, false
+	}
+	return rs[0], true
+}
+
+// IntervalRoutes 返回本端发起的全部周期路由。
+//
+// 一个服务可以声明任意多条 interval：每条都会生成独立的任务，
+// 由调度器各自计时（任务名取 route name，必须唯一）。
+func (s Service) IntervalRoutes() []Route {
+	var out []Route
 	for _, r := range s.Routes {
-		if r.Interval > 0 {
-			return r, true
+		if r.Interval > 0 && r.From == s.Role {
+			out = append(out, r)
 		}
 	}
-	return Route{}, false
+	return out
 }
 
 // IncomingRoutes 返回本端作为接收方的请求（对端发起）。
@@ -165,6 +178,53 @@ type Route struct {
 	Interval time.Duration
 	// Handler 是该路由归属的 handler 文件名（来自契约 handler 键）。
 	Handler string
+}
+
+// Model 是一条路由的收发模型。
+type Model int
+
+const (
+	// ModelSendRecv 发出去并等应答（请求-应答）。
+	ModelSendRecv Model = iota
+	// ModelSendOnly 只发不收（单向通知）。
+	ModelSendOnly
+	// ModelRecvSend 收进来再回（服务端处理请求）。
+	ModelRecvSend
+	// ModelRecvOnly 只收不发（纯接收）。
+	ModelRecvOnly
+)
+
+// String 返回模型名（供生成器分支与日志使用）。
+func (m Model) String() string {
+	switch m {
+	case ModelSendRecv:
+		return "send-recv"
+	case ModelSendOnly:
+		return "send-only"
+	case ModelRecvSend:
+		return "recv-send"
+	case ModelRecvOnly:
+		return "recv-only"
+	}
+	return "unknown"
+}
+
+// Model 返回本路由在**本端**视角下的收发模型。
+//
+// 四种模型 = 「谁发起」× 「要不要回」，决策一次算完，
+// 生成器不再到处写 if r.Unary()。
+func (r Route) Model(role Role) Model {
+	outgoing := r.From == role
+	hasResp := r.Resp != ""
+	switch {
+	case outgoing && hasResp:
+		return ModelSendRecv
+	case outgoing:
+		return ModelSendOnly
+	case hasResp:
+		return ModelRecvSend
+	}
+	return ModelRecvOnly
 }
 
 // Unary 判断是否单向通知（无应答）。

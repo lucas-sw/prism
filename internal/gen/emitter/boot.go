@@ -197,7 +197,7 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	pb := ""
 	// 只有「本端就是发起端」时才真的会生成周期任务，否则 pb 无人使用，
 	// 导入会变成 unused（envelope 模式下 server 端曾因此编译失败）。
-	if r, hasTask := svc.IntervalRoute(); hasTask && r.From == svc.Role {
+	if len(svc.IntervalRoutes()) > 0 {
 		pb = g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
 	}
 	g.Use("github.com/lucas-sw/prism/pkg/assembly")
@@ -265,7 +265,7 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	}
 	g.L("")
 	// 周期任务：只在发起端注册，控制流全部由运行时承担。
-	if r, ok := svc.IntervalRoute(); ok && r.From == svc.Role {
+	for _, r := range svc.IntervalRoutes() {
 		inter := g.Use("github.com/lucas-sw/prism/pkg/interaction")
 		g.Use("google.golang.org/protobuf/proto")
 		g.L("\t// 周期任务：每 %s 发一次 %s。", formatDur(r.Interval), r.Req)
@@ -295,7 +295,7 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 		g.L("\t\t\t}")
 		g.L("\t\t\treturn req")
 		g.L("\t\t},")
-		if r.Unary() {
+		if r.Model(svc.Role) == ir.ModelSendOnly || r.Model(svc.Role) == ir.ModelRecvOnly {
 			// 单向周期任务：没有应答，直接用 Send。
 			g.L("\t\tSend: func(c *%s.Context, req, _ proto.Message) error {", inter)
 			if r.From == ir.RoleServer {
@@ -331,6 +331,7 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 				g.L("\t\t},")
 			}
 			g.L("\t\tOnReply: func(resp proto.Message, err error) {")
+			g.L("\t\t\timpl.OnReply(Cmd%s, resp, err)", ir.GoIdent(r.Name))
 			g.L("\t\t\tif err != nil {")
 			g.L("\t\t\t\tlogger.Warn(\"task failed\", \"task\", %s, \"err\", err)", quote(r.Name))
 			g.L("\t\t\t\treturn")
@@ -351,7 +352,7 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("\tif err := rt.Start(ctx); err != nil {")
 	g.L("\t\treturn fmt.Errorf(%s, err)", quote("start "+svc.Name+": %w"))
 	g.L("\t}")
-	if r, ok := svc.IntervalRoute(); ok && r.From == svc.Role {
+	if len(svc.IntervalRoutes()) > 0 {
 		g.L("\trt.Scheduler().Resume() // 登录/拨号完成后开启周期任务")
 	}
 	g.L("\tdefer func() {")
@@ -513,7 +514,7 @@ func (e BootEmitter) emitHandlers(p *ir.Project, svc ir.Service) ([]byte, bool, 
 	g.L("// Handler 是本服务的协议入口：方法签名由契约决定。")
 	g.L("type Handler interface {")
 	for _, r := range incoming {
-		if r.Unary() {
+		if r.Model(svc.Role) == ir.ModelSendOnly || r.Model(svc.Role) == ir.ModelRecvOnly {
 			g.L("\t%s(ctx context.Context, req *%s.%s) error", r.Name, pb, r.Req)
 			continue
 		}
@@ -532,7 +533,7 @@ func (e BootEmitter) emitHandlers(p *ir.Project, svc ir.Service) ([]byte, bool, 
 		g.L("\t\tif !ok {")
 		g.L("\t\t\treturn fmt.Errorf(\"unexpected request for %s\")", r.Req)
 		g.L("\t\t}")
-		if r.Unary() {
+		if r.Model(svc.Role) == ir.ModelSendOnly || r.Model(svc.Role) == ir.ModelRecvOnly {
 			g.L("\t\treturn h.%s(c.Ctx(), req)", r.Name)
 		} else {
 			// resp 与 err 同时非空时必须回包：业务可能返回带错误码的应答。
