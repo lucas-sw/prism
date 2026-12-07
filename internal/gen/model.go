@@ -765,4 +765,3 @@ func goFieldName(s string) string {
 	}
 	return strings.Join(parts, "")
 }
-

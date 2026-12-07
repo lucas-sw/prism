@@ -119,6 +119,17 @@ func buildConfig(cfg fileConfig, name, role string) assembly.Config {
 	}
 }
 
+// periodicTask 是按固定周期执行一次发送的任务。
+type periodicTask struct {
+	name  string
+	every time.Duration
+	send  func(*interaction.Context) error
+}
+
+func (t periodicTask) Name() string                     { return t.name }
+func (t periodicTask) Interval() time.Duration          { return t.every }
+func (t periodicTask) Run(c *interaction.Context) error { return t.send(c) }
+
 // Run 按 5 步装配全部服务，直到 ctx 取消或致命错误。
 func Run(ctx context.Context, opts ...Option) error {
 	o := runOptions{configPath: "prism.toml"}
@@ -143,7 +154,26 @@ func Run(ctx context.Context, opts ...Option) error {
 	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	// ② 构建运行时与业务实例（不监听、不拨号）
+	// ② 生命周期回调：在 Build 之前声明，闭包在调用时读取已装配的实例指针。
+
+	var rOgcpInst *ogcp.Service
+	rOgcpOnOnline := func(clientID string) {
+		// 跑在会话协程里，发包会阻塞读循环，必须异步。
+		go func() {
+			if err := rOgcpInst.OnOnline(ctx, clientID); err != nil {
+				logger.Warn("on online failed", "service", "ogcp", "client_id", clientID, "err", err)
+			}
+		}()
+	}
+	rOgcpOnOffline := func(clientID string) {
+		go func() {
+			if err := rOgcpInst.OnOffline(ctx, clientID); err != nil {
+				logger.Warn("on offline failed", "service", "ogcp", "client_id", clientID, "err", err)
+			}
+		}()
+	}
+
+	// ③ 构建运行时与业务实例（不监听、不拨号）
 	var (
 		handles = genp.Options{Log: logger}
 		runs    []serviceRun
@@ -156,21 +186,30 @@ func Run(ctx context.Context, opts ...Option) error {
 		// 信封编解码器：未配置 [envelope] 时为 nil，沿用既有收发格式。
 		Envelope: ogcp.EnvelopeCodec(),
 		Logger:   logger,
+		// 连接就绪/断开：交给业务壳做登录与状态清理。
+		// 框架在会话协程内调用，故另起 goroutine，避免阻塞读循环。
+		OnOnline:  rOgcpOnOnline,
+		OnOffline: rOgcpOnOffline,
 	})
 	if err != nil {
 		return fmt.Errorf("build ogcp: %w", err)
 	}
 	rOgcpOut := ogcppb.NewClientService(rOgcpRT.ClientConn(), rOgcpRT.Egress())
-	rOgcpInst := ogcp.New(rOgcpOut)
+	rOgcpInstNew, err := ogcp.New(rOgcpOut)
+	if err != nil {
+		return fmt.Errorf("assemble ogcp: %w", err)
+	}
 	handles.Ogcp = &genp.OgcpHandle{Out: rOgcpOut}
+	rOgcpInst = rOgcpInstNew
 	runs = append(runs, serviceRun{
 		name: "ogcp", runtime: rOgcpRT, handlers: rOgcpInst.Handlers(),
-		onStart: func(c context.Context) error { return rOgcpInst.OnStart(c) },
-		onStop:  func(c context.Context) error { return rOgcpInst.OnStop(c) },
-		fatal:   false,
+		onStart:    func(c context.Context) error { return rOgcpInst.OnStart(c) },
+		onStop:     func(c context.Context) error { return rOgcpInst.OnStop(c) },
+		firstLogin: func(c context.Context) error { return rOgcpInst.OnOnline(c, cfg.Services["ogcp"].ClientID) },
+		fatal:      false,
 	})
 
-	// ③ 冻结全局门面
+	// ④ 冻结全局门面
 	if err := genp.Init(handles); err != nil {
 		return fmt.Errorf("p init: %w", err)
 	}
@@ -206,6 +245,13 @@ func Run(ctx context.Context, opts ...Option) error {
 			defer wg.Done()
 			if err := r.runtime.Start(ctx); err != nil {
 				logger.Warn("client start failed, will retry", "service", r.name, "err", err)
+			}
+			// 首连登录：Start 返回即已拨号（或已转入重连循环）。
+			if r.firstLogin == nil {
+				return
+			}
+			if err := r.firstLogin(ctx); err != nil {
+				logger.Warn("first login failed", "service", r.name, "err", err)
 			}
 		}()
 	}
@@ -246,7 +292,11 @@ type serviceRun struct {
 	handlers map[uint32]interaction.Handler
 	onStart  func(context.Context) error
 	onStop   func(context.Context) error
-	fatal    bool
+	// firstLogin 在客户端首次建链后调用一次，负责发出第一条登录包。
+	// 框架的 OnOnline 只在「收到登录」或「重连成功」时触发，
+	// 首连必须由装配层主动发起。
+	firstLogin func(context.Context) error
+	fatal      bool
 }
 
 func parseLevel(v string) slog.Level {

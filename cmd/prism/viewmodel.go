@@ -2,6 +2,7 @@ package main
 
 import (
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -31,6 +32,28 @@ type appVM struct {
 	Module, Svc, Pkg, ProtoPath, ProtoPkg, ProtoImport, OutType string
 	// MsgImport/MsgPkg 非空表示胶水在子包：消息类型需从消息包导入。
 	MsgImport, MsgPkg string
+	// AppPkg 是本 app 的 Go 包名（app_gen.go / api.go 所在包）。
+	AppPkg string
+	// SvcVar 是门面里的服务句柄变量名，如 SvcDcpsClient。
+	SvcVar string
+	// Login 非空表示本端需要主动发起登录（client 且协议声明了 bind_field）。
+	Login *loginVM
+	// Periodic 是契约声明了 periodic 的本端命令（需要 Build<Cmd> 钩子）。
+	Periodic []periodicVM
+}
+
+// loginVM 描述首次生成的默认登录触发。
+type loginVM struct {
+	// Group 是登录命令所在分组（小写，用于 service/<group>）。
+	Group string
+	// GroupGo 是出站句柄访问器名，如 Session（Out.Session()）。
+	GroupGo string
+	// ReqType 是登录请求消息名，如 LoginReq。
+	ReqType string
+	// ResType 是登录应答消息名，如 LoginRes。
+	ResType string
+	// BindField 是契约声明的身份字段名（proto 原名），用于注释说明。
+	BindField string
 }
 
 // importVM 是生成代码中的一个 import。
@@ -58,6 +81,20 @@ type serviceRunVM struct {
 	HasTransport                              bool
 	FieldName, TypeName                       string
 	Server, Cache, API, Fatal                 bool
+	// Online 为 true 表示需要接通 OnOnline/OnOffline（client 端）。
+	Online bool
+	// Periodic 非空表示该服务有周期命令，需要注册调度任务。
+	Periodic []periodicVM
+	// SvcVar 是门面里的服务句柄变量名，如 SvcDcpsClient。
+	SvcVar string
+}
+
+// periodicVM 是一条周期命令的调度信息。
+type periodicVM struct {
+	Cmd     uint32
+	ReqType string
+	Group   string
+	GroupGo string
 }
 
 // runVM 渲染 internal/gen/app/run.go。
@@ -113,14 +150,41 @@ func newTomlVM(proj *Project, name, role string, cache bool, addr string) tomlVM
 // newAppVM 构造 app.go 视图。
 func newAppVM(proj *Project, s Service) appVM {
 	ref := proj.ProtoRefOf(s)
-	return appVM{
+	vm := appVM{
 		Module: proj.Module, Svc: s.Name, Pkg: pkgOf(s.Name),
 		ProtoPath:   strings.TrimSuffix(strings.TrimPrefix(ref.Dir, "apps/"), "/proto"),
 		ProtoImport: ref.ImportPath,
 		MsgImport:   ref.MsgImport,
 		MsgPkg:      ref.MsgPkg,
 		ProtoPkg:    ref.PkgName, OutType: outTypeOf(s.Role),
+		AppPkg: appPkgName(filepath.Join(proj.Root, "apps", s.Name, "internal"), s.Name),
+		SvcVar: s.SvcVar(),
 	}
+	// 只有 client 端需要主动登录：server 侧由框架的 LoginCmd/BindKey 受理。
+	if s.Role == "client" {
+		vm.Login = findLoginCommand(proj, s)
+	}
+	vm.Periodic = periodicCommandsOf(proj, s)
+	return vm
+}
+
+// findLoginCommand 在契约里查找本端发起的登录命令（bind_field 非空且 initiator 为本端）。
+func findLoginCommand(proj *Project, s Service) *loginVM {
+	for _, p := range proj.Protos {
+		if p.Name != s.Proto || p.Route == nil {
+			continue
+		}
+		for _, c := range p.Route.Commands {
+			if c.BindField == "" || c.Initiator != s.Role {
+				continue
+			}
+			return &loginVM{
+				Group: pkgNameOf(c.Group), GroupGo: goExported(c.Group), ReqType: c.ReqMsg,
+				ResType: c.RespMsg, BindField: c.BindField,
+			}
+		}
+	}
+	return nil
 }
 
 // newAppMainVM 构造 apps/<app>/main.go 的视图：极薄入口，只调 bootstrap.Run。
@@ -226,6 +290,9 @@ func newRunVMFor(proj *Project, apiSet map[string]bool, app string) runVM {
 			Server: s.Role == "server", Cache: s.Cache,
 			HasTransport: projHasTransport(proj, s.Proto),
 			API:          apiSet[s.Name], Fatal: s.Role == "server",
+			Online:   s.Role == "client",
+			Periodic: periodicCommandsOf(proj, s),
+			SvcVar:   s.SvcVar(),
 		})
 	}
 	return vm
@@ -283,6 +350,28 @@ func newRunVM(proj *Project, apiSet map[string]bool) runVM {
 		})
 	}
 	return vm
+}
+
+// periodicCommandsOf 返回本端契约里声明了 periodic 的命令（按命令号排序）。
+func periodicCommandsOf(proj *Project, s Service) []periodicVM {
+	for _, p := range proj.Protos {
+		if p.Name != s.Proto || p.Route == nil {
+			continue
+		}
+		var out []periodicVM
+		for _, c := range p.Route.Commands {
+			if c.Periodic == "" || c.Initiator != s.Role || c.NoReply {
+				continue
+			}
+			out = append(out, periodicVM{
+				Cmd: c.ReqCmd, ReqType: c.ReqMsg,
+				Group: pkgNameOf(c.Group), GroupGo: goExported(c.Group),
+			})
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Cmd < out[j].Cmd })
+		return out
+	}
+	return nil
 }
 
 // outTypeOf 返回角色对应的生成服务接口名。

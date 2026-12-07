@@ -7,18 +7,24 @@ import (
 	"context"
 
 	ogcppb "example.com/multi-service/internal/pb/ogcp"
+	genp "example.com/multi-service/apps/ogcp_backup/internal/gen/p"
 	"github.com/lucas-sw/prism/pkg/interaction"
 )
 
 // Service 是服务 ogcp_backup 的运行时实例。
 type Service struct {
+	out      ogcppb.ClientService
+	api      API
 	handlers map[uint32]interaction.Handler
 }
 
 // New 组装全部分组；out 是协议出入站句柄。
-func New(out ogcppb.ClientService) *Service {
-	_, handlers, _ := Build()
-	return &Service{handlers: handlers}
+func New(out ogcppb.ClientService) (*Service, error) {
+	api, handlers, err := Build()
+	if err != nil {
+		return nil, err
+	}
+	return &Service{out: out, api: api, handlers: handlers}, nil
 }
 
 // Handlers 返回入站处理表（各分组控制器的转发入口）。
@@ -29,3 +35,15 @@ func (s *Service) OnStart(ctx context.Context) error { return nil }
 
 // OnStop 在运行时停止后回调。
 func (s *Service) OnStop(ctx context.Context) error { return nil }
+
+// OnOnline 在连接就绪（首连或重连成功）后回调。
+func (s *Service) OnOnline(ctx context.Context, clientID string) error {
+	_, err := genp.SvcOgcpBackup.Out.Session().LoginReq(ctx, &ogcppb.LoginReq{})
+	return err
+}
+
+// OnOffline 在连接断开后回调。
+func (s *Service) OnOffline(ctx context.Context, clientID string) error {
+	genp.Log.Warn("offline", "client", clientID)
+	return nil
+}

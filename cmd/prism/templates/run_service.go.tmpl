@@ -16,6 +16,12 @@
 		LoginKey:  {{.ProtoPkg}}.BindKey,
 {{- end}}
 		Logger:    logger,
+{{- if .Online}}
+		// 连接就绪/断开：交给业务壳做登录与状态清理。
+		// 框架在会话协程内调用，故另起 goroutine，避免阻塞读循环。
+		OnOnline:  {{.Var}}OnOnline,
+		OnOffline: {{.Var}}OnOffline,
+{{- end}}
 	})
 	if err != nil {
 		return fmt.Errorf("build {{.Name}}: %w", err)
@@ -25,7 +31,10 @@
 {{- else}}
 	{{.Var}}Out := {{.ProtoPkg}}.NewClientService({{.Var}}RT.ClientConn(), {{.Var}}RT.Egress())
 {{- end}}
-	{{.Var}}Inst := {{.AppPkg}}.New({{.Var}}Out)
+	{{.Var}}InstNew, err := {{.AppPkg}}.New({{.Var}}Out)
+	if err != nil {
+		return fmt.Errorf("assemble {{.Name}}: %w", err)
+	}
 {{- if .Cache}}
 	{{.Var}}Cache := cache.New(
 		cache.WithShards(cfg.Services["{{.Name}}"].CacheShards),
@@ -36,10 +45,21 @@
 {{- else}}
 	handles.{{.FieldName}} = &genp.{{.TypeName}}{Out: {{.Var}}Out}
 {{- end}}
+	{{.Var}}Inst = {{.Var}}InstNew
 	runs = append(runs, serviceRun{
 		name: "{{.Name}}", runtime: {{.Var}}RT, handlers: {{.Var}}Inst.Handlers(),
 		onStart: func(c context.Context) error { return {{.Var}}Inst.OnStart(c) },
 		onStop:  func(c context.Context) error { return {{.Var}}Inst.OnStop(c) },
+{{- if .Online}}
+		firstLogin: func(c context.Context) error { return {{.Var}}Inst.OnOnline(c, cfg.Services["{{.Name}}"].ClientID) },
+{{- end}}
 		fatal:   {{.Fatal}},
 	})
+{{- if .Periodic}}
+	// 周期命令（契约 periodic）：交给调度器按周期发送，业务只提供 payload。
+	// 调度器在登录成功后由框架 Resume，因此不会在未登录时推送。
+	if err := {{.Var}}RT.RegisterTasks({{.Var}}PeriodicTasks({{.Var}}Inst)...); err != nil {
+		return fmt.Errorf("register tasks {{.Name}}: %w", err)
+	}
+{{- end}}
 {{end}}

@@ -6,26 +6,82 @@ package {{.Pkg}}
 import (
 	"context"
 
-	{{.ProtoPkg}} "{{.ProtoImport}}"
 	"github.com/lucas-sw/prism/pkg/interaction"
+	{{.ProtoPkg}} "{{.ProtoImport}}"
+{{- if .Login}}
+	genp "{{.Module}}/apps/{{.Svc}}/internal/gen/p"
+{{- end}}
 )
 
 // Service 是服务 {{.Svc}} 的运行时实例。
 type Service struct {
+	out      {{.ProtoPkg}}.{{.OutType}}
+	api      API
 	handlers map[uint32]interaction.Handler
 }
 
 // New 组装全部分组；out 是协议出入站句柄。
-func New(out {{.ProtoPkg}}.{{.OutType}}) *Service {
-	_, handlers, _ := Build()
-	return &Service{handlers: handlers}
+func New(out {{.ProtoPkg}}.{{.OutType}}) (*Service, error) {
+	api, handlers, err := Build()
+	if err != nil {
+		return nil, err
+	}
+	return &Service{out: out, api: api, handlers: handlers}, nil
 }
+
+// Out 返回协议出入站句柄（业务主动发命令时使用）。
+func (s *Service) Out() {{.ProtoPkg}}.{{.OutType}} { return s.out }
+
+// API 返回本 app 对各分组的业务组合。
+func (s *Service) API() API { return s.api }
 
 // Handlers 返回入站处理表（各分组控制器的转发入口）。
 func (s *Service) Handlers() map[uint32]interaction.Handler { return s.handlers }
 
-// OnStart 在运行时启动前回调。
+// OnStart 在运行时启动前回调（此时尚未建链）。
 func (s *Service) OnStart(ctx context.Context) error { return nil }
 
 // OnStop 在运行时停止后回调。
 func (s *Service) OnStop(ctx context.Context) error { return nil }
+{{- if .Login}}
+
+// OnOnline 在连接就绪（首连或重连成功）后回调，运行于独立协程。
+//
+// 默认实现即发一次登录，业务可在此基础上补充鉴权、重试或状态上报。
+// 返回错误只记录日志，不影响连接。
+func (s *Service) OnOnline(ctx context.Context, clientID string) error {
+	return s.Login(ctx)
+}
+
+// Login 向对端发起登录（契约 {{.Login.Group}} 组的 {{.Login.ReqType}}）。
+//
+// bind_field = "{{.Login.BindField}}"：对端以此字段绑定会话身份。
+func (s *Service) Login(ctx context.Context) error {
+	res, err := genp.{{.SvcVar}}.Out.{{.Login.GroupGo}}().{{.Login.ReqType}}(ctx, &{{.ProtoPkg}}.{{.Login.ReqType}}{
+		// TODO: 按业务填写登录字段（终端号、服务名等）。
+	})
+	if err != nil {
+		genp.Log.Warn("login failed", "err", err)
+		return err
+	}
+	genp.Log.Info("login ok", "res", res.String())
+	return nil
+}
+
+// OnOffline 在连接断开后回调，运行于独立协程。
+func (s *Service) OnOffline(ctx context.Context, clientID string) error {
+	genp.Log.Warn("offline", "client", clientID)
+	return nil
+}
+{{- end}}
+{{- if .Periodic}}
+
+// 以下是契约声明了 periodic 的命令的 payload 构造钩子。
+// 返回 nil 表示本轮跳过；业务按需填充字段（如心跳 sequence、版本号）。
+{{range .Periodic}}
+// Build{{.ReqType}} 构造本轮发送的 {{.ReqType}}（命令 0x{{printf "%02X" .Cmd}}）。
+func (s *Service) Build{{.ReqType}}(ctx context.Context) (*{{$.ProtoPkg}}.{{.ReqType}}, error) {
+	return &{{$.ProtoPkg}}.{{.ReqType}}{}, nil
+}
+{{end}}
+{{- end}}

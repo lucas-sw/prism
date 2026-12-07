@@ -12,13 +12,18 @@ import (
 
 // Service 是服务 ceis 的运行时实例。
 type Service struct {
+	out      ceispb.ServerService
+	api      API
 	handlers map[uint32]interaction.Handler
 }
 
 // New 组装全部分组；out 是协议出入站句柄。
-func New(out ceispb.ServerService) *Service {
-	_, handlers, _ := Build()
-	return &Service{handlers: handlers}
+func New(out ceispb.ServerService) (*Service, error) {
+	api, handlers, err := Build()
+	if err != nil {
+		return nil, err
+	}
+	return &Service{out: out, api: api, handlers: handlers}, nil
 }
 
 // Handlers 返回入站处理表（各分组控制器的转发入口）。
