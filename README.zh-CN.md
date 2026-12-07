@@ -27,12 +27,16 @@
 
 ## 快速开始
 
+> **内网用户请先看 [docs/QUICKSTART.md](docs/QUICKSTART.md)**：那里是逐条实测过的
+> 从零流程，包含依赖代理、`replace`、命令表白名单等内网必踩的点。
+
 ```bash
-# 1. 安装 CLI 与 protoc 插件
-curl -fsSL https://raw.githubusercontent.com/lucas-sw/prism/main/scripts/install.sh | bash
-# 或：go install github.com/lucas-sw/prism/cmd/prism@latest
-#     go install github.com/lucas-sw/prism/cmd/protoc-gen-prism@latest
-# 详见 docs/INSTALL.md
+# 1. 获取源码并构建工具（内网推荐：不依赖模块代理）
+git clone ssh://git@10.15.17.52:2222/dcpc/prism.git && cd prism
+make cli && make plugin
+export PATH="$PWD/.bin:$PATH"
+prism doctor                      # 自检工具链
+# 详见 docs/QUICKSTART.md 与 docs/INSTALL.md
 ```
 
 ```bash
@@ -140,6 +144,7 @@ demo/
 
 | 文档 | 内容 |
 | --- | --- |
+| [docs/QUICKSTART.md](docs/QUICKSTART.md) | **内网从零跑通**：装工具 → 建工程 → 写契约 → 收发验证 + 常见错误表 |
 | [docs/INSTALL.md](docs/INSTALL.md) | 安装 `prism` / `protoc` / `protoc-gen-go` / `protoc-gen-prism` |
 | [docs/CLI.md](docs/CLI.md) | `init` / `add` / `gen` / `check` 与生成结构 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | L1–L7 分层、依赖 DAG、可选基础设施定位 |

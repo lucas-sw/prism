@@ -36,7 +36,15 @@ func scaffoldInit(root, module string) error {
 		}
 	}
 
-	if err := writeIfMissing(filepath.Join(root, "go.mod"), []byte(goModTemplate(module))); err != nil {
+	// go.mod：内网或尚未发布到 proxy 时，require 的 v0.1.0 无法下载，
+	// 直接构建会报 "TLS handshake" / "unknown revision"。若能定位到本机
+	// prism 源码，就在首次生成时写入 replace，避免用户被这一步卡住。
+	goMod := []byte(goModTemplate(module))
+	replaceDir := prismSourceDir()
+	if replaceDir != "" {
+		goMod = append(goMod, []byte("\n// 内网/未发布场景：直接使用本地 prism 源码\nreplace github.com/lucas-sw/prism => "+replaceDir+"\n")...)
+	}
+	if err := writeIfMissing(filepath.Join(root, "go.mod"), goMod); err != nil {
 		return err
 	}
 	if err := writeGeneratedTemplate(filepath.Join(root, "main.go"), "main.go.tmpl", newMainVM(&Project{Module: module})); err != nil {
@@ -65,6 +73,11 @@ func scaffoldInit(root, module string) error {
 	fmt.Println("    go.mod / main.go / prism.toml")
 	fmt.Println("    internal/common/{consts,vars,errors,utils}.go")
 	fmt.Println("    apps/                                    ← 服务将放在这里")
+	if replaceDir != "" {
+		fmt.Println()
+		fmt.Printf("  依赖：go.mod 已写入 replace → %s\n", replaceDir)
+		fmt.Println("        （内网无法访问模块代理时必需，路径变了要同步改）")
+	}
 	fmt.Println()
 	fmt.Println("  下一步：")
 	fmt.Println("    1) prism add <service> --role=server    创建服务目录")
@@ -188,6 +201,19 @@ func scaffoldAdd(root, name, role string, cache bool, addr, baseProto string) er
 	return nil
 }
 
+// prismSourceDir 返回可用的本机 prism 源码目录（含 go.mod）；定位不到时返回空串。
+// 用于在 go.mod 中自动写入 replace，规避内网无法访问模块代理的问题。
+func prismSourceDir() string {
+	dir := prismModuleDir()
+	if dir == "" || !filepath.IsAbs(dir) {
+		return ""
+	}
+	if !fileExists(filepath.Join(dir, "go.mod")) {
+		return ""
+	}
+	return dir
+}
+
 // prismModuleDir 返回本 CLI 所在的 prism 源码目录，用于提示 replace 指令。
 // 通过 go install 安装时无法得知源码位置，此时给出占位说明。
 func prismModuleDir() string {
@@ -276,10 +302,16 @@ func ensurePrismTOML(proj *Project) error {
 		}
 		var b strings.Builder
 		b.WriteString("\n[services." + s.Name + "]\n")
+		// 优先沿用契约 [service].addr（即 prism add --addr 的取值），
+		// 未声明时才回落到按角色的默认地址，避免 --addr 被静默丢弃。
+		addr := s.Addr
+		if addr == "" {
+			addr = "127.0.0.1:19000"
+		}
 		if s.Role == "server" {
-			b.WriteString("listen = \"127.0.0.1:19000\"\n")
+			b.WriteString("listen = \"" + addr + "\"\n")
 		} else {
-			b.WriteString("dial = \"127.0.0.1:19000\"\n")
+			b.WriteString("dial = \"" + addr + "\"\n")
 			b.WriteString("client_id = \"" + s.Name + "-001\"\n")
 			b.WriteString("reconnect = \"1s\"\n")
 		}

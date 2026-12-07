@@ -11,7 +11,24 @@ Prism 由两部分组成：
 
 ---
 
-## 一分钟安装
+## 内网环境（推荐先读）
+
+内网通常满足不了下面「一分钟安装」的两个前提：`raw.githubusercontent.com`
+访问不到，`go install ...@latest` 也需要模块代理。**内网请直接用源码构建**：
+
+```bash
+git clone ssh://git@10.15.17.52:2222/dcpc/prism.git
+cd prism
+make cli && make plugin            # 产出 .bin/prism 与 .bin/protoc-gen-prism
+export PATH="$PWD/.bin:$PATH"
+prism doctor
+```
+
+逐条实测的完整流程见 [QUICKSTART.md](QUICKSTART.md)。
+
+---
+
+## 一分钟安装（可访问公网时）
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/lucas-sw/prism/main/scripts/install.sh | bash

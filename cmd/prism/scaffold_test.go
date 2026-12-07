@@ -109,3 +109,37 @@ func TestScaffoldAddDerived(t *testing.T) {
 		t.Fatalf("prism.toml 缺少派生配置: %s", tomlAll)
 	}
 }
+
+// TestEnsurePrismTOMLUsesContractAddr 验证 prism add --addr 的地址会写入
+// 根 prism.toml 的运行期配置，而不是被静默丢弃成默认 19000。
+func TestEnsurePrismTOMLUsesContractAddr(t *testing.T) {
+	root := t.TempDir()
+	if err := scaffoldInit(root, "example.com/demo"); err != nil {
+		t.Fatal(err)
+	}
+	if err := scaffoldAdd(root, "ceis", "server", false, "127.0.0.1:19100", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := scaffoldAdd(root, "cloud", "client", false, "127.0.0.1:19200", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	proj, err := Discover(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ensurePrismTOML(proj); err != nil {
+		t.Fatal(err)
+	}
+
+	all := readFileT(t, filepath.Join(root, "prism.toml"))
+	if !strings.Contains(all, `listen = "127.0.0.1:19100"`) {
+		t.Fatalf("server 未沿用契约 addr（期望 19100）:\n%s", all)
+	}
+	if !strings.Contains(all, `dial = "127.0.0.1:19200"`) {
+		t.Fatalf("client 未沿用契约 addr（期望 19200）:\n%s", all)
+	}
+	if strings.Contains(all, "127.0.0.1:19000") {
+		t.Fatalf("不应再出现写死的默认端口 19000:\n%s", all)
+	}
+}

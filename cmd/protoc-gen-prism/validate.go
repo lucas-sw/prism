@@ -11,6 +11,13 @@ func validate(p *Protocol) error {
 	seen := make(map[uint32]string, len(p.Commands))
 	msgOwner := make(map[string]uint32, len(p.Commands))
 	for _, c := range p.Commands {
+		// 0. cmd16 分帧只有 1 字节命令号，超出会被 byte(cmd) 静默截断，
+		//    必须在生成期拦住（例如 0x100 会变成 0x00）。
+		if c.Code > 0xFF {
+			return fmt.Errorf("%s: code 0x%X for %s exceeds framing %q limit (0x00-0xFF)",
+				p.Source, c.Code, c.Name, p.Framing)
+		}
+
 		// 1. code 重复
 		if prev, dup := seen[c.Code]; dup {
 			return fmt.Errorf("%s: duplicate code 0x%02X (%s and %s)", p.Source, c.Code, prev, c.Name)

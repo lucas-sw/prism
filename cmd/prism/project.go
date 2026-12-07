@@ -54,8 +54,10 @@ type Proto struct {
 	ProtoFile string
 	TOMLFile  string
 	Role      string
-	Cache     bool
-	PkgName   string // 生成包名，如 ceispb
+	// Addr 是契约 [service].addr，用于首次写入根 prism.toml 的运行期监听地址。
+	Addr    string
+	Cache   bool
+	PkgName string // 生成包名，如 ceispb
 }
 
 // Service 是运行期服务实例（可与 Proto 一对一，也可同协议派生多实例）。
@@ -64,7 +66,9 @@ type Service struct {
 	Proto  string // 关联协议所属服务名
 	AppDir string
 	Role   string
-	Cache  bool
+	// Addr 来自协议契约 [service].addr；为空时按角色使用默认地址。
+	Addr  string
+	Cache bool
 	// SeparateGlue 表示派生实例与基础协议角色相反，需要在自己的
 	// apps/<name>/proto 下生成角色专属胶水包（引用基础协议消息）。
 	SeparateGlue bool
@@ -183,6 +187,7 @@ func scanProtos(root string) ([]Proto, error) {
 			var rt routeMeta
 			if _, err := toml.NewDecoder(f).Decode(&rt); err == nil {
 				pr.Role = rt.Service.Role
+				pr.Addr = rt.Service.Addr
 				pr.Cache = rt.Cache.Enabled
 			}
 			_ = f.Close()
@@ -200,6 +205,7 @@ func scanProtos(root string) ([]Proto, error) {
 type routeMeta struct {
 	Service struct {
 		Role string `toml:"role"`
+		Addr string `toml:"addr"`
 	} `toml:"service"`
 	Cache struct {
 		Enabled bool `toml:"enabled"`
@@ -229,7 +235,7 @@ func deriveServices(cfg PrismConfig, protos []Proto) []Service {
 		}
 		out = append(out, Service{
 			Name: name, Proto: proto, AppDir: filepath.Join("apps", name),
-			Role: role, Cache: pr.Cache,
+			Role: role, Addr: pr.Addr, Cache: pr.Cache,
 			SeparateGlue: name != proto && role != pr.Role,
 		})
 	}

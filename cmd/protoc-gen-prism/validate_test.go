@@ -72,3 +72,23 @@ func TestValidateOK(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+// TestValidateCodeExceedsCmd16 验证命令号超过 1 字节会在生成期被拦住。
+// cmd16 分帧写线上用 byte(cmd)，0x100 会静默截断成 0x00，必须在生成期报错。
+func TestValidateCodeExceedsCmd16(t *testing.T) {
+	p := protoWith(
+		Command{Name: "TooBig", Code: 0x100, Initiator: "client", Group: "session"},
+	)
+	p.Framing = "cmd16"
+	if err := validate(p); err == nil {
+		t.Fatal("expected code range error for 0x100")
+	}
+
+	ok := protoWith(
+		Command{Name: "Max", Code: 0xFF, Initiator: "client", Group: "session"},
+	)
+	ok.Framing = "cmd16"
+	if err := validate(ok); err != nil {
+		t.Fatalf("0xFF 应当合法: %v", err)
+	}
+}
