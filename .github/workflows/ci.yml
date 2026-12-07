@@ -86,4 +86,6 @@ jobs:
           for ex in example/single-service example/multi-service; do
             ( cd "$ex" && prism gen >/dev/null )
           done
-          git diff --exit-code -- example/ && echo "generation is idempotent"
+          # .pb.go 顶部 "// protoc / // protoc-gen-go" banner 随工具链版本变化，
+          # 与生成逻辑无关；忽略它，避免因 protoc 版本不同而误报。
+          git diff --exit-code -I'^//[[:space:]]*protoc' -- example/ && echo "generation is idempotent"
