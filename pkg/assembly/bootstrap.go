@@ -32,7 +32,13 @@ type Blueprint struct {
 	Hook      interaction.Hook // nil → 默认 slog Hook
 
 	LoginCmd uint32
+	// LoginKey 从登录请求消息中取身份（兼容旧用法）。
 	LoginKey func(proto.Message) string
+	// LoginKeyFrame 从完整入站帧中取身份，优先级高于 LoginKey。
+	//
+	// 用于身份来自信封而非业务消息的协议（如终端号在 Packet 外层）：
+	// f.Envelope 非空时可读取信封字段，f.Payload 是原始载荷。
+	LoginKeyFrame func(f session.Frame) string
 
 	// OnReconnect 在客户端断线重拨成功后回调，业务在此重新登录。
 	// 返回 nil 表示重新登录成功，框架恢复周期任务；
@@ -40,6 +46,11 @@ type Blueprint struct {
 	OnReconnect func(ctx context.Context, peer *session.Peer) error
 	SetupPeer   func(*session.Peer)
 	Middleware  []interaction.Middleware
+
+	// Wirer 非空时覆盖由 framing 推导出的外壳。
+	Wirer pnet.Wirer
+	// Framer 非空时覆盖由 framing 推导出的命令号定位方式。
+	Framer pframe.Framer
 
 	// Envelope 非空时启用信封收发：头部布局与关联号由它决定。
 	// 由生成的 envelope_gen.go 提供；未配置 [envelope] 时保持 nil。
@@ -128,13 +139,22 @@ func Build(cfg Config, bp Blueprint) (*Runtime, error) {
 		}
 		framing = f.Framing()
 	}
-	w, err := buildWirer(framing)
-	if err != nil {
-		return nil, fmt.Errorf("step build-transport: %w", err)
+	// 外壳：调用方显式提供时优先，否则按 framing 推导。
+	w := bp.Wirer
+	if w == nil {
+		var err error
+		w, err = buildWirer(framing)
+		if err != nil {
+			return nil, fmt.Errorf("step build-transport: %w", err)
+		}
 	}
-	f, err := buildFramer(framing)
-	if err != nil {
-		return nil, fmt.Errorf("step build-transport: %w", err)
+	f := bp.Framer
+	if f == nil {
+		var err error
+		f, err = buildFramer(framing)
+		if err != nil {
+			return nil, fmt.Errorf("step build-transport: %w", err)
+		}
 	}
 
 	// ③ build-pipeline
@@ -282,11 +302,34 @@ func (r *Runtime) Start(ctx context.Context) error {
 					return nil, interaction.ErrUnknownCommand
 				}
 				c := interaction.NewContext(parent, p, f.ClientID, f.Cmd, f.Seq, f.Payload)
+				// 信封模式下把命令号/关联号注入业务上下文，
+				// 使 service 层无需引用信封类型即可读取。
+				if f.Envelope != nil {
+					meta := interaction.EnvelopeMeta{
+						Cmd:   f.Envelope.Cmd,
+						ReqID: f.Envelope.ReqID,
+					}
+					// 若 codec 能提供业务字段（终端地址、状态码），一并注入；
+					// 会话层不感知这些字段，由装配层做类型断言。
+					if mp, ok := r.bp.Envelope.(interaction.EnvelopeMetaProvider); ok {
+						if m, ok := mp.EnvelopeMetaOf(f.Envelope.Cmd, f.Envelope.ReqID, f.Envelope.Raw); ok {
+							meta = m
+						}
+					}
+					c.Base = interaction.WithEnvelopeMeta(c.Base, meta)
+				}
 				if err := pipe.Serve(c); err != nil {
 					return nil, err
 				}
-				if cmd == r.bp.LoginCmd && r.bp.LoginKey != nil && c.Req != nil && c.Err == nil {
-					if key := r.bp.LoginKey(c.Req); key != "" {
+				if cmd == r.bp.LoginCmd && c.Err == nil {
+					// 身份来源优先级：入站帧（可读信封） > 业务消息字段。
+					var key string
+					if r.bp.LoginKeyFrame != nil {
+						key = r.bp.LoginKeyFrame(f)
+					} else if r.bp.LoginKey != nil && c.Req != nil {
+						key = r.bp.LoginKey(c.Req)
+					}
+					if key != "" {
 						if err := r.reg.Bind(p, key); err != nil {
 							return nil, err
 						}
@@ -400,6 +443,51 @@ func (r *Runtime) Shutdown(ctx context.Context) error {
 }
 
 // Peers 返回全部连接。
+// SetClientID 更新本端身份，下一次重连生效。
+//
+// 用于板级配置热重载后终端号变化的场景：先更新身份，再调用 Invalidate
+// 触发重连，新连接会以新身份登录。
+func (r *Runtime) SetClientID(id string) error {
+	if r.cfg.Service.Role != "client" {
+		return fmt.Errorf(
+			"[prism/assembly:identity] 仅客户端可设置身份（当前 role=%q）-> Hint: server 端身份由对端登录确定", r.cfg.Service.Role)
+	}
+	if id == "" {
+		return fmt.Errorf(
+			"[prism/assembly:identity] 身份不能为空 -> Hint: 传入非空 client_id")
+	}
+	r.mu.Lock()
+	r.cfg.Service.ClientID = id
+	r.mu.Unlock()
+	return nil
+}
+
+// Invalidate 主动作废当前客户端会话。
+//
+// 语义：关闭现有连接（触发 OnOffline 与周期任务暂停），
+// 但保留重连循环——重拨并重新登录成功后照常触发 OnOnline 并恢复周期任务。
+//
+// 典型用途：OTA 安装后需要「会话代号 +1」再按序补报，
+// 必须由业务主动断开，而不是等待对端自然断开。
+func (r *Runtime) Invalidate(ctx context.Context) error {
+	if r.cfg.Service.Role != "client" {
+		return fmt.Errorf(
+			"[prism/assembly:invalidate] 仅客户端可作废会话（当前 role=%q）-> Hint: server 端由对端断开驱动", r.cfg.Service.Role)
+	}
+	r.mu.RLock()
+	p := r.peer
+	r.mu.RUnlock()
+	if p == nil {
+		return fmt.Errorf(
+			"[prism/assembly:invalidate] 当前没有活动会话 -> Hint: 连接尚未建立或已在重连中")
+	}
+	if err := p.Close(); err != nil {
+		return fmt.Errorf(
+			"[prism/assembly:invalidate] 关闭会话失败: %w -> Hint: 连接可能已失效，等待重连循环恢复", err)
+	}
+	return nil
+}
+
 func (r *Runtime) Peers() []*session.Peer {
 	if r.srv != nil {
 		return r.srv.Peers()
@@ -481,6 +569,8 @@ func (r *Runtime) reconnectLoop(ctx context.Context, build func(*session.Peer) m
 				return
 			case <-p.Done():
 			}
+			// 断连：补齐离线回调与调度暂停，语义与首连断开一致。
+			r.onDisconnect(p)
 			r.log.Warn("disconnect", "client_id", p.ClientID(), "retry_in", backoff.String())
 		}
 		for {
@@ -489,7 +579,11 @@ func (r *Runtime) reconnectLoop(ctx context.Context, build func(*session.Peer) m
 				return
 			case <-time.After(backoff):
 			}
-			np, err := session.Dial(r.transport, r.cfg.Service.Addr, r.wirer, r.framer, r.protocol, r.cfg.Service.ClientID, build)
+			// 每次重连都读最新身份：SetClientID 后经 Invalidate 重连即生效。
+			r.mu.RLock()
+			clientID := r.cfg.Service.ClientID
+			r.mu.RUnlock()
+			np, err := session.Dial(r.transport, r.cfg.Service.Addr, r.wirer, r.framer, r.protocol, clientID, build)
 			if err != nil {
 				backoff *= 2
 				if backoff > 5*time.Second {
@@ -511,7 +605,9 @@ func (r *Runtime) reconnectLoop(ctx context.Context, build func(*session.Peer) m
 					continue
 				}
 			}
-			r.sched.Resume() // 重连（含重新登录）完成后恢复周期任务
+			// 重连（含重新登录）完成：与首连登录成功走同一条上线路径，
+			// 保证业务在重连后仍能收到 OnOnline 并恢复周期任务。
+			r.onLogin(np, np.ClientID())
 			break
 		}
 	}

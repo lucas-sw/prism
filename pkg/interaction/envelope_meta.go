@@ -54,3 +54,12 @@ func (c *Context) Meta() (EnvelopeMeta, bool) {
 	}
 	return EnvelopeMetaFrom(c.Ctx())
 }
+
+// EnvelopeMetaProvider 由信封编解码器实现，用于向业务层透传业务字段
+// （终端地址、状态码等）。
+//
+// 定义在 L4 而非 L3：会话层不认识这些概念，装配层按需做类型断言。
+// 返回 ok=false 表示本信封不提供额外元信息。
+type EnvelopeMetaProvider interface {
+	EnvelopeMetaOf(cmd uint32, reqID uint32, raw any) (EnvelopeMeta, bool)
+}

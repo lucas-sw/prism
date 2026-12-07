@@ -30,6 +30,12 @@ type Header struct {
 	Cmd    uint32
 	ReqID  uint32
 	IsResp bool
+	// ReqIDStr 是与 ReqID 并列的字符串关联号，供 requestId 为字符串的协议使用。
+	// 两者互斥：非空时优先用它做配对键，ReqID 视为无效。
+	ReqIDStr string
+	// Reserved 是业务协议自带的头部保留区，会话层原样搬运、不解释。
+	// 用于在保持线格式兼容的前提下承载终端地址、状态码等字段。
+	Reserved []byte
 }
 
 // HeaderCodec 只做「帧体 ↔ 头 + 剩余字节」，不认识任何业务消息类型。
@@ -50,14 +56,17 @@ type HeaderCodec interface {
 //	0       1      flags（bit0 = IsResp）
 //	1       4      cmd
 //	5       4      req_id
-//	9       ...    payload
+//	9       12     reserved（不透明保留区，会话层不解释）
+//	21      ...    payload
 //
-// 只含会话层需要的字段。业务协议如需终端 ID、状态码、校验和等，
-// 应实现自己的 HeaderCodec（如 [envelope.binary_header] 生成的那份）。
+// 保留区用于承载业务协议自带的字段（终端地址、状态码等）。
+// 会话层只原样搬运，不读不写——既保持线格式稳定，
+// 又不让 L3 依赖任何业务协议概念。
 //
 // 全部大端序，与 wire format 的 2 字节长度前缀一致。
 const (
-	headerLen   = 9
+	headerLen   = 21
+	reservedLen = 12
 	flagIsReply = 0x01
 )
 
@@ -81,9 +90,10 @@ func (c FlatHeaderCodec) DecodeHeader(frame []byte) (Header, []byte, error) {
 			len(frame), headerLen)
 	}
 	h := Header{
-		Cmd:    binary.BigEndian.Uint32(frame[1:5]),
-		ReqID:  binary.BigEndian.Uint32(frame[5:9]),
-		IsResp: frame[0]&flagIsReply != 0,
+		Cmd:      binary.BigEndian.Uint32(frame[1:5]),
+		ReqID:    binary.BigEndian.Uint32(frame[5:9]),
+		IsResp:   frame[0]&flagIsReply != 0,
+		Reserved: append([]byte(nil), frame[9:headerLen]...),
 	}
 	var payload []byte
 	if len(frame) > headerLen {
@@ -100,6 +110,8 @@ func (c FlatHeaderCodec) EncodeHeader(h Header, payload []byte) ([]byte, error) 
 	}
 	binary.BigEndian.PutUint32(out[1:5], h.Cmd)
 	binary.BigEndian.PutUint32(out[5:9], h.ReqID)
+	// 保留区原样写回：会话层不解释其内容。
+	copy(out[9:headerLen], h.Reserved)
 	copy(out[headerLen:], payload)
 	return out, nil
 }
@@ -112,7 +124,7 @@ func (c FlatHeaderCodec) ReplyHeader(req Header) Header {
 	if c.RespCmdMask != 0 {
 		replyCmd = req.Cmd | c.RespCmdMask
 	}
-	return Header{Cmd: replyCmd, ReqID: req.ReqID, IsResp: true}
+	return Header{Cmd: replyCmd, ReqID: req.ReqID, IsResp: true, ReqIDStr: req.ReqIDStr, Reserved: req.Reserved}
 }
 
 // ValidateHeaderCodec 在装配期校验头编解码器。

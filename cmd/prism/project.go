@@ -58,6 +58,8 @@ type Proto struct {
 	Addr    string
 	Cache   bool
 	PkgName string // 生成包名，如 ceispb
+	// Transport 是 [transport] 段（configs 模式下由 CLI 解析）。
+	Transport transportSpec
 }
 
 // Service 是运行期服务实例（可与 Proto 一对一，也可同协议派生多实例）。

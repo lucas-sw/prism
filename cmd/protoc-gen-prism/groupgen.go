@@ -398,6 +398,12 @@ func genLayers(p *Protocol, roles []string, outDir string, opts GenOptions, verb
 		a.Generated["envelope_gen.go"] = renderEnvelopeFallback(goPkg)
 	}
 
+	// 传输外壳：仅在 [transport] 显式配置时生成，避免改变既有工程产物。
+	if p.Transport.Kind != "" || len(p.Transport.Magic) > 0 ||
+		len(p.Transport.Tail) > 0 || p.Transport.CmdInProtobuf {
+		a.Generated["transport_gen.go"] = renderTransportGen(p, goPkg)
+	}
+
 	for _, name := range sortedNames(a.Generated) {
 		if _, err := WriteGenerated(filepath.Join(outDir, name), []byte(a.Generated[name])); err != nil {
 			return err

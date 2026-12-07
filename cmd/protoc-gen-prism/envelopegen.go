@@ -28,11 +28,16 @@ func renderEnvelopeGen(p *Protocol, appPkg, msgImport, msgPkg string) string {
 		}
 	}
 
+	// 供类型转换使用的包别名（enum 需要 pb.Pkg 前缀）。
+	ec.MessagePkg = msgPkg
+
 	var b strings.Builder
 	b.WriteString(header(appPkg))
 	b.WriteString("import (\n")
 	fmt.Fprintf(&b, "\t%q\n\n", msgImport)
 	b.WriteString("\t\"google.golang.org/protobuf/proto\"\n\n")
+	b.WriteString("\t\"strconv\"\n\n")
+	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/interaction\"\n")
 	b.WriteString("\t\"github.com/lucas-sw/prism/pkg/session\"\n")
 	b.WriteString(")\n\n")
 
@@ -44,6 +49,10 @@ func renderEnvelopeGen(p *Protocol, appPkg, msgImport, msgPkg string) string {
 	renderDecodeHeader(&b, ec, msgPkg)
 	renderEncodeHeader(&b, ec, msgPkg)
 	renderReplyHeader(&b, ec)
+
+	renderMetaProvider(&b, ec, msgPkg)
+
+	renderIdentityProvider(&b, ec, msgPkg)
 
 	b.WriteString("// envelopeConfigured 表示本 app 启用了自定义信封。\n")
 	b.WriteString("const envelopeConfigured = true\n")
@@ -60,8 +69,8 @@ func renderDecodeHeader(b *strings.Builder, ec envelopeConfig, msgPkg string) {
 	b.WriteString("\t\treturn session.Header{}, nil, err\n")
 	b.WriteString("\t}\n")
 	b.WriteString("\th := session.Header{\n")
-	fmt.Fprintf(b, "\t\tCmd:       %s,\n", parseFieldPath(f.Cmd).goAccess("pkt"))
-	fmt.Fprintf(b, "\t\tReqID:     %s,\n", parseFieldPath(f.ReqID).goAccess("pkt"))
+	fmt.Fprintf(b, "\t\tCmd:       %s,\n", castToUint32(ec, parseFieldPath(f.Cmd).goAccess("pkt")))
+	fmt.Fprintf(b, "\t\t%s\n", reqIDDecodeExpr(ec, "pkt"))
 	fmt.Fprintf(b, "\t\tIsResp:    %s,\n", isRespExpr(ec))
 	b.WriteString("\t}\n")
 	b.WriteString("\treturn h, " + decodePayloadExpr(ec) + ", nil\n")
@@ -87,10 +96,21 @@ func renderEncodeHeader(b *strings.Builder, ec envelopeConfig, msgPkg string) {
 	fmt.Fprintf(b, "\tpkt := &%s.%s{}\n", msgPkg, ec.Message)
 	// 逐字段赋值：嵌套路径需要先保证中间层非 nil。
 	initNested(b, ec, msgPkg)
+	// payload_kind = none：整帧即消息，payload 可能是含业务字段的完整 Packet。
+	// 此时复用它，只覆盖会话字段，从而保留终端地址等业务数据。
+	// 其他形态的 payload 是业务消息/字节流，不能当作 Packet 解析。
+	if ec.PayloadKind == payloadNone {
+		b.WriteString("\tif len(payload) > 0 {\n")
+		fmt.Fprintf(b, "\t\tvar base %s.%s\n", msgPkg, ec.Message)
+		b.WriteString("\t\tif err := proto.Unmarshal(payload, &base); err == nil {\n")
+		b.WriteString("\t\t\tpkt = &base\n")
+		b.WriteString("\t\t}\n")
+		b.WriteString("\t}\n")
+	}
 	// 会话层只提供 Cmd/ReqID/IsResp；终端 ID 与状态码由上层 codec 按需填充。
 	for _, kv := range []struct{ path, expr string }{
-		{parseFieldPath(f.Cmd).goSet("pkt"), "h.Cmd"},
-		{parseFieldPath(f.ReqID).goSet("pkt"), "h.ReqID"},
+		{parseFieldPath(f.Cmd).goSet("pkt"), castFromUint32(ec, "h.Cmd")},
+		{parseFieldPath(f.ReqID).goSet("pkt"), reqIDEncodeExpr(ec)},
 	} {
 		fmt.Fprintf(b, "\t%s = %s\n", kv.path, kv.expr)
 	}
@@ -165,4 +185,95 @@ func initNested(b *strings.Builder, ec envelopeConfig, msgPkg string) {
 		done[parent] = true
 		fmt.Fprintf(b, "\tpkt.%s = &%s.%s{}\n", parent, msgPkg, parent)
 	}
+}
+
+// reqIDIsString 判断关联号字段是否为 string 类型。
+//
+// 由校验期记录的字段类型决定；这里按配置的 payload/path 推断不保险，
+// 因此以 Protocol 中缓存的类型为准，缺省视为整型。
+func reqIDIsString(ec envelopeConfig) bool { return ec.ReqIDKind == kindReqIDString }
+
+// reqIDDecodeExpr 生成关联号解码赋值。
+func reqIDDecodeExpr(ec envelopeConfig, receiver string) string {
+	access := parseFieldPath(ec.Fields.ReqID).goAccess(receiver)
+	if reqIDIsString(ec) {
+		return fmt.Sprintf("ReqIDStr:  %s,", access)
+	}
+	return fmt.Sprintf("ReqID:     %s,", access)
+}
+
+// reqIDEncodeExpr 生成关联号编码表达式。
+func reqIDEncodeExpr(ec envelopeConfig) string {
+	if reqIDIsString(ec) {
+		return "h.ReqIDStr"
+	}
+	return "h.ReqID"
+}
+
+// renderMetaProvider 生成业务元信息提取器。
+//
+// 终端地址、状态码等字段只有 codec 知道在哪，因此由它提供；
+// 会话层与装配层都不解释这些字段。
+func renderMetaProvider(b *strings.Builder, ec envelopeConfig, msgPkg string) {
+	f := ec.Fields
+	b.WriteString("// EnvelopeMetaOf 从原始信封中提取业务元信息（终端地址、状态码）。\n")
+	b.WriteString("//\n// 由装配层在进入业务处理前调用，业务经 interaction.EnvelopeMetaFrom 读取。\n")
+	fmt.Fprintf(b, "func (%sHeaderCodec) EnvelopeMetaOf(cmd, reqID uint32, raw any) (interaction.EnvelopeMeta, bool) {\n", ec.Message)
+	fmt.Fprintf(b, "\tpkt, ok := raw.(*%s.%s)\n", msgPkg, ec.Message)
+	b.WriteString("\tif !ok {\n\t\treturn interaction.EnvelopeMeta{}, false\n\t}\n")
+	b.WriteString("\treturn interaction.EnvelopeMeta{\n")
+	b.WriteString("\t\tCmd:   cmd,\n")
+	b.WriteString("\t\tReqID: reqID,\n")
+	if f.SrcTermID != "" {
+		fmt.Fprintf(b, "\t\tSrcTermID: uint32(%s),\n", parseFieldPath(f.SrcTermID).goAccess("pkt"))
+	}
+	if f.DstTermID != "" {
+		fmt.Fprintf(b, "\t\tDstTermID: uint32(%s),\n", parseFieldPath(f.DstTermID).goAccess("pkt"))
+	}
+	if f.Code != "" {
+		fmt.Fprintf(b, "\t\tCode: int32(%s),\n", parseFieldPath(f.Code).goAccess("pkt"))
+	}
+	b.WriteString("\t}, true\n}\n\n")
+}
+
+// renderIdentityProvider 生成从信封取身份的函数。
+//
+// DCPS 等协议的身份是终端号（在 Packet 外层），不在登录请求里。
+// 由 codec 提供提取函数，装配层通过 LoginKeyFrame 使用。
+func renderIdentityProvider(b *strings.Builder, ec envelopeConfig, msgPkg string) {
+	f := ec.Fields
+	if f.SrcTermID == "" {
+		return
+	}
+	b.WriteString("// Identity 从信封中取出对端身份（终端号）。\n")
+	b.WriteString("//\n// 供装配层作为 LoginKeyFrame 使用：身份来自信封而非业务消息。\n")
+	fmt.Fprintf(b, "func (%sHeaderCodec) Identity(raw any) string {\n", ec.Message)
+	fmt.Fprintf(b, "\tpkt, ok := raw.(*%s.%s)\n", msgPkg, ec.Message)
+	b.WriteString("\tif !ok {\n\t\treturn \"\"\n\t}\n")
+	fmt.Fprintf(b, "\treturn strconv.FormatUint(uint64(%s), 10)\n", parseFieldPath(f.SrcTermID).goAccess("pkt"))
+	b.WriteString("}\n\n")
+}
+
+// castToUint32 在命令号字段为 enum 或其他整型时插入转换。
+func castToUint32(ec envelopeConfig, expr string) string {
+	switch ec.CmdKind {
+	case "enum", "int32", "uint64", "int64":
+		return fmt.Sprintf("uint32(%s)", expr)
+	}
+	return expr
+}
+
+// castFromUint32 在写回命令号时插入到目标类型的转换。
+func castFromUint32(ec envelopeConfig, expr string) string {
+	switch ec.CmdKind {
+	case "enum":
+		return fmt.Sprintf("(%s.%s)(%s)", ec.MessagePkg, ec.CmdGoType, expr)
+	case "int32":
+		return fmt.Sprintf("int32(%s)", expr)
+	case "uint64":
+		return fmt.Sprintf("uint64(%s)", expr)
+	case "int64":
+		return fmt.Sprintf("int64(%s)", expr)
+	}
+	return expr
 }

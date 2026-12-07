@@ -23,9 +23,14 @@ const (
 // envelopeFieldKind 是 Envelope 固定字段期望的 proto 类型。
 type envelopeFieldKind int
 
+// 关联号字段的实际类型标记。
+const kindReqIDString = "string"
+
 const (
-	kindUint32 envelopeFieldKind = iota // cmd / req_id / src_term_id / dst_term_id
+	kindUint32 envelopeFieldKind = iota // src_term_id / dst_term_id
 	kindInt32                           // code
+	kindCmd                             // cmd：整型或 enum
+	kindReqID                           // req_id：整型或 string
 )
 
 // envelopeFieldSpec 把 Envelope 字段名映射到期望类型。
@@ -39,8 +44,8 @@ type envelopeFieldSpec struct {
 // payload 单独按形态处理，不在其中。
 func envelopeFields(f envelopeFieldMap) []envelopeFieldSpec {
 	return []envelopeFieldSpec{
-		{f.Cmd, kindUint32},
-		{f.ReqID, kindUint32},
+		{f.Cmd, kindCmd},
+		{f.ReqID, kindReqID},
 		{f.SrcTermID, kindUint32},
 		{f.DstTermID, kindUint32},
 		{f.Code, kindInt32},
@@ -52,54 +57,80 @@ func envelopeFields(f envelopeFieldMap) []envelopeFieldSpec {
 // message 为空表示不启用信封，此时其余键必须留空——
 // 半配置状态最容易出错，直接在生成期拦住。
 func validateEnvelope(ec envelopeConfig, msgs map[string]*descriptorpb.DescriptorProto) (envelopeConfig, error) {
-	// 二进制头模式走另一条校验路径（binaryheader.go），此处直接放行。
+	// 二进制头模式走另一条校验路径（binaryheader.go）。
+	if len(ec.BinaryHeader) > 0 || ec.Message == "" {
+		return validateEnvelopeDisabled(ec)
+	}
+
+	md, err := lookupEnvelopeMessage(ec.Message, msgs)
+	if err != nil {
+		return ec, err
+	}
+	if ec, err = normalizePayloadKind(ec); err != nil {
+		return ec, err
+	}
+	if ec, err = validateEnvelopeFields(ec, md, msgs); err != nil {
+		return ec, err
+	}
+	if err := validatePayload(ec, md, msgs); err != nil {
+		return ec, err
+	}
+	return ec, nil
+}
+
+// validateEnvelopeDisabled 处理未启用信封的情况：其余键必须留空。
+func validateEnvelopeDisabled(ec envelopeConfig) (envelopeConfig, error) {
 	if len(ec.BinaryHeader) > 0 {
 		return ec, nil
 	}
-	if ec.Message == "" {
-		if ec.RespCmdMask != 0 || ec.PayloadKind != "" || hasAnyEnvelopeField(ec.Fields) {
-			return ec, fmt.Errorf(
-				"[gen:envelope] [envelope] 段缺少 message 却设置了其他键 -> Hint: 要么补上 message = \"Packet\"，要么整段删除")
+	if ec.RespCmdMask != 0 || ec.PayloadKind != "" || hasAnyEnvelopeField(ec.Fields) {
+		return ec, fmt.Errorf(
+			"[gen:envelope] [envelope] 段缺少 message 却设置了其他键 -> Hint: 要么补上 message = \"Packet\"，要么整段删除")
+	}
+	return ec, nil
+}
+
+// lookupEnvelopeMessage 在 descriptor 中查找信封消息。
+func lookupEnvelopeMessage(name string, msgs map[string]*descriptorpb.DescriptorProto) (*descriptorpb.DescriptorProto, error) {
+	md, ok := msgs[name]
+	if !ok {
+		return nil, fmt.Errorf(
+			"[gen:envelope] 在 proto 中找不到信封消息 %q -> Hint: 确认消息名与大小写，或用 message = \"<Packet 的实际名字>\"", name)
+	}
+	return md, nil
+}
+
+// normalizePayloadKind 补全并校验载荷形态。
+func normalizePayloadKind(ec envelopeConfig) (envelopeConfig, error) {
+	if ec.PayloadKind == "" {
+		// 未声明时按 payload 字段是否存在推断，保持既有配置可用。
+		if ec.Fields.Payload == "" {
+			ec.PayloadKind = payloadNone
+		} else {
+			ec.PayloadKind = payloadBytes
 		}
+	}
+	switch ec.PayloadKind {
+	case payloadBytes, payloadMessage, payloadOneof, payloadNone:
 		return ec, nil
 	}
+	return ec, fmt.Errorf(
+		"[gen:envelope] payload_kind = %q 无效 -> Hint: 取值 bytes（默认）| message | oneof | none", ec.PayloadKind)
+}
 
-	md, ok := msgs[ec.Message]
-	if !ok {
-		return ec, fmt.Errorf(
-			"[gen:envelope] 在 proto 中找不到信封消息 %q -> Hint: 确认消息名与大小写，或用 message = \"<Packet 的实际名字>\"",
-			ec.Message)
-	}
-
-	kind := ec.PayloadKind
-	if kind == "" {
-		// 未声明时按 payload 字段是否存在推断，保持既有配置继续可用。
-		if ec.Fields.Payload == "" {
-			kind = payloadNone
-		} else {
-			kind = payloadBytes
-		}
-	}
-	switch kind {
-	case payloadBytes, payloadMessage, payloadOneof, payloadNone:
-	default:
-		return ec, fmt.Errorf(
-			"[gen:envelope] payload_kind = %q 无效 -> Hint: 取值 bytes（默认）| message | oneof | none",
-			kind)
-	}
-	ec.PayloadKind = kind
-
-	byName := map[string]*descriptorpb.FieldDescriptorProto{}
-	for _, f := range md.GetField() {
-		byName[f.GetName()] = f
-	}
+// validateEnvelopeFields 校验固定字段，并记录类型供生成器使用。
+func validateEnvelopeFields(ec envelopeConfig, md *descriptorpb.DescriptorProto,
+	msgs map[string]*descriptorpb.DescriptorProto) (envelopeConfig, error) {
 
 	for _, spec := range envelopeFields(ec.Fields) {
 		if spec.Name == "" {
+			// code 为可选：DCPS 等协议没有状态码字段。
+			if spec.Kind == kindInt32 {
+				continue
+			}
 			return ec, fmt.Errorf(
-				"[gen:envelope] [envelope.fields] 未填写全部固定字段 -> Hint: cmd/req_id/src_term_id/dst_term_id/code 都要给出对应的字段名")
+				"[gen:envelope] [envelope.fields] 缺少必需字段 -> Hint: cmd 必需；req_id/src_term_id/dst_term_id 视协议而定；code 可选")
 		}
-		// 支持点分路径：沿 descriptor 逐级解析。
 		path := parseFieldPath(spec.Name)
 		fd, err := resolvePath(ec.Message, md, path, msgs)
 		if err != nil {
@@ -108,12 +139,26 @@ func validateEnvelope(ec envelopeConfig, msgs map[string]*descriptorpb.Descripto
 		if err := checkFieldKind(ec.Message, path.String(), fd, spec.Kind); err != nil {
 			return ec, err
 		}
-	}
-
-	if err := validatePayload(ec, md, msgs); err != nil {
-		return ec, err
+		recordFieldKind(&ec, spec.Kind, fd)
 	}
 	return ec, nil
+}
+
+// recordFieldKind 记录 cmd/req_id 的实际类型，供生成器插入类型转换。
+func recordFieldKind(ec *envelopeConfig, kind envelopeFieldKind, fd *descriptorpb.FieldDescriptorProto) {
+	switch kind {
+	case kindCmd:
+		ec.CmdKind = typeCategory(fd.GetType())
+		if fd.GetType() == descriptorpb.FieldDescriptorProto_TYPE_ENUM {
+			ec.CmdGoType = goTypeNameFromProto(fd.GetTypeName())
+		}
+	case kindReqID:
+		if fd.GetType() == descriptorpb.FieldDescriptorProto_TYPE_STRING {
+			ec.ReqIDKind = kindReqIDString
+		} else {
+			ec.ReqIDKind = "int"
+		}
+	}
 }
 
 // validatePayload 按载荷形态校验 payload 字段。
@@ -189,10 +234,24 @@ func checkFieldKind(msg, fieldName string, fd *descriptorpb.FieldDescriptorProto
 	actual := fd.GetType()
 
 	switch want {
+	case kindCmd:
+		// 命令号允许整型或 enum（DCPS 用 OpssCommand 枚举）。
+		if !isIntegerLike(actual) {
+			return fmt.Errorf(
+				"[gen:envelope] %s.%s 类型为 %s，命令号需整型或 enum -> Hint: 用 uint32/enum 声明 command 字段",
+				msg, fieldName, protoTypeName(actual))
+		}
+	case kindReqID:
+		// 关联号允许整型或 string（DCPS 用 string requestId）。
+		if !isIntegerLike(actual) && actual != descriptorpb.FieldDescriptorProto_TYPE_STRING {
+			return fmt.Errorf(
+				"[gen:envelope] %s.%s 类型为 %s，关联号需整型或 string -> Hint: 用 uint32/uint64/string 声明 requestId 字段",
+				msg, fieldName, protoTypeName(actual))
+		}
 	case kindUint32:
 		if actual != descriptorpb.FieldDescriptorProto_TYPE_UINT32 {
 			return fmt.Errorf(
-				"[gen:envelope] %s.%s 类型为 %s，期望 uint32 -> Hint: Envelope 的命令号/关联号/终端 ID 统一用 uint32",
+				"[gen:envelope] %s.%s 类型为 %s，期望 uint32 -> Hint: 终端 ID 统一用 uint32",
 				msg, fieldName, protoTypeName(actual))
 		}
 	case kindInt32:
@@ -211,4 +270,53 @@ func checkFieldKind(msg, fieldName string, fd *descriptorpb.FieldDescriptorProto
 func protoTypeName(t descriptorpb.FieldDescriptorProto_Type) string {
 	name := strings.TrimPrefix(t.String(), "TYPE_")
 	return strings.ToLower(name)
+}
+
+// isIntegerLike 判断 proto 类型是否可按整型读写（含 enum）。
+func isIntegerLike(t descriptorpb.FieldDescriptorProto_Type) bool {
+	switch t {
+	case descriptorpb.FieldDescriptorProto_TYPE_ENUM,
+		descriptorpb.FieldDescriptorProto_TYPE_UINT32,
+		descriptorpb.FieldDescriptorProto_TYPE_UINT64,
+		descriptorpb.FieldDescriptorProto_TYPE_INT32,
+		descriptorpb.FieldDescriptorProto_TYPE_INT64,
+		descriptorpb.FieldDescriptorProto_TYPE_SINT32,
+		descriptorpb.FieldDescriptorProto_TYPE_SINT64,
+		descriptorpb.FieldDescriptorProto_TYPE_FIXED32,
+		descriptorpb.FieldDescriptorProto_TYPE_FIXED64,
+		descriptorpb.FieldDescriptorProto_TYPE_SFIXED32,
+		descriptorpb.FieldDescriptorProto_TYPE_SFIXED64:
+		return true
+	}
+	return false
+}
+
+// typeCategory 把 proto 类型归类为生成器可识别的类别。
+func typeCategory(t descriptorpb.FieldDescriptorProto_Type) string {
+	switch t {
+	case descriptorpb.FieldDescriptorProto_TYPE_ENUM:
+		return "enum"
+	case descriptorpb.FieldDescriptorProto_TYPE_UINT32:
+		return "uint32"
+	case descriptorpb.FieldDescriptorProto_TYPE_INT32,
+		descriptorpb.FieldDescriptorProto_TYPE_SINT32:
+		return "int32"
+	case descriptorpb.FieldDescriptorProto_TYPE_UINT64,
+		descriptorpb.FieldDescriptorProto_TYPE_FIXED64:
+		return "uint64"
+	case descriptorpb.FieldDescriptorProto_TYPE_INT64,
+		descriptorpb.FieldDescriptorProto_TYPE_SINT64,
+		descriptorpb.FieldDescriptorProto_TYPE_SFIXED64:
+		return "int64"
+	}
+	return "uint32"
+}
+
+// goTypeNameFromProto 从 ".pkg.EnumName" 取 Go 类型名部分。
+func goTypeNameFromProto(full string) string {
+	name := strings.TrimPrefix(full, ".")
+	if i := strings.LastIndex(name, "."); i >= 0 {
+		name = name[i+1:]
+	}
+	return goFieldName(name)
 }

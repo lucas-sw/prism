@@ -91,7 +91,7 @@ func TestValidateEnvelopeWrongFieldType(t *testing.T) {
 	if err == nil {
 		t.Fatal("类型不兼容应报错")
 	}
-	assertFormat(t, err, "[gen:envelope]", "期望 uint32")
+	assertFormat(t, err, "[gen:envelope]", "命令号需整型或 enum")
 }
 
 // TestValidateEnvelopeHalfConfigured 验证半配置（有 mask 无 message）报错。
@@ -107,14 +107,14 @@ func TestValidateEnvelopeHalfConfigured(t *testing.T) {
 // TestValidateEnvelopeMissingFixedField 验证固定字段缺项时报错。
 func TestValidateEnvelopeMissingFixedField(t *testing.T) {
 	ec := validEnvelope()
-	ec.Fields.Code = ""
+	ec.Fields.Cmd = "" // cmd 必需
 	msgs := map[string]*descriptorpb.DescriptorProto{"Packet": packetMsg("Packet")}
 
 	_, err := validateEnvelope(ec, msgs)
 	if err == nil {
-		t.Fatal("固定字段缺项应报错")
+		t.Fatal("缺 cmd 应报错")
 	}
-	assertFormat(t, err, "[gen:envelope]", "未填写全部固定字段")
+	assertFormat(t, err, "[gen:envelope]", "缺少必需字段")
 }
 
 // TestValidateEnvelopePayloadKindInferred 验证未写 payload_kind 时的推断：
