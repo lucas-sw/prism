@@ -21,6 +21,6 @@ type Service struct{}
 func New() *Service { return &Service{} }
 
 // ControlReq TODO: 实现业务。
-func (s *Service) ControlReq(ctx context.Context, requestId uint32, deviceId string, cmd string) (*pb.ControlAns, error) {
+func (s *Service) ControlReq(ctx context.Context, req *pb.ControlReq) (*pb.ControlAns, error) {
 	return nil, fmt.Errorf("ControlReq: %w", ErrNotImplemented)
 }

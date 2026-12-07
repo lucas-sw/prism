@@ -15,7 +15,8 @@ type Service struct{}
 func New() *Service { return &Service{} }
 
 // LoginReq 处理设备登录：client_id 由协议 bind_field 绑定为连接身份。
-func (s *Service) LoginReq(ctx context.Context, clientId string) (*pb.LoginAns, error) {
+func (s *Service) LoginReq(ctx context.Context, req *pb.LoginReq) (*pb.LoginAns, error) {
+	clientId := req.GetClientId()
 	if p.Log != nil {
 		p.Log.Info("ceis: 设备登录", "device", clientId)
 	}

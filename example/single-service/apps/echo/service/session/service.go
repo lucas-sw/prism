@@ -21,6 +21,9 @@ type Service struct{}
 func New() *Service { return &Service{} }
 
 // LoginReq TODO: 实现业务。
-func (s *Service) LoginReq(ctx context.Context, clientId string) (*pb.LoginAns, error) {
+func (s *Service) LoginReq(ctx context.Context, req *pb.LoginReq) (*pb.LoginAns, error) {
+	if req.GetClientId() == "" {
+		return nil, fmt.Errorf("LoginReq: %w", ErrNotImplemented)
+	}
 	return nil, fmt.Errorf("LoginReq: %w", ErrNotImplemented)
 }

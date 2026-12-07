@@ -24,7 +24,8 @@ type Service struct {
 func New() *Service { return &Service{} }
 
 // ReportReq 处理设备上报：记录 → 转发云端 → 返回结果。
-func (s *Service) ReportReq(ctx context.Context, clientId, kind, payload string) (*pb.ReportAns, error) {
+func (s *Service) ReportReq(ctx context.Context, req *pb.ReportReq) (*pb.ReportAns, error) {
+	clientId, payload := req.GetClientId(), req.GetPayload()
 	dev := s.record(clientId, ceisutils.ReportKey(clientId), payload)
 
 	forwarded := "none"
@@ -42,7 +43,8 @@ func (s *Service) ReportReq(ctx context.Context, clientId, kind, payload string)
 }
 
 // NotifyReq 处理单向遥测：只记录，不回应答。
-func (s *Service) NotifyReq(ctx context.Context, clientId, payload string) error {
+func (s *Service) NotifyReq(ctx context.Context, req *pb.NotifyReq) error {
+	clientId, payload := req.GetClientId(), req.GetPayload()
 	s.record(clientId, ceisutils.NotifyKey(clientId), payload)
 	return nil
 }

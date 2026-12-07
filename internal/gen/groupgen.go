@@ -106,13 +106,14 @@ func renderGroupController(p *Protocol, role, group string, in, out []Command, a
 		fmt.Fprintf(&b, "func (c *Controller) %s(ctx *interaction.Context) error {\n", cmd.Name)
 		fmt.Fprintf(&b, "\treq, ok := ctx.Req.(*pb.%s)\n", typ)
 		b.WriteString("\tif !ok {\n\t\treturn fmt.Errorf(\"unexpected request type for " + cmd.Name + "\")\n\t}\n")
-		args := forwardArgs(cmd)
+		// 请求对象整体透传：service 拿到强类型消息，
+		// 既不会因字段增删破坏签名，也不会遇到空消息"未使用 req"的问题。
 		if cmd.HasReply {
-			fmt.Fprintf(&b, "\tres, err := c.svc.%s(ctx.Ctx()%s%s)\n", cmd.Name, sepIf(args), args)
+			fmt.Fprintf(&b, "\tres, err := c.svc.%s(ctx.Ctx(), req)\n", cmd.Name)
 			b.WriteString("\tif err != nil {\n\t\tctx.Err = err\n\t\treturn err\n\t}\n")
 			b.WriteString("\tctx.Resp = res\n\treturn nil\n")
 		} else {
-			fmt.Fprintf(&b, "\tif err := c.svc.%s(ctx.Ctx()%s%s); err != nil {\n", cmd.Name, sepIf(args), args)
+			fmt.Fprintf(&b, "\tif err := c.svc.%s(ctx.Ctx(), req); err != nil {\n", cmd.Name)
 			b.WriteString("\t\tctx.Err = err\n\t\treturn err\n\t}\n\treturn nil\n")
 		}
 		b.WriteString("}\n\n")
@@ -120,66 +121,9 @@ func renderGroupController(p *Protocol, role, group string, in, out []Command, a
 	return b.String()
 }
 
-// sepIf 在参数非空时返回 ", "，避免生成 "ctx, )" 这类语法错误。
-func sepIf(args string) string {
-	if args == "" {
-		return ""
-	}
-	return ", "
-}
-
-// forwardArgs 从请求消息取出业务参数，按字段声明顺序传给 service。
-//
-// 控制器是「协议 → 业务」的唯一转换点：service 只接收基础类型参数，
-// 不依赖 proto 消息，因而可以脱离协议单测。
-func forwardArgs(cmd Command) string {
-	parts := make([]string, 0, len(cmd.ReqFields))
-	for _, f := range cmd.ReqFields {
-		parts = append(parts, "req.Get"+goExported(f.Name)+"()")
-	}
-	return strings.Join(parts, ", ")
-}
-
-// paramList 生成 service 方法的基础类型参数列表（名 + 类型）。
-func paramList(cmd Command) string {
-	parts := make([]string, 0, len(cmd.ReqFields))
-	for _, f := range cmd.ReqFields {
-		parts = append(parts, unexport(goExported(f.Name))+" "+scalarGoType(f))
-	}
-	return strings.Join(parts, ", ")
-}
-
-// scalarGoType 把 proto 字段映射为 Go 类型。
-//
-// FieldInfo.Type 已是小写的 proto 标量名（string/uint32/double/...），
-// 数组与枚举/消息用通用类型承载，避免业务层依赖生成的消息类型。
-func scalarGoType(f FieldInfo) string {
-	if f.Repeated {
-		return "[]any"
-	}
-	switch f.Type {
-	case "enum":
-		return "int32"
-	case "message":
-		return "any"
-	case "double":
-		return "float64"
-	case "float":
-		return "float32"
-	case "int32", "sint32", "sfixed32":
-		return "int32"
-	case "int64", "sint64", "sfixed64":
-		return "int64"
-	case "uint32", "fixed32":
-		return "uint32"
-	case "uint64", "fixed64":
-		return "uint64"
-	case "bool":
-		return "bool"
-	case "bytes":
-		return "[]byte"
-	}
-	return "string"
+// reqParam 生成 service 方法唯一的请求参数：强类型消息对象。
+func reqParam(cmd Command) string {
+	return "req *pb." + cmd.Name
 }
 
 // renderGroupService 生成 service/<group>/service.go：
@@ -210,13 +154,14 @@ func renderGroupService(p *Protocol, group string, in, out []Command, protoImpor
 	for _, cmd := range in {
 		if cmd.HasReply {
 			fmt.Fprintf(&b, "// %s TODO: 实现业务。\n", cmd.Name)
-			fmt.Fprintf(&b, "func (s *Service) %s(ctx context.Context, %s) (*pb.%s, error) {\n", cmd.Name, paramList(cmd), localType(p, cmd.ResType))
+			fmt.Fprintf(&b, "func (s *Service) %s(ctx context.Context, %s) (*pb.%s, error) {\n",
+				cmd.Name, reqParam(cmd), localType(p, cmd.ResType))
 			fmt.Fprintf(&b, "\treturn nil, fmt.Errorf(\"%s: %%w\", ErrNotImplemented)\n", cmd.Name)
 			b.WriteString("}\n\n")
 			continue
 		}
 		fmt.Fprintf(&b, "// %s TODO: 实现业务。\n", cmd.Name)
-		fmt.Fprintf(&b, "func (s *Service) %s(ctx context.Context, %s) error {\n", cmd.Name, paramList(cmd))
+		fmt.Fprintf(&b, "func (s *Service) %s(ctx context.Context, %s) error {\n", cmd.Name, reqParam(cmd))
 		fmt.Fprintf(&b, "\treturn fmt.Errorf(\"%s: %%w\", ErrNotImplemented)\n", cmd.Name)
 		b.WriteString("}\n\n")
 	}

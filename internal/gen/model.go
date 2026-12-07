@@ -66,10 +66,13 @@ func defaultDDLDir(v string) string {
 type FieldInfo struct {
 	Name     string `json:"name"`
 	JSON     string `json:"json"`
-	Type     string `json:"type"`                // scalar | enum | message
+	Type     string `json:"type"`                // scalar | enum | message | map
 	TypeName string `json:"type_name,omitempty"` // enum / message 的 proto 全名
 	Repeated bool   `json:"repeated"`
 	Number   int32  `json:"number"`
+	// GoType 是该字段在 .pb.go 里的 Go 类型写法（不含包名前缀），
+	// 用于生成与调用方完全一致的 service 签名，例如 Task、[]*Task、map[string]string。
+	GoType string `json:"go_type,omitempty"`
 }
 
 // EnumValue 是枚举的一项取值。
@@ -352,6 +355,15 @@ func buildModel(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*Protocol
 	if err != nil {
 		return nil, err
 	}
+	// map 字段在 descriptor 里是合成消息（Options.map_entry），
+	// 单独建索引后才能还原成 map<K,V> 的 Go 类型。
+	// 注意：合成消息是嵌套类型，必须按全名索引（NotifyReq.ParamsEntry），
+	// 只遍历顶层 message 会漏掉它们，map 字段就会退化成 []*XxxEntry。
+	// 合成消息是「嵌套类型」，不在 msgs（只含顶层）里，必须从 descriptor 递归收集。
+	mapEntries := make(map[string]*descriptorpb.DescriptorProto)
+	for _, m := range fd.GetMessageType() {
+		collectMapEntries("", m, mapEntries)
+	}
 	// 严格校验只在 configs 模式（协议产物落 protocol/<name>/）下生效；
 	// 旧 apps/ 布局保持原行为，避免破坏既有工程。
 	pkgPath, pkgName, err := parseGoPackage(fd.GetOptions().GetGoPackage(), fd.GetName(), cfg.Transport.StrictLayout)
@@ -435,7 +447,7 @@ func buildModel(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*Protocol
 			Periodic:  period,
 			GoName:    exportMsgName(rc.ReqMsg),
 			ReqType:   exportMsgName(rc.ReqMsg),
-			ReqFields: fieldsOf(reqMd, enums),
+			ReqFields: fieldsOf(reqMd, enums, mapEntries),
 		}
 		p.Commands = append(p.Commands, req)
 		reqIdx := len(p.Commands) - 1
@@ -474,10 +486,10 @@ func buildModel(fds *descriptorpb.FileDescriptorSet, cfg *routeTable) (*Protocol
 			SeqField:  seqField,
 			GoName:    exportMsgName(rc.RespMsg),
 			ReqType:   exportMsgName(rc.RespMsg),
-			ResFields: fieldsOf(respMd, enums),
+			ResFields: fieldsOf(respMd, enums, mapEntries),
 			IsReply:   true,
 		}
-		p.Commands[reqIdx].ResFields = fieldsOf(respMd, enums)
+		p.Commands[reqIdx].ResFields = fieldsOf(respMd, enums, mapEntries)
 		p.Commands = append(p.Commands, resp)
 		p.Commands[reqIdx].HasReply = true
 		p.Commands[reqIdx].ResType = resp.Name
@@ -620,7 +632,7 @@ func collectEnums(fd *descriptorpb.FileDescriptorProto) map[string][]EnumValue {
 	return out
 }
 
-func fieldsOf(md *descriptorpb.DescriptorProto, enums map[string][]EnumValue) []FieldInfo {
+func fieldsOf(md *descriptorpb.DescriptorProto, enums map[string][]EnumValue, mapEntries map[string]*descriptorpb.DescriptorProto) []FieldInfo {
 	out := make([]FieldInfo, 0, len(md.GetField()))
 	for _, f := range md.GetField() {
 		fi := FieldInfo{
@@ -632,15 +644,115 @@ func fieldsOf(md *descriptorpb.DescriptorProto, enums map[string][]EnumValue) []
 		switch f.GetType() {
 		case descriptorpb.FieldDescriptorProto_TYPE_MESSAGE:
 			fi.Type, fi.TypeName = "message", strings.TrimPrefix(f.GetTypeName(), ".")
+			// map 字段在 descriptor 里表现为 repeated 合成消息（Options.map_entry）。
+			// 索引键是 descriptor 里的全名（不带前导点），与 fi.TypeName 同形。
+			if entry := lookupMapEntry(mapEntries, fi.TypeName); entry != nil {
+				fi.Type, fi.Repeated = "map", false
+				fi.GoType = mapGoType(entry)
+			}
 		case descriptorpb.FieldDescriptorProto_TYPE_ENUM:
 			fi.Type, fi.TypeName = "enum", strings.TrimPrefix(f.GetTypeName(), ".")
 		default:
 			fi.Type = strings.ToLower(strings.TrimPrefix(f.GetType().String(), "TYPE_"))
 		}
+		if fi.GoType == "" {
+			fi.GoType = fieldGoType(fi)
+		}
 		_ = enums
 		out = append(out, fi)
 	}
 	return out
+}
+
+// lookupMapEntry 按全名查找 map_entry 合成消息；未命中返回 nil。
+func lookupMapEntry(entries map[string]*descriptorpb.DescriptorProto, fullName string) *descriptorpb.DescriptorProto {
+	e, ok := entries[fullName]
+	if !ok || !e.GetOptions().GetMapEntry() {
+		return nil
+	}
+	return e
+}
+
+// collectMapEntries 递归收集 message 及其嵌套类型里的 map_entry 合成消息。
+func collectMapEntries(prefix string, m *descriptorpb.DescriptorProto, out map[string]*descriptorpb.DescriptorProto) {
+	full := m.GetName()
+	if prefix != "" {
+		full = prefix + "." + m.GetName()
+	}
+	if m.GetOptions().GetMapEntry() {
+		out[full] = m
+	}
+	for _, nested := range m.GetNestedType() {
+		collectMapEntries(full, nested, out)
+	}
+}
+
+// fieldGoType 给出字段在 .pb.go 里的类型写法（不含包名）。
+//
+// 与 protoc-gen-go 的映射保持一致：enum 用枚举类型名而非 int32，
+// message 用指针，repeated 加 []。
+func fieldGoType(fi FieldInfo) string {
+	base := ""
+	switch fi.Type {
+	case "enum":
+		base = lastElem(fi.TypeName)
+	case "message":
+		base = "*" + lastElem(fi.TypeName)
+	case "double", "float":
+		base = "float64"
+		if fi.Type == "float" {
+			base = "float32"
+		}
+	case "int32", "sint32", "sfixed32":
+		base = "int32"
+	case "int64", "sint64", "sfixed64":
+		base = "int64"
+	case "uint32", "fixed32":
+		base = "uint32"
+	case "uint64", "fixed64":
+		base = "uint64"
+	case "bool":
+		base = "bool"
+	case "bytes":
+		base = "[]byte"
+	default:
+		base = "string"
+	}
+	if fi.Repeated {
+		return "[]" + base
+	}
+	return base
+}
+
+// mapGoType 由合成 map_entry 消息推出 map<K,V> 的 Go 类型写法。
+func mapGoType(entry *descriptorpb.DescriptorProto) string {
+	var k, v string
+	for _, f := range entry.GetField() {
+		var fi FieldInfo
+		switch f.GetType() {
+		case descriptorpb.FieldDescriptorProto_TYPE_MESSAGE:
+			fi = FieldInfo{Type: "message", TypeName: strings.TrimPrefix(f.GetTypeName(), ".")}
+		case descriptorpb.FieldDescriptorProto_TYPE_ENUM:
+			fi = FieldInfo{Type: "enum", TypeName: strings.TrimPrefix(f.GetTypeName(), ".")}
+		default:
+			fi = FieldInfo{Type: strings.ToLower(strings.TrimPrefix(f.GetType().String(), "TYPE_"))}
+		}
+		switch f.GetNumber() {
+		case 1:
+			k = fieldGoType(fi)
+		case 2:
+			v = fieldGoType(fi)
+		}
+	}
+	return "map[" + k + "]" + v
+}
+
+// lastElem 取 proto 全名的最后一段（a.b.Phase -> Phase）。
+func lastElem(name string) string {
+	if i := strings.LastIndex(name, "."); i >= 0 {
+		return name[i+1:]
+	}
+	return name
 }
 
 func goFieldName(s string) string {

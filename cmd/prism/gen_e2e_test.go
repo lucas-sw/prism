@@ -135,6 +135,104 @@ func TestGenEndToEnd(t *testing.T) {
 	}
 }
 
+// TestGenFieldTypesCompile 覆盖四种历史故障字段，端到端验证生成代码可编译：
+// 空消息、enum、repeated message、map<string,string>。
+func TestGenFieldTypesCompile(t *testing.T) {
+	if _, err := exec.LookPath("protoc"); err != nil {
+		t.Skip("protoc 不可用，跳过端到端")
+	}
+	root := t.TempDir()
+	module := "example.com/fieldtypes"
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module "+module+"\n\ngo 1.21\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "configs", "dev")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	proto := `syntax = "proto3";
+package dev;
+option go_package = "` + module + `/protocol/dev;devpb";
+
+enum Phase {
+  PHASE_UNKNOWN = 0;
+  PHASE_RUNNING = 1;
+}
+
+message Task { string name = 1; }
+
+message EnumReq { string id = 1; Phase phase = 2; }
+message EnumAns { bool ok = 1; }
+
+message TaskReq { string id = 1; repeated Task tasks = 2; }
+message TaskAns { bool ok = 1; }
+
+message MapReq { string id = 1; map<string, string> params = 2; }
+message MapAns { bool ok = 1; }
+
+message EmptyReq {}
+message EmptyAns { bool ok = 1; }
+`
+	if err := os.WriteFile(filepath.Join(dir, "dev.proto"), []byte(proto), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	toml := `app  = "dev-server"
+port = 19511
+`
+	cmds := []struct{ group, req, resp string }{
+		{"enum", "EnumReq", "EnumAns"},
+		{"tasks", "TaskReq", "TaskAns"},
+		{"maps", "MapReq", "MapAns"},
+		{"empty", "EmptyReq", "EmptyAns"},
+	}
+	for i, c := range cmds {
+		toml += "\n[[command]]\n" +
+			"group = \"" + c.group + "\"\ninitiator = \"client\"\n" +
+			"req_cmd = 0x" + hexByte(0x10+i) + "\nreq_msg = \"" + c.req + "\"\n" +
+			"resp_cmd = 0x" + hexByte(0x90+i) + "\nresp_msg = \"" + c.resp + "\"\n"
+		if i == 0 {
+			toml += "bind_field = \"id\"\n"
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "dev.server.toml"), []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gomod := filepath.Join(root, "go.mod")
+	if err := os.WriteFile(gomod, []byte(readFileT(t, gomod)+"\nreplace github.com/lucas-sw/prism => "+repoRoot+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := scaffoldInit(root, module, true); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	if err := generate(root, false); err != nil {
+		t.Fatalf("gen: %v", err)
+	}
+
+	// 生成物必须是整对象签名
+	svc := readFileT(t, filepath.Join(root, "apps/dev-server/service/enum/service.go"))
+	if !strings.Contains(svc, "req *pb.EnumReq") {
+		t.Fatalf("service 应接收整对象请求:\n%s", svc)
+	}
+
+	buildAll := exec.Command("go", "build", "./...")
+	buildAll.Dir = root
+	buildAll.Env = append(os.Environ(), "GOFLAGS=-mod=mod")
+	if out, err := buildAll.CombinedOutput(); err != nil {
+		t.Fatalf("生成工程编译失败: %v\n%s", err, out)
+	}
+}
+
+// hexByte 把字节渲染为两位十六进制。
+func hexByte(v int) string {
+	const digits = "0123456789ABCDEF"
+	return string([]byte{digits[v>>4&0xF], digits[v&0xF]})
+}
+
 // TestGenOneProtoBothRoles 验证同一 proto 由两份契约产出 server 与 client 两个服务。
 func TestGenOneProtoBothRoles(t *testing.T) {
 	if _, err := exec.LookPath("protoc"); err != nil {

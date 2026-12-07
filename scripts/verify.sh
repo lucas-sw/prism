@@ -201,16 +201,16 @@ type Service struct{}
 
 func New() *Service { return &Service{} }
 
-func (s *Service) LoginReq(ctx context.Context, clientId string) (*pb.LoginAns, error) {
+// 方法签名统一为整对象透传：req *pb.<ReqMsg>，与 proto 字段增删解耦。
+func (s *Service) LoginReq(ctx context.Context, req *pb.LoginReq) (*pb.LoginAns, error) {
 	return &pb.LoginAns{Ok: true}, nil
 }
 
-// 参数与 controller 的转发一致：按 message 字段顺序，clientId 不在其中。
-func (s *Service) ReportReq(ctx context.Context, deviceId string, location string) (*pb.ReportAns, error) {
+func (s *Service) ReportReq(ctx context.Context, req *pb.ReportReq) (*pb.ReportAns, error) {
 	return &pb.ReportAns{Accepted: true}, nil
 }
 
-func (s *Service) StatusReq(ctx context.Context, deviceId string) (*pb.StatusAns, error) {
+func (s *Service) StatusReq(ctx context.Context, req *pb.StatusReq) (*pb.StatusAns, error) {
 	return &pb.StatusAns{State: "online"}, nil
 }
 EOF

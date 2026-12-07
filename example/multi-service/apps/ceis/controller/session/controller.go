@@ -33,7 +33,7 @@ func (c *Controller) LoginReq(ctx *interaction.Context) error {
 	if !ok {
 		return fmt.Errorf("unexpected request type for LoginReq")
 	}
-	res, err := c.svc.LoginReq(ctx.Ctx(), req.GetClientId())
+	res, err := c.svc.LoginReq(ctx.Ctx(), req)
 	if err != nil {
 		ctx.Err = err
 		return err

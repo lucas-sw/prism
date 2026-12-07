@@ -33,7 +33,7 @@ func (c *Controller) ControlReq(ctx *interaction.Context) error {
 	if !ok {
 		return fmt.Errorf("unexpected request type for ControlReq")
 	}
-	res, err := c.svc.ControlReq(ctx.Ctx(), req.GetRequestId(), req.GetDeviceId(), req.GetCmd())
+	res, err := c.svc.ControlReq(ctx.Ctx(), req)
 	if err != nil {
 		ctx.Err = err
 		return err

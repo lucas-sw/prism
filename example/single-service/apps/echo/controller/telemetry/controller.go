@@ -33,7 +33,7 @@ func (c *Controller) EchoReq(ctx *interaction.Context) error {
 	if !ok {
 		return fmt.Errorf("unexpected request type for EchoReq")
 	}
-	res, err := c.svc.EchoReq(ctx.Ctx(), req.GetClientId(), req.GetPayload())
+	res, err := c.svc.EchoReq(ctx.Ctx(), req)
 	if err != nil {
 		ctx.Err = err
 		return err

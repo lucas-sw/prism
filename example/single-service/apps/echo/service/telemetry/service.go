@@ -21,6 +21,6 @@ type Service struct{}
 func New() *Service { return &Service{} }
 
 // EchoReq TODO: 实现业务。
-func (s *Service) EchoReq(ctx context.Context, clientId string, payload string) (*pb.EchoAns, error) {
+func (s *Service) EchoReq(ctx context.Context, req *pb.EchoReq) (*pb.EchoAns, error) {
 	return nil, fmt.Errorf("EchoReq: %w", ErrNotImplemented)
 }

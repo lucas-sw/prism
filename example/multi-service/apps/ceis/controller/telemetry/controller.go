@@ -34,7 +34,7 @@ func (c *Controller) ReportReq(ctx *interaction.Context) error {
 	if !ok {
 		return fmt.Errorf("unexpected request type for ReportReq")
 	}
-	res, err := c.svc.ReportReq(ctx.Ctx(), req.GetClientId(), req.GetKind(), req.GetPayload())
+	res, err := c.svc.ReportReq(ctx.Ctx(), req)
 	if err != nil {
 		ctx.Err = err
 		return err
@@ -49,7 +49,7 @@ func (c *Controller) NotifyReq(ctx *interaction.Context) error {
 	if !ok {
 		return fmt.Errorf("unexpected request type for NotifyReq")
 	}
-	if err := c.svc.NotifyReq(ctx.Ctx(), req.GetClientId(), req.GetPayload()); err != nil {
+	if err := c.svc.NotifyReq(ctx.Ctx(), req); err != nil {
 		ctx.Err = err
 		return err
 	}
