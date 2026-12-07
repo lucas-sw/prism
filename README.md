@@ -40,9 +40,11 @@ prism gen && go mod tidy && go run .
 |---|---|
 | **1 个 TOML = 1 个服务** | 含 `listen` 或 `dial` 即一个服务；不含端点的 `.spec.toml` 供 `use` 复用（仅 1 层） |
 | **三种线格式** | `cmd16` / `cmd32` / `envelope(Packet+oneof)`，改一行 `codec` 即可切换 |
+| **两种传输** | `tcp://` 与 `udp://`，业务代码完全无感（UDP 一报文一帧，不加长度前缀） |
 | **报文按分组装配** | 一个 `.proto` 一个包：`gen/pb/<group>/`，同名消息跨组不冲突 |
 | **三种收发模式** | 请求-应答、单向通知（单发不回）、服务端周期推送（只收不发） |
 | **服务级资源** | `[cache]` / `[db]` 按服务装配，每服务一份实例，经 `reqctx` 注入 handler |
+| **身份在运行时** | 契约只说「哪个字段是身份」，值取运行时 `ClientID`，可用 `SetClientID` 换 |
 | **零循环依赖** | `services/A` 禁止 import `services/B`，跨服务只经 `gen/p` 的 `p.<Service>` |
 
 ## 契约
@@ -68,7 +70,7 @@ resp     = "LoginAns"            # 省略 resp 即单向通知，不回包
 req_cmd  = 0x01
 resp_cmd = 0x81
 name     = "Login"
-bind     = "mac"                 # 用哪个字段做设备身份（值取运行时 ClientID）
+bind     = "mac"                 # 身份字段；reqctx 生成 ToMac()
 interval = "2s"                  # 周期发送（仅发起端）
 ```
 
@@ -81,8 +83,8 @@ gen/p/                         p.Log 与跨服务门面 p.<Service>（生成）
 gen/boot/<service>/            编解码装配、启停编排、周期任务（生成）
 services/<service>/            手写，只首次生成骨架
 ├── api.go                     对外契约（其他服务经 p.<Service> 调用）
-├── reqctx/reqctx.go           请求上下文：内嵌 interaction.Context + Store + To
-├── store/store.go             服务独占的 cache / db
+├── reqctx/reqctx.go           请求上下文：interaction.Context + Store + To + 身份方法（覆盖）
+├── store/store.go             服务独占的 cache / db（首次生成，之后你改）
 └── handler/
     ├── z_handler.go           统一注册实现：Handlers() 分发表（每次覆盖）
     ├── lifecycle.go           OnStart / OnStop / OnOnline / OnOffline
@@ -91,17 +93,26 @@ services/<service>/            手写，只首次生成骨架
 main.go                        入口，只调用 boot.MustRun(ctx)
 ```
 
-## 三种收发模式
+## 四种业务模型
+
+模型由「谁发起」×「要不要回」决定，与 `interval` 正交：
+
+| 模型 | 触发 | handler 签名 |
+|---|---|---|
+`send-recv` | 本端发起、等应答 | 无（由生成任务驱动，结果走 `OnReply`） |
+`send-only` | 本端发起、不等应答 | 无（同上） |
+`recv-send` | 对端发来、要回 | `(ctx, req) (*pb.Ans, error)` |
+`recv-only` | 对端发来、不回 | `(ctx, req) error` |
+
+`interval` 只能挂在发起端（`send-recv` / `send-only`）；一个服务可以挂任意多条，各自计时。
 
 ```go
-// ① 请求-应答：handler 返回应答
+// recv-send
 func (h *Handler) Login(ctx *reqctx.ReqCtx, req *pb.LoginReq) (*pb.LoginAns, error)
-
-// ② 单向通知（单发不回）：契约省略 resp，handler 无返回值
-func (h *Handler) OnNotify(ctx *reqctx.ReqCtx, req *pb.NotifyReq) error
-
-// ③ 只收不发：服务端周期推送，客户端只有 handler，无任何发送代码
+// recv-only
 func (h *Handler) OnPush(ctx *reqctx.ReqCtx, req *pb.PushNotify) error
+// 本端发出的结果统一在这里收
+func (h *Handler) OnReply(cmd uint32, resp proto.Message, err error)
 ```
 
 ## 业务里能拿到什么
@@ -115,11 +126,53 @@ func (h *Handler) Report(ctx *reqctx.ReqCtx, req *pb.ReportReq) (*pb.ReportAns, 
     // 本服务的数据库（契约未启用 [db] 时 Store.DB 字段根本不存在）
     _, _ = ctx.Store.DB.ExecContext(ctx.Context.Ctx(),
         `INSERT INTO samples (client_id) VALUES (?)`, req.GetClientId())
+    // 本次请求的来源身份（契约 bind = "device_mac" → ToDeviceMac）
+    id := ctx.ToDeviceMac()
     // 定向发给指定终端（需该终端先 bind 完成身份注册）
-    _ = ctx.To("device_client-001").Send(pb.CmdPush, body)
+    _ = ctx.To(id).Send(pb.CmdPush, body)
     return &pb.ReportAns{Ok: true}, nil
 }
 ```
+
+## `[cache]` / `[db]` 生成什么
+
+只生成**装配**，不生成任何策略：
+
+```go
+// services/<svc>/store/store.go（首次生成）
+type Store struct {
+    Cache *cache.Store   // nil 表示契约未启用 [cache]
+    DB    *db.DB         // 字段只在 [db].enabled = true 时出现
+}
+
+func New() *Store {
+    return &Store{Cache: cache.New(cache.WithShards(8), cache.WithTTL(10*time.Minute))}
+}
+```
+
+没生成的部分全是业务语义：键命名、什么时候失效、缓存穿透处理、表结构。
+`pkg/cache` 提供 `Get/Set/SetTTL/Delete/Prune/Clear/Len`，`pkg/db` 提供
+`QueryRowContext/ExecContext/Tx`，直接用即可。
+
+## 边界
+
+框架刻意不做的事（避免变成"什么都管"）：
+
+| 不做 | 说明 |
+|---|---|
+框架内建面板 | 观测走 `Runtime.Subscribe` + `ToObserve()` 的只读 HTTP，UI 由外部实现 |
+缓存/限流策略 | 只给装载能力，策略留在业务 |
+MQTT | broker 语义与 `Listen/Dial` 不兼容，建议走外部网关 |
+时间轮 | 每任务一个 ticker；任务数 < 20 时更简单也更快 |
+QoS 去重 | UDP/MQTT 的重复投递需业务幂等 |
+
+已知限制：
+
+- 一个服务一个 `codec`（不能按路由选线格式）
+- `use` 只支持 1 层继承
+- `cmd16` 无关联号槽位，同一命令单在途（并发用 `cmd32`/`envelope`）
+- `store/store.go` 首次生成，改契约 `[cache]` 参数后需手动同步 `New()`
+- 登录 handler 里 `ctx.To(id)` 不可用（绑定发生在 handler 返回之后），立即回包请用 `ctx.Conn`
 
 ## CLI
 
