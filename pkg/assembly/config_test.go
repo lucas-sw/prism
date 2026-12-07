@@ -249,3 +249,38 @@ enabled = true
 		})
 	}
 }
+
+// TestValidateClientRequiresClientID 验证 client 角色必须声明 client_id。
+// 为空时 session.Dial 会把空身份写入连接，对端无法绑定且 To() 找不到 peer，
+// 属于静默失效，必须在配置校验阶段拦住。
+func TestValidateClientRequiresClientID(t *testing.T) {
+	base := Config{
+		Service:  ServiceConfig{Name: "gw", Role: "client", Addr: "127.0.0.1:19400"},
+		Protocol: ProtocolConfig{Framing: "cmd16"},
+		Log:      LogConfig{Level: "info"},
+	}
+
+	err := base.Validate()
+	if err == nil {
+		t.Fatal("client 无 client_id 应报错")
+	}
+	if !strings.Contains(err.Error(), "client_id") || !strings.Contains(err.Error(), "Hint:") {
+		t.Fatalf("错误应指出 client_id 且带 Hint，得到: %v", err)
+	}
+
+	ok := base
+	ok.Service.ClientID = "gw-001"
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("有 client_id 时不应报错: %v", err)
+	}
+
+	// server 端不要求 client_id（身份由 bind 命令写入）。
+	srv := Config{
+		Service:  ServiceConfig{Name: "srv", Role: "server", Addr: "127.0.0.1:19400"},
+		Protocol: ProtocolConfig{Framing: "cmd16"},
+		Log:      LogConfig{Level: "info"},
+	}
+	if err := srv.Validate(); err != nil {
+		t.Fatalf("server 不应要求 client_id: %v", err)
+	}
+}

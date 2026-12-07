@@ -69,6 +69,15 @@ func validate(p *Protocol) error {
 // 且它必须由 client 发起。缺少时不能生成工程——否则会产出引用
 // LoginCmd/BindKey 但符号不存在的代码，错误被推迟到编译期且难以定位。
 func validateMinimalUnit(p *Protocol) error {
+	// periodic 与角色无关：只校验「周期任务只能由 client 发起」。
+	// 生成期仅在 role == "client" 时装配周期任务，写在 server 发起命令上会静默失效。
+	for _, c := range p.Commands {
+		if c.Periodic > 0 && !c.IsReply && c.Initiator != "client" {
+			return fmt.Errorf("[gen:minimal-unit] %s: 命令 %s 声明了 periodic 但 initiator=%s -> Hint: 周期任务只能由 client 发起，改为 initiator = \"client\" 或删除 periodic",
+				p.Source, c.Name, c.Initiator)
+		}
+	}
+
 	if !hasRole(p.Roles, "server") {
 		return nil
 	}

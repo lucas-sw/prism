@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func protoWith(cmds ...Command) *Protocol {
@@ -159,4 +160,28 @@ func TestValidateMinimalUnit(t *testing.T) {
 			t.Fatalf("client-only 不应要求 bind: %v", err)
 		}
 	})
+}
+
+// TestValidatePeriodicRequiresClientInitiator 验证周期任务只能由 client 发起。
+// 生成期只在 role == "client" 时装配周期任务，写在 server 发起的命令上会静默失效。
+func TestValidatePeriodicRequiresClientInitiator(t *testing.T) {
+	p := protoWith(
+		Command{Name: "HeartbeatReq", Code: 0x02, Initiator: "server", Group: "session", Periodic: time.Second},
+	)
+	p.Roles = []string{"client"}
+	err := validate(p)
+	if err == nil || !strings.Contains(err.Error(), "periodic") {
+		t.Fatalf("server 发起 + periodic 应报错，得到 %v", err)
+	}
+	if !strings.Contains(err.Error(), "Hint:") {
+		t.Fatalf("错误应包含 Hint: %v", err)
+	}
+
+	ok := protoWith(
+		Command{Name: "HeartbeatReq", Code: 0x02, Initiator: "client", Group: "session", Periodic: time.Second},
+	)
+	ok.Roles = []string{"client"}
+	if err := validate(ok); err != nil {
+		t.Fatalf("client 发起 + periodic 应通过: %v", err)
+	}
 }

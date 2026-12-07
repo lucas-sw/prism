@@ -276,6 +276,11 @@ func (c Config) Validate() error {
 	if c.Service.Addr == "" {
 		return fmt.Errorf("prism/assembly: validate: service.addr is required")
 	}
+	// client 必须以身份上网：session.Dial 会把该值直接作为连接身份，
+	// 为空时对端无法绑定，To(clientID) 也永远找不到该 peer（静默失效）。
+	if c.Service.Role == "client" && c.Service.ClientID == "" {
+		return fmt.Errorf("[assembly:validate] service.client_id is required when role = \"client\" -> Hint: 在 prism.toml 的 [services.<name>] 下设置 client_id，如 client_id = \"gw-001\"")
+	}
 	// 空值表示「由协议描述符 Protocol.Framing() 决定」，Build 阶段解析。
 	switch c.Protocol.Framing {
 	case "", "cmd16", "length16":

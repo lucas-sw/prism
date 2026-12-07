@@ -198,7 +198,8 @@ type Deps struct {
 
 ## 6. 写文件前的一次性校验
 
-全部通过才落盘，失败不留半成品。
+全部通过才落盘，失败不留半成品。第 11 条在**运行期**（`assembly.Config.Validate`）校验——
+`client_id` 是部署期身份，同一份代码可能部署多个实例，不宜固化进契约。
 
 **关于最小运行单元**：没有 `bind_field` 就无法绑定对端身份，因此 server 端协议
 必须声明恰好一条登录命令。这条规则在**生成期**拦截，而不是等到编译期才报
@@ -220,6 +221,8 @@ type Deps struct {
 | 7 | 每个 TOML 至少一个 group | `[[group]]` 缺失 |
 | 8 | **server 角色必须恰好一条 `bind_field` 命令** | 没有登录命令 / 两条都声明了 bind |
 | 9 | bind 命令必须由 `client` 发起 | `initiator = "server"` 却写了 `bind_field` |
+| 10 | `periodic` 命令必须由 `client` 发起 | 周期任务只装配到 client 端，写在 server 发起命令上会静默失效 |
+| 11 | **client 角色必须声明 `client_id`** | 空身份会导致对端无法绑定、`To()` 找不到 peer |
 
 ## 7. 增量生成规则
 
