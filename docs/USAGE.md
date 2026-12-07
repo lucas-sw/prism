@@ -502,6 +502,99 @@ code = "code"
 | `none` 形态却写了 payload | `[gen:envelope] payload_kind = none 时不应设置` |
 | 只写 `resp_cmd_mask` 没写 `message` | `[gen:envelope] [envelope] 段缺少 message` |
 
+#### 形态 D：二进制头（CRC 类协议）
+
+当报文头**不是 protobuf 消息**，而是魔数 + 定长字段 + 校验和时，用
+`[[envelope.binary_header]]` 逐字段描述字节布局：
+
+```toml
+[envelope]
+endian = "be"          # be（默认）| le
+resp_cmd_mask = 0x80
+
+[[envelope.binary_header]]
+field = "magic"
+type  = "u16"
+value = 0xBEEF
+
+[[envelope.binary_header]]
+field = "cmd"
+type  = "u16"
+
+[[envelope.binary_header]]
+field = "req_id"
+type  = "u32"
+
+[[envelope.binary_header]]
+field = "src_term_id"
+type  = "u32"
+
+[[envelope.binary_header]]
+field = "dst_term_id"
+type  = "u32"
+
+[[envelope.binary_header]]
+field = "code"
+type  = "i32"
+
+[[envelope.binary_header]]
+field = "crc"
+type  = "u16"
+algorithm = "crc16-modbus"
+covers    = "payload"     # full（默认，含头）| payload
+```
+
+| `field` | 含义 | 是否必需 |
+| --- | --- | --- |
+| `magic` | 魔数，解码时校验 | 否 |
+| `cmd` | 命令号 | **必需** |
+| `req_id` | 关联号 | 否 |
+| `is_resp` | 应答标志 | 否 |
+| `src_term_id` / `dst_term_id` | 终端 ID | 否 |
+| `code` | 状态码 | 否 |
+| `length` | 载荷长度（编码时自动填） | 否 |
+| `crc` | 校验和 | 否 |
+| `reserved` | 填充字节 | 否（可重复） |
+
+| `type` | 宽度 |
+| --- | --- |
+| `u8` / `u16` / `u32` / `u64` | 1 / 2 / 4 / 8 字节 |
+| `i32` | 4 字节有符号 |
+| `bytes` | 由 `size` 指定 |
+
+支持的校验算法：`crc16-modbus`（默认）、`crc16-ccitt`、`crc32-ieee`、`sum8`。
+宽度必须与算法匹配（crc16 → `u16`，crc32 → `u32`，sum8 → `u8`）。
+
+生成的 `BinaryHeaderCodec` 是纯字节布局，**完全不依赖 protobuf**：
+
+```go
+type BinaryHeaderCodec struct{}
+
+func (BinaryHeaderCodec) DecodeHeader(frame []byte) (session.Header, []byte, error)
+func (BinaryHeaderCodec) EncodeHeader(h session.Header, payload []byte) ([]byte, error)
+func (BinaryHeaderCodec) ReplyHeader(req session.Header, code int32) session.Header
+```
+
+实测（22 字节头 + 12 字节载荷）：
+
+```text
+编码 34 字节, 头: be ef 00 11 00 00 00 2a 00 00 00 64 00 00 00 c8 00 00 00 00 0c ca
+往返: cmd=0x11 reqID=42 src=100 dst=200 payload="payload-data"
+篡改载荷后: [prism/session:header] checksum mismatch: got 0xcca, want 0xffff -> Hint: frame corrupted in transit
+应答: cmd=0x91 isResp=true src=200 dst=100
+```
+
+**校验规则**：
+
+| 情况 | 报错 |
+| --- | --- |
+| 同时写 `message` 与 `binary_header` | `[gen:envelope] 同时设置了 message ... -> Hint: 二进制头不使用 protobuf 消息` |
+| 缺 `cmd` 字段 | `[gen:envelope] 缺少 field = "cmd"` |
+| `type` 非法 | `[gen:envelope] type = "u128" 无效` |
+| CRC 宽度与算法不符 | `[gen:envelope] crc 算法 crc32-ieee 需要 4 字节` |
+| `magic` 的 value 超出宽度 | `[gen:envelope] value 超出 u16 范围` |
+| `endian` 非法 | `[gen:envelope] endian = "x" 无效` |
+
 #### 业务层零耦合
 
 `service/<group>/` 里**不出现任何 `Packet` 引用**。需要命令号/关联号/终端 ID 时：

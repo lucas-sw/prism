@@ -78,6 +78,20 @@ type envelopeSpec struct {
 	// PayloadKind 声明载荷形态：bytes（默认）| message | oneof | none。
 	PayloadKind string         `toml:"payload_kind"`
 	Fields      envelopeFields `toml:"fields"`
+	// BinaryHeader 非空时改用二进制头：逐字段描述字节布局。
+	BinaryHeader []binaryHeaderField `toml:"binary_header"`
+	// Endian 是大端（be，默认）或小端（le）。
+	Endian string `toml:"endian"`
+}
+
+// binaryHeaderField 是 [[envelope.binary_header]] 的一项。
+type binaryHeaderField struct {
+	Field     string `toml:"field"`
+	Type      string `toml:"type"`
+	Value     uint64 `toml:"value"`
+	Size      int    `toml:"size"`
+	Algorithm string `toml:"algorithm"`
+	Covers    string `toml:"covers"`
 }
 
 // envelopeFields 是 [envelope.fields] 段。
@@ -627,7 +641,35 @@ func writeRouteTOML(path string, p *Proto, owners []appSpec) error {
 	fmt.Fprintf(&b, "framing = %q\n", framing)
 
 	// 信封：任一端声明即生效（同一协议两端应一致）。
-	if ev := pickEnvelope(owners); ev.Message != "" {
+	ev0 := pickEnvelope(owners)
+	if len(ev0.BinaryHeader) > 0 {
+		// 二进制头模式：逐字段写出字节布局。
+		b.WriteString("\n[envelope]\n")
+		if ev0.Endian != "" {
+			fmt.Fprintf(&b, "endian = %q\n", ev0.Endian)
+		}
+		if ev0.RespCmdMask != 0 {
+			fmt.Fprintf(&b, "resp_cmd_mask = 0x%02X\n", ev0.RespCmdMask)
+		}
+		for _, f := range ev0.BinaryHeader {
+			b.WriteString("\n[[envelope.binary_header]]\n")
+			fmt.Fprintf(&b, "field = %q\n", f.Field)
+			fmt.Fprintf(&b, "type = %q\n", f.Type)
+			if f.Value != 0 {
+				fmt.Fprintf(&b, "value = 0x%X\n", f.Value)
+			}
+			if f.Size != 0 {
+				fmt.Fprintf(&b, "size = %d\n", f.Size)
+			}
+			if f.Algorithm != "" {
+				fmt.Fprintf(&b, "algorithm = %q\n", f.Algorithm)
+			}
+			if f.Covers != "" {
+				fmt.Fprintf(&b, "covers = %q\n", f.Covers)
+			}
+		}
+	}
+	if ev := ev0; ev.Message != "" {
 		b.WriteString("\n[envelope]\n")
 		fmt.Fprintf(&b, "message = %q\n", ev.Message)
 		if ev.RespCmdMask != 0 {
@@ -693,7 +735,8 @@ func protoPkgFor(stem string) string {
 // 由 prism config check 负责提示一致性。
 func pickEnvelope(owners []appSpec) envelopeSpec {
 	for _, o := range owners {
-		if o.Envelope.Message != "" {
+		// protobuf 头（message）或二进制头（binary_header）任一非空即视为启用。
+		if o.Envelope.Message != "" || len(o.Envelope.BinaryHeader) > 0 {
 			return o.Envelope
 		}
 	}

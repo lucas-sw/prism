@@ -366,9 +366,13 @@ func genLayers(p *Protocol, roles []string, outDir string, opts GenOptions, verb
 	// 信封适配器：配置了 [envelope] 才生成真实 codec，否则生成说明常量。
 	// 消息包的 import 与包名：信封适配器直接读写 pb.Packet，必须指向消息包本身，
 	// 而不是胶水子包。
-	if p.Envelope.Message != "" {
+	switch {
+	case len(p.Envelope.BinaryHeader) > 0:
+		// 二进制头：纯字节布局，不涉及 protobuf。
+		a.Generated["envelope_gen.go"] = renderBinaryHeaderGen(p, goPkg)
+	case p.Envelope.Message != "":
 		a.Generated["envelope_gen.go"] = renderEnvelopeGen(p, goPkg, msgImport, msgPkg)
-	} else {
+	default:
 		a.Generated["envelope_gen.go"] = renderEnvelopeFallback(goPkg)
 	}
 

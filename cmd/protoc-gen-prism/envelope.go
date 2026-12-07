@@ -52,6 +52,10 @@ func envelopeFields(f envelopeFieldMap) []envelopeFieldSpec {
 // message 为空表示不启用信封，此时其余键必须留空——
 // 半配置状态最容易出错，直接在生成期拦住。
 func validateEnvelope(ec envelopeConfig, msgs map[string]*descriptorpb.DescriptorProto) (envelopeConfig, error) {
+	// 二进制头模式走另一条校验路径（binaryheader.go），此处直接放行。
+	if len(ec.BinaryHeader) > 0 {
+		return ec, nil
+	}
 	if ec.Message == "" {
 		if ec.RespCmdMask != 0 || ec.PayloadKind != "" || hasAnyEnvelopeField(ec.Fields) {
 			return ec, fmt.Errorf(

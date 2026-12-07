@@ -202,6 +202,31 @@ type envelopeConfig struct {
 	// PayloadKind 声明载荷形态：bytes（默认）| message | oneof | none。
 	PayloadKind string           `toml:"payload_kind"`
 	Fields      envelopeFieldMap `toml:"fields"`
+	// BinaryHeader 非空时改用「二进制头」模式：
+	// 头由 [[envelope.binary_header]] 逐字段描述，而非 protobuf 消息。
+	BinaryHeader []binaryHeaderField `toml:"binary_header"`
+	// Endian 是大端（be，默认）或小端（le）。
+	Endian string `toml:"endian"`
+}
+
+// binaryHeaderField 描述二进制头中的一个字段。
+//
+// 字段按声明顺序紧凑排列；类型决定宽度。校验类字段（crc/checksum）
+// 不写入 Envelope.Header，只在编解码时计算与验证。
+type binaryHeaderField struct {
+	// Field 是逻辑含义：magic|cmd|req_id|is_resp|src_term_id|dst_term_id|code|
+	// length|crc|reserved。
+	Field string `toml:"field"`
+	// Type 是宽度与语义：u8|u16|u32|u64|i32|bytes。
+	Type string `toml:"type"`
+	// Value 仅 magic/reserved 使用：期望的固定值。
+	Value uint64 `toml:"value"`
+	// Size 仅 bytes 类型使用：占用字节数。
+	Size int `toml:"size"`
+	// Algorithm 仅 crc 使用：crc16-modbus|crc16-ccitt|crc32-ieee|sum8。
+	Algorithm string `toml:"algorithm"`
+	// Covers 仅 crc 使用：full（默认，含头）| payload。
+	Covers string `toml:"covers"`
 }
 
 // envelopeFieldMap 是 [envelope.fields] 段：

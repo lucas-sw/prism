@@ -3,6 +3,50 @@
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 模块路径 `github.com/lucas-sw/prism`，托管于内网 GitLab。
 
+## [v0.0.5] - 2026-12-07
+
+### 新增
+
+**`[[envelope.binary_header]]` —— TOML 描述二进制头**
+
+解决非 protobuf 报文头（魔数 + 定长字段 + CRC）无法配置的问题。
+逐字段声明字节布局，`prism gen` 生成零反射、不依赖 protobuf 的头编解码器。
+
+```toml
+[envelope]
+endian = "be"
+resp_cmd_mask = 0x80
+
+[[envelope.binary_header]]
+field = "magic"
+type  = "u16"
+value = 0xBEEF
+
+[[envelope.binary_header]]
+field = "cmd"
+type  = "u16"
+
+[[envelope.binary_header]]
+field = "crc"
+type  = "u16"
+algorithm = "crc16-modbus"
+covers    = "payload"
+```
+
+- `field`：magic / cmd / req_id / is_resp / src_term_id / dst_term_id / code / length / crc / reserved
+- `type`：u8 / u16 / u32 / u64 / i32 / bytes（bytes 需 `size`）
+- 校验算法：crc16-modbus / crc16-ccitt / crc32-ieee / sum8
+- `endian`：be（默认）/ le
+- `covers`：full（默认，含头）/ payload
+
+生成期校验：cmd 必需、type 合法、CRC 宽度与算法匹配、magic 值不超宽、
+binary_header 与 message 互斥。
+
+### 修复
+
+- `[envelope]` 白名单遗漏 `payload_kind`，直接以 route TOML 调用生成器时报未知键
+- `pickEnvelope` 只识别 `message`，导致只配 `binary_header` 时不生效
+
 ## [v0.0.4] - 2026-12-07
 
 ### 新增

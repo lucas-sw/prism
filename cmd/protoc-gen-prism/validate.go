@@ -60,8 +60,12 @@ func validate(p *Protocol) error {
 	if err := validateMinimalUnit(p); err != nil {
 		return err
 	}
-	// 信封配置：声明了 message 就必须能在 proto 中找到它，且字段类型兼容。
+	// 信封配置：protobuf 头（message + fields）或二进制头（binary_header）二选一。
 	ec, err := validateEnvelope(p.Envelope, p.Messages)
+	if err != nil {
+		return err
+	}
+	ec, err = validateBinaryHeader(ec)
 	if err != nil {
 		return err
 	}
@@ -164,7 +168,7 @@ var knownKeys = map[string][]string{
 	"db":      {"enabled", "ddl_dir"},
 	"command": {"group", "initiator", "req_cmd", "req_msg", "resp_cmd", "resp_msg", "no_reply", "bind_field", "seq_field", "periodic"},
 	// 生成期只认影响代码生成的键；运行期参数放工程根 prism.toml。
-	"envelope":        {"message", "resp_cmd_mask", "payload_kind", "fields"},
+	"envelope":        {"message", "resp_cmd_mask", "payload_kind", "fields", "binary_header", "endian"},
 	"envelope.fields": {"cmd", "req_id", "src_term_id", "dst_term_id", "code", "payload"},
 }
 
