@@ -1,7 +1,0 @@
-# 单服务示例运行期配置
-[log]
-level = "warn"
-
-[services.echo]
-listen = "127.0.0.1:19400"
-timeout = 5

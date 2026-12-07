@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 每次改动后的完整验收：小白流程 + 功能修改 + 架构演进 + example 同步检查。
+# 每次改动后的完整验收：仓库自检 + 小白流程 + 功能修改 + 架构演进。
 #
 #   ./scripts/verify.sh            全部执行
 #   ./scripts/verify.sh --fast     跳过示例工程（本地快速迭代）
@@ -8,6 +8,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# --fast 保留参数兼容：示例工程已移除，全部检查都很轻量。
 FAST=0
 [[ "${1:-}" == "--fast" ]] && FAST=1
 
@@ -291,48 +292,6 @@ if [[ "$SNAP1" == "$SNAP2" ]]; then
   ok "连续两次 gen 产物一致"
 else
   bad "gen 不幂等"
-fi
-
-# ---------------------------------------------------------------------------
-blue "⑧ Example 是否落后于当前生成器"
-# ---------------------------------------------------------------------------
-if [[ $FAST -eq 1 ]]; then
-  dim "跳过示例工程检查（--fast）"
-else
-  for ex in "$ROOT"/example/*/; do
-    name="$(basename "$ex")"
-    (
-      cd "$ex" || exit 1
-      cp -r . /tmp/ex-before-$$ 2>/dev/null
-      "$ROOT/.bin/prism" gen >/dev/null 2>&1 || exit 1
-      GOFLAGS=-mod=mod GOCACHE="${GOCACHE:-/tmp/gocache-prism}" go build ./... || exit 1
-      GOFLAGS=-mod=mod "$ROOT/.bin/prism" check || exit 1
-    )
-    if [[ $? -eq 0 ]]; then
-      ok "example/$name: gen + build + check"
-    else
-      bad "example/$name 失败"
-    fi
-  done
-  # 生成后仓库是否有 diff（说明 example 落后）。
-  #
-  # .pb.go 由 protoc-gen-go 生成，其内容随插件版本变化
-  # （v1.28 与 v1.36 的结构不同），属本机工具链差异，不代表 example 落后。
-  # 因此只比较 prism 自身产物（非 .pb.go 文件）的变化。
-  cd "$ROOT"
-  changed="$(git diff --name-only -- example/ | grep -v '\.pb\.go$' || true)"
-  if [[ -z "$changed" ]]; then
-    ok "example 的 prism 产物无 diff（已同步）"
-  else
-    bad "example 的 prism 产物有 diff（已落后，需提交）"
-    printf '%s\n' "$changed" | head -5 | sed 's/^/      /'
-  fi
-  # .pb.go 仅提示工具链版本差异，不判失败
-  if [[ -n "$(git diff --name-only -- example/ | grep '\.pb\.go$' || true)" ]]; then
-    dim "注意：.pb.go 因本机 protoc-gen-go 版本（$(protoc-gen-go --version 2>/dev/null | awk '{print $2}')）而重写，不影响判断"
-  fi
-  # 只还原工具链引起的 .pb.go 差异；prism 产物有 diff 时保留，便于用户提交。
-  git checkout -- 'example/**/proto/*.pb.go' 2>/dev/null || true
 fi
 
 # ---------------------------------------------------------------------------

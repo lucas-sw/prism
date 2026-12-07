@@ -1,9 +1,11 @@
 package gen_test
 
 import (
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -76,6 +78,43 @@ func main() {
 	return root
 }
 
+// freePort 申请一个空闲端口。
+//
+// 监听 :0 拿系统分配，再关闭；C2C 用例并行或与本地 demo 冲突时不会互相抢占。
+func freePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("freepor t: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
+
+// withPort 把 files 里的占位符替换成实际端口。
+//
+// 同一个占位符在 server/client 两份契约里必须解析成同一个端口，
+// 因此按占位符缓存，而不是每次替换都申请新端口。
+func withPort(t *testing.T, files map[string]string) map[string]string {
+	t.Helper()
+	ports := map[string]int{}
+	out := make(map[string]string, len(files))
+	for k, v := range files {
+		for _, ph := range []string{"PORT_19801", "PORT_19802", "PORT_19803", "PORT_19804"} {
+			if !strings.Contains(v, ph) {
+				continue
+			}
+			if ports[ph] == 0 {
+				ports[ph] = freePort(t)
+			}
+			v = strings.ReplaceAll(v, ph, strconv.Itoa(ports[ph]))
+		}
+		out[k] = v
+	}
+	return out
+}
+
 // writeFile 写文件并建目录。
 func writeFile(t *testing.T, path, body string) {
 	t.Helper()
@@ -142,7 +181,7 @@ func waitFor(t *testing.T, root string, d time.Duration, want string) string {
 // 场景 1：TCP cmd16 双端对打 + bind + 省略 resp 的单向推送。
 func TestC2C_Cmd16_Bind_Unary(t *testing.T) {
 	skipIfNoTools(t)
-	root := newProject(t, "example.com/c2c16", map[string]string{
+	root := newProject(t, "example.com/c2c16", withPort(t, map[string]string{
 		"proto/echo/echo.proto": `syntax = "proto3";
 package echo;
 
@@ -156,7 +195,7 @@ message KickReq { string reason = 1; }
 `,
 		"proto/echo/echo.server.toml": `
 name   = "echo_server"
-listen = "tcp://127.0.0.1:19801"
+listen = "tcp://127.0.0.1:PORT_19801"
 proto  = "echo.proto"
 
 [[route]]
@@ -178,7 +217,7 @@ name    = "Ping"
 `,
 		"proto/echo/echo.client.toml": `
 name = "echo_client"
-dial = "tcp://127.0.0.1:19801"
+dial = "tcp://127.0.0.1:PORT_19801"
 proto = "echo.proto"
 
 [[route]]
@@ -190,7 +229,7 @@ resp_cmd = 0x90
 name    = "Ping"
 interval = "1s"
 `,
-	})
+	}))
 	prepare(t, root, "example.com/c2c16")
 
 	out := runOnce(t, root, 3*time.Second)
@@ -205,7 +244,7 @@ interval = "1s"
 // 场景 2：TCP cmd32 双端对打。
 func TestC2C_Cmd32(t *testing.T) {
 	skipIfNoTools(t)
-	root := newProject(t, "example.com/c2c32", map[string]string{
+	root := newProject(t, "example.com/c2c32", withPort(t, map[string]string{
 		"proto/echo/echo.proto": `syntax = "proto3";
 package echo;
 
@@ -214,7 +253,7 @@ message PingAns { uint64 seq = 1; string msg = 2; }
 `,
 		"proto/echo/echo.server.toml": `
 name   = "echo_server"
-listen = "tcp://127.0.0.1:19802"
+listen = "tcp://127.0.0.1:PORT_19802"
 proto  = "echo.proto"
 codec  = "cmd32"
 
@@ -228,7 +267,7 @@ name = "Ping"
 `,
 		"proto/echo/echo.client.toml": `
 name  = "echo_client"
-dial  = "tcp://127.0.0.1:19802"
+dial  = "tcp://127.0.0.1:PORT_19802"
 proto = "echo.proto"
 codec = "cmd32"
 
@@ -241,7 +280,7 @@ resp_cmd = 0x0181
 name = "Ping"
 interval = "1s"
 `,
-	})
+	}))
 	prepare(t, root, "example.com/c2c32")
 	out := runOnce(t, root, 3*time.Second)
 	if !strings.Contains(out, `"msg":"reply"`) || !strings.Contains(out, "ping@") {
@@ -252,7 +291,7 @@ interval = "1s"
 // 场景 3：TCP envelope（oneof）双端对打。
 func TestC2C_Envelope(t *testing.T) {
 	skipIfNoTools(t)
-	root := newProject(t, "example.com/c2cenv", map[string]string{
+	root := newProject(t, "example.com/c2cenv", withPort(t, map[string]string{
 		"proto/echo/echo.proto": `syntax = "proto3";
 package echo;
 
@@ -269,7 +308,7 @@ message Packet {
 `,
 		"proto/echo/echo.server.toml": `
 name   = "echo_server"
-listen = "tcp://127.0.0.1:19803"
+listen = "tcp://127.0.0.1:PORT_19803"
 proto  = "echo.proto"
 
 [codec]
@@ -284,7 +323,7 @@ name = "Ping"
 `,
 		"proto/echo/echo.client.toml": `
 name  = "echo_client"
-dial  = "tcp://127.0.0.1:19803"
+dial  = "tcp://127.0.0.1:PORT_19803"
 proto = "echo.proto"
 
 [codec]
@@ -298,7 +337,7 @@ resp = "PingAns"
 name = "Ping"
 interval = "1s"
 `,
-	})
+	}))
 	prepare(t, root, "example.com/c2cenv")
 	out := runOnce(t, root, 3*time.Second)
 	if !strings.Contains(out, `"msg":"reply"`) || !strings.Contains(out, "ping@") {
@@ -309,7 +348,7 @@ interval = "1s"
 // 场景 4：同仓多服务经 p.<Service> 调用（含无返回值方法）+ 并发读写 p.Cache。
 func TestC2C_FacadeAndConcurrentCache(t *testing.T) {
 	skipIfNoTools(t)
-	root := newProject(t, "example.com/c2cfa", map[string]string{
+	root := newProject(t, "example.com/c2cfa", withPort(t, map[string]string{
 		"proto/echo/echo.proto": `syntax = "proto3";
 package echo;
 
@@ -318,7 +357,7 @@ message PingAns { uint64 seq = 1; string msg = 2; }
 `,
 		"proto/echo/echo.server.toml": `
 name   = "echo_server"
-listen = "tcp://127.0.0.1:19804"
+listen = "tcp://127.0.0.1:PORT_19804"
 proto  = "echo.proto"
 
 [[route]]
@@ -331,7 +370,7 @@ name = "Ping"
 `,
 		"proto/echo/echo.client.toml": `
 name = "echo_client"
-dial = "tcp://127.0.0.1:19804"
+dial = "tcp://127.0.0.1:PORT_19804"
 proto = "echo.proto"
 
 [[route]]
@@ -407,7 +446,7 @@ func (a *API) Smoke() string {
 	return v
 }
 `,
-	})
+	}))
 	writeFile(t, filepath.Join(root, "main.go"), `package main
 
 import (

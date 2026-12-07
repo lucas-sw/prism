@@ -119,4 +119,4 @@ fi
 
 echo
 green "安装完成。"
-dim "下一步：prism doctor 检查环境，或 cd example/single-service && make test"
+dim "下一步：prism doctor 检查环境，然后 prism init demo && cd demo && prism gen"
