@@ -177,6 +177,8 @@ func writeHandler(t *testing.T, root, module, svc, methods string) {
 	writeFile(t, filepath.Join(root, "services", svc, "handler", "default.go"), `package handler
 
 import (
+	"fmt"
+
 	pb "`+module+`/gen/pb/echo"
 	"`+module+`/services/`+svc+`/reqctx"
 )
@@ -185,8 +187,9 @@ import (
 }
 
 // pingEchoMethod 回显请求载荷。
-const pingEchoMethod = `// Ping 回显请求载荷。
+const pingEchoMethod = `// Ping 回显请求载荷（并打一行日志，供验收断言）。
 func (h *Handler) Ping(ctx *reqctx.ReqCtx, req *pb.PingReq) (*pb.PingAns, error) {
+	fmt.Println("echo:", req.GetMsg())
 	return &pb.PingAns{Seq: req.GetSeq(), Msg: req.GetMsg()}, nil
 }
 `
@@ -266,10 +269,10 @@ interval = "500ms"
 	out := runOnce(t, root, 3*time.Second)
 	// R5 运行时守卫：interval=500ms，3 秒内至少调度两次。
 	// 只断言「有一次应答」会放过「任务注册了但从不调度」。
-	if n := strings.Count(out, `"msg":"reply"`); n < 2 {
+	if n := strings.Count(out, `"dir":"out"`); n < 2 {
 		t.Fatalf("周期任务应至少调度 2 次（interval=1s，运行 3s），实际 %d 次:\n%s", n, out)
 	}
-	if !strings.Contains(out, "ping@") {
+	if !strings.Contains(out, "echo: ping@") {
 		t.Fatalf("应答载荷未回显:\n%s", out)
 	}
 }
@@ -317,7 +320,7 @@ interval = "1s"
 	prepare(t, root, "example.com/c2c32")
 	writeHandler(t, root, "example.com/c2c32", "echo_server", pingEchoMethod)
 	out := runOnce(t, root, 3*time.Second)
-	if !strings.Contains(out, `"msg":"reply"`) || !strings.Contains(out, "ping@") {
+	if !strings.Contains(out, `"dir":"out"`) || !strings.Contains(out, "echo: ping@") {
 		t.Fatalf("cmd32 未跑通:\n%s", out)
 	}
 }
@@ -375,7 +378,7 @@ interval = "1s"
 	prepare(t, root, "example.com/c2cenv")
 	writeHandler(t, root, "example.com/c2cenv", "echo_server", pingEchoMethod)
 	out := runOnce(t, root, 3*time.Second)
-	if !strings.Contains(out, `"msg":"reply"`) || !strings.Contains(out, "ping@") {
+	if !strings.Contains(out, `"dir":"out"`) || !strings.Contains(out, "echo: ping@") {
 		t.Fatalf("envelope 未跑通:\n%s", out)
 	}
 }
@@ -668,7 +671,7 @@ interval = "500ms"
 	if !strings.Contains(out, `"reply_sent":true`) {
 		t.Fatalf("默认实现必须回包:\n%s", out)
 	}
-	if n := strings.Count(out, `"msg":"reply"`); n < 2 {
+	if n := strings.Count(out, `"dir":"out"`); n < 2 {
 		t.Fatalf("客户端应收到至少 2 次应答，实际 %d:\n%s", n, out)
 	}
 	if strings.Contains(out, `"task failed"`) {

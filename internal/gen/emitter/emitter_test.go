@@ -207,10 +207,11 @@ func TestIntervalOnlyOnInitiator(t *testing.T) {
 	p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{cli, srv}, Protos: []string{"/p/echo.proto"}}
 	boot := emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
 
-	if !strings.Contains(boot["gen/boot/echo_client/run.go"], "interaction.FuncTask") {
+	// 装配已收敛到 interaction.NewTasks：生成物只声明 TaskSpec 表。
+	if !strings.Contains(boot["gen/boot/echo_client/run.go"], "interaction.NewTasks") {
 		t.Fatal("发起端应生成周期任务")
 	}
-	if strings.Contains(boot["gen/boot/echo_server/run.go"], "FuncTask") {
+	if strings.Contains(boot["gen/boot/echo_server/run.go"], "NewTasks") {
 		t.Fatal("接收端不应生成周期任务")
 	}
 }
