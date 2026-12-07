@@ -103,7 +103,8 @@ func scaffoldInit(root, module string) error {
 	fmt.Println("    1) prism add <service> --role=server    创建服务目录")
 	fmt.Println("    2) 编辑 apps/<service>/proto/<service>.{proto,toml}   消息 + 命令表")
 	fmt.Println("    3) prism gen                            生成协议胶水")
-	fmt.Println("    4) go run .                             启动")
+	fmt.Println("    4) go get github.com/lucas-sw/prism@main  解析 prism 依赖（首次）")
+	fmt.Println("    5) go run .                             启动")
 	return nil
 }
 
@@ -131,6 +132,10 @@ func writeCommon(proj *Project) error {
 }
 
 // goModTemplate 生成初始 go.mod。
+// goModTemplate 生成初始 go.mod。
+//
+// prism 自身不写死版本号：仓库没有打 tag，写死 v0.1.0 会得到
+// "unknown revision v0.1.0"。安装版用户需要自己解析一次版本，见 scaffoldInit 的提示。
 func goModTemplate(module string) string {
 	return fmt.Sprintf(`module %s
 
@@ -138,9 +143,11 @@ go 1.21
 
 require (
 	github.com/BurntSushi/toml v1.5.0
-	github.com/lucas-sw/prism v0.1.0
 	google.golang.org/protobuf v1.31.0
 )
+
+// prism 依赖由 go get 解析（仓库未打 tag，不能写死版本）：
+//   go get github.com/lucas-sw/prism@main
 `, module)
 }
 
