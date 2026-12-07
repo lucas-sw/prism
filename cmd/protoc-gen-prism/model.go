@@ -197,8 +197,10 @@ type routeTable struct {
 
 // envelopeConfig 是 [envelope] 段。
 type envelopeConfig struct {
-	Message     string           `toml:"message"`
-	RespCmdMask uint32           `toml:"resp_cmd_mask"`
+	Message     string `toml:"message"`
+	RespCmdMask uint32 `toml:"resp_cmd_mask"`
+	// PayloadKind 声明载荷形态：bytes（默认）| message | oneof | none。
+	PayloadKind string           `toml:"payload_kind"`
 	Fields      envelopeFieldMap `toml:"fields"`
 }
 

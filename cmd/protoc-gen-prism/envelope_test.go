@@ -104,17 +104,83 @@ func TestValidateEnvelopeHalfConfigured(t *testing.T) {
 	assertFormat(t, err, "[gen:envelope]", "缺少 message")
 }
 
-// TestValidateEnvelopeMissingField 验证字段映射缺项时报错。
-func TestValidateEnvelopeMissingField(t *testing.T) {
+// TestValidateEnvelopeMissingFixedField 验证固定字段缺项时报错。
+func TestValidateEnvelopeMissingFixedField(t *testing.T) {
 	ec := validEnvelope()
-	ec.Fields.Payload = ""
+	ec.Fields.Code = ""
 	msgs := map[string]*descriptorpb.DescriptorProto{"Packet": packetMsg("Packet")}
 
 	_, err := validateEnvelope(ec, msgs)
 	if err == nil {
-		t.Fatal("字段缺项应报错")
+		t.Fatal("固定字段缺项应报错")
 	}
-	assertFormat(t, err, "[gen:envelope]", "未填写全部字段")
+	assertFormat(t, err, "[gen:envelope]", "未填写全部固定字段")
+}
+
+// TestValidateEnvelopePayloadKindInferred 验证未写 payload_kind 时的推断：
+// 有 payload 字段按 bytes，没有则按 none。
+func TestValidateEnvelopePayloadKindInferred(t *testing.T) {
+	msgs := map[string]*descriptorpb.DescriptorProto{"Packet": packetMsg("Packet")}
+
+	// 有 payload 字段 -> bytes
+	got, err := validateEnvelope(validEnvelope(), msgs)
+	if err != nil {
+		t.Fatalf("不应报错: %v", err)
+	}
+	if got.PayloadKind != payloadBytes {
+		t.Fatalf("应推断为 bytes，得到 %q", got.PayloadKind)
+	}
+
+	// 无 payload 字段 -> none
+	ec := validEnvelope()
+	ec.Fields.Payload = ""
+	got, err = validateEnvelope(ec, msgs)
+	if err != nil {
+		t.Fatalf("不应报错: %v", err)
+	}
+	if got.PayloadKind != payloadNone {
+		t.Fatalf("应推断为 none，得到 %q", got.PayloadKind)
+	}
+}
+
+// TestValidateEnvelopePayloadKindMessage 验证 payload_kind = message 要求 message 类型。
+func TestValidateEnvelopePayloadKindMessage(t *testing.T) {
+	// Packet 的 payload 是 bytes，声明 message 形态应报错。
+	ec := validEnvelope()
+	ec.PayloadKind = payloadMessage
+	msgs := map[string]*descriptorpb.DescriptorProto{"Packet": packetMsg("Packet")}
+
+	_, err := validateEnvelope(ec, msgs)
+	if err == nil {
+		t.Fatal("类型不匹配应报错")
+	}
+	assertFormat(t, err, "[gen:envelope]", "期望 message")
+}
+
+// TestValidateEnvelopePayloadKindNoneRejectsPayload 验证 none 形态不允许写 payload。
+func TestValidateEnvelopePayloadKindNoneRejectsPayload(t *testing.T) {
+	ec := validEnvelope()
+	ec.PayloadKind = payloadNone
+	msgs := map[string]*descriptorpb.DescriptorProto{"Packet": packetMsg("Packet")}
+
+	_, err := validateEnvelope(ec, msgs)
+	if err == nil {
+		t.Fatal("none 形态带 payload 应报错")
+	}
+	assertFormat(t, err, "[gen:envelope]", "不应设置")
+}
+
+// TestValidateEnvelopeBadPayloadKind 验证非法 payload_kind 报错。
+func TestValidateEnvelopeBadPayloadKind(t *testing.T) {
+	ec := validEnvelope()
+	ec.PayloadKind = "whatever"
+	msgs := map[string]*descriptorpb.DescriptorProto{"Packet": packetMsg("Packet")}
+
+	_, err := validateEnvelope(ec, msgs)
+	if err == nil {
+		t.Fatal("非法形态应报错")
+	}
+	assertFormat(t, err, "[gen:envelope]", "无效")
 }
 
 // assertFormat 校验错误信息统一格式：[prism/<layer>:<reason>] ... -> Hint: ...

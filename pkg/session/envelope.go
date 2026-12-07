@@ -21,7 +21,7 @@ import (
 //   - Cmd 决定路由；
 //   - ReqID 用于 pending Call 匹配（不等同业务层 taskID）；
 //   - IsResp 决定该帧走「唤醒等待方」还是「上抛业务处理」；
-//   - Payload 是业务消息序列化后的原始字节，核心不解析其内容。
+//   - Body 承载业务消息，形态由 codec 决定（见 EnvelopeBody）。
 type Envelope struct {
 	Cmd       uint32
 	ReqID     uint32
@@ -29,10 +29,30 @@ type Envelope struct {
 	SrcTermID uint32
 	DstTermID uint32
 	Code      int32
-	Payload   []byte
+	Body      EnvelopeBody
 	// Raw 可选：原始信封对象，供特殊审计中间件读取；核心逻辑不得依赖它。
 	Raw any
 }
+
+// EnvelopeBody 承载业务消息，支持三种常见的协议形态：
+//
+//	形态 A  载荷是独立 bytes 字段：codec 填 Raw，调用方按 Cmd 查表反序列化；
+//	形态 B  载荷是具体消息字段或 oneof：codec 自己就是类型判别，直接填 Msg；
+//	形态 C  扁平报文（命令号只是消息的普通字段）：codec 填 Msg，整条即业务消息。
+//
+// Raw 与 Msg 互斥且至多一个非零。「用哪个字段决定序列化类型」由 codec 回答，
+// 而不是由框架假定。
+//
+// Msg 使用 any 而非 proto.Message：L2 必须与序列化格式无关
+// （archtest 红线：pkg/session 不得 import protobuf）。
+// 上层拿到 Msg 后按自己的协议断言成具体类型使用。
+type EnvelopeBody struct {
+	Raw []byte // 原始载荷字节（形态 A）
+	Msg any    // 已解出的业务消息（形态 B / C）；由上层断言成具体类型
+}
+
+// IsZero 判断载荷是否为空。
+func (b EnvelopeBody) IsZero() bool { return len(b.Raw) == 0 && b.Msg == nil }
 
 // EnvelopeCodec 在字节帧与 Envelope 之间转换。
 //
@@ -96,19 +116,19 @@ func (c DefaultHeaderCodec) Decode(frame []byte) (Envelope, error) {
 		Code:      int32(binary.BigEndian.Uint32(frame[17:21])),
 	}
 	if len(frame) > envHeaderLen {
-		env.Payload = frame[envHeaderLen:]
+		env.Body = EnvelopeBody{Raw: frame[envHeaderLen:]}
 	}
 	return env, nil
 }
 
 // Encode 把 Envelope 序列化为帧体。
 func (c DefaultHeaderCodec) Encode(env Envelope) ([]byte, error) {
-	if env.Cmd > 0xFFFFFFFF {
-		return nil, fmt.Errorf(
-			"[prism/session:encode] cmd out of range: %d -> Hint: cmd must fit in uint32", env.Cmd)
+	payload, err := env.Body.toBytes()
+	if err != nil {
+		return nil, err
 	}
 
-	out := make([]byte, envHeaderLen+len(env.Payload))
+	out := make([]byte, envHeaderLen+len(payload))
 	if env.IsResp {
 		out[0] = envFlagResp
 	}
@@ -117,7 +137,7 @@ func (c DefaultHeaderCodec) Encode(env Envelope) ([]byte, error) {
 	binary.BigEndian.PutUint32(out[9:13], env.SrcTermID)
 	binary.BigEndian.PutUint32(out[13:17], env.DstTermID)
 	binary.BigEndian.PutUint32(out[17:21], uint32(env.Code))
-	copy(out[envHeaderLen:], env.Payload)
+	copy(out[envHeaderLen:], payload)
 	return out, nil
 }
 
@@ -136,8 +156,26 @@ func (c DefaultHeaderCodec) BuildReply(req Envelope, payload []byte, code int32)
 		SrcTermID: req.DstTermID,
 		DstTermID: req.SrcTermID,
 		Code:      code,
-		Payload:   payload,
+		Body:      EnvelopeBody{Raw: payload},
 	}
+}
+
+// toBytes 把载荷统一成字节流用于编码。
+//
+// 形态 B/C 的 Msg 不能在此序列化——L2 不认识任何序列化格式。
+// 调用方应在交给 L2 之前把消息序列化进 Raw，或使用覆盖了 Encode 的 codec。
+func (b EnvelopeBody) toBytes() ([]byte, error) {
+	hasRaw := len(b.Raw) > 0
+	hasMsg := b.Msg != nil
+	switch {
+	case hasRaw && hasMsg:
+		return nil, fmt.Errorf(
+			"[prism/session:body] EnvelopeBody carries both Raw and Msg -> Hint: set exactly one of Raw (pre-serialized) or Msg (decoded message)")
+	case hasMsg:
+		return nil, fmt.Errorf(
+			"[prism/session:body] EnvelopeBody.Msg is set but DefaultHeaderCodec can only encode Raw -> Hint: marshal the message into Raw first, or use an EnvelopeCodec whose Encode handles Msg")
+	}
+	return b.Raw, nil
 }
 
 // ValidateEnvelopeCodec 在装配期校验信封编解码器，避免在运行期才暴露配置缺失。

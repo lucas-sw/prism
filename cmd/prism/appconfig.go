@@ -73,8 +73,10 @@ type appConfigFile struct {
 
 // envelopeSpec 是 [envelope] 段：声明业务信封消息与字段映射。
 type envelopeSpec struct {
-	Message     string         `toml:"message"`
-	RespCmdMask uint32         `toml:"resp_cmd_mask"`
+	Message     string `toml:"message"`
+	RespCmdMask uint32 `toml:"resp_cmd_mask"`
+	// PayloadKind 声明载荷形态：bytes（默认）| message | oneof | none。
+	PayloadKind string         `toml:"payload_kind"`
 	Fields      envelopeFields `toml:"fields"`
 }
 
@@ -630,6 +632,9 @@ func writeRouteTOML(path string, p *Proto, owners []appSpec) error {
 		fmt.Fprintf(&b, "message = %q\n", ev.Message)
 		if ev.RespCmdMask != 0 {
 			fmt.Fprintf(&b, "resp_cmd_mask = 0x%02X\n", ev.RespCmdMask)
+		}
+		if ev.PayloadKind != "" {
+			fmt.Fprintf(&b, "payload_kind = %q\n", ev.PayloadKind)
 		}
 		b.WriteString("\n[envelope.fields]\n")
 		fmt.Fprintf(&b, "cmd = %q\n", ev.Fields.Cmd)

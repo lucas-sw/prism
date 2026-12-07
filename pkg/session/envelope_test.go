@@ -16,7 +16,7 @@ func TestDefaultHeaderCodecRoundTrip(t *testing.T) {
 		ReqID:     7,
 		SrcTermID: 100,
 		DstTermID: 200,
-		Payload:   []byte("hello"),
+		Body:      session.EnvelopeBody{Raw: []byte("hello")},
 	}
 	raw, err := c.Encode(in)
 	if err != nil {
@@ -33,8 +33,8 @@ func TestDefaultHeaderCodecRoundTrip(t *testing.T) {
 	if out.SrcTermID != in.SrcTermID || out.DstTermID != in.DstTermID {
 		t.Fatalf("termID 不一致: %+v", out)
 	}
-	if string(out.Payload) != "hello" {
-		t.Fatalf("payload 不一致: %q", out.Payload)
+	if string(out.Body.Raw) != "hello" {
+		t.Fatalf("payload 不一致: %q", out.Body.Raw)
 	}
 	if out.IsResp {
 		t.Fatal("请求不应被标记为响应")
@@ -121,23 +121,23 @@ func (fakePacketCodec) Decode(frame []byte) (session.Envelope, error) {
 		return session.Envelope{}, errShortFrame
 	}
 	return session.Envelope{
-		Cmd:     uint32(frame[0]),
-		IsResp:  len(frame) > 1 && frame[1] == 1,
-		Payload: frame[2:],
+		Cmd:    uint32(frame[0]),
+		IsResp: len(frame) > 1 && frame[1] == 1,
+		Body:   session.EnvelopeBody{Raw: frame[2:]},
 	}, nil
 }
 
 func (fakePacketCodec) Encode(env session.Envelope) ([]byte, error) {
-	out := make([]byte, 2, 2+len(env.Payload))
+	out := make([]byte, 2, 2+len(env.Body.Raw))
 	out[0] = byte(env.Cmd)
 	if env.IsResp {
 		out[1] = 1
 	}
-	return append(out, env.Payload...), nil
+	return append(out, env.Body.Raw...), nil
 }
 
 func (fakePacketCodec) BuildReply(req session.Envelope, payload []byte, code int32) session.Envelope {
-	return session.Envelope{Cmd: req.Cmd + 1, IsResp: true, Code: code, Payload: payload}
+	return session.Envelope{Cmd: req.Cmd + 1, IsResp: true, Code: code, Body: session.EnvelopeBody{Raw: payload}}
 }
 
 var errShortFrame = errStr("short frame")
@@ -150,7 +150,7 @@ func (e errStr) Error() string { return string(e) }
 func TestFakeCodecUsable(t *testing.T) {
 	var c session.EnvelopeCodec = fakePacketCodec{}
 
-	raw, err := c.Encode(session.Envelope{Cmd: 0x11, Payload: []byte("x")})
+	raw, err := c.Encode(session.Envelope{Cmd: 0x11, Body: session.EnvelopeBody{Raw: []byte("x")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestFakeCodecUsable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if env.Cmd != 0x11 || string(env.Payload) != "x" {
+	if env.Cmd != 0x11 || string(env.Body.Raw) != "x" {
 		t.Fatalf("往返失败: %+v", env)
 	}
 

@@ -46,19 +46,19 @@ func (c opssCodec) Decode(frame []byte) (session.Envelope, error) {
 		SrcTermID: p.SrcTermID,
 		DstTermID: p.DstTermID,
 		Code:      p.Code,
-		Payload:   p.Payload,
+		Body:      session.EnvelopeBody{Raw: p.Payload},
 		Raw:       p,
 	}, nil
 }
 
 func (c opssCodec) Encode(env session.Envelope) ([]byte, error) {
-	out := make([]byte, 20, 20+len(env.Payload))
+	out := make([]byte, 20, 20+len(env.Body.Raw))
 	putLE32(out[0:], env.Cmd)
 	putLE32(out[4:], env.ReqID)
 	putLE32(out[8:], env.SrcTermID)
 	putLE32(out[12:], env.DstTermID)
 	putLE32(out[16:], uint32(env.Code))
-	return append(out, env.Payload...), nil
+	return append(out, env.Body.Raw...), nil
 }
 
 func (c opssCodec) BuildReply(req session.Envelope, payload []byte, code int32) session.Envelope {
@@ -69,7 +69,7 @@ func (c opssCodec) BuildReply(req session.Envelope, payload []byte, code int32) 
 		SrcTermID: req.DstTermID,
 		DstTermID: req.SrcTermID,
 		Code:      code,
-		Payload:   payload,
+		Body:      session.EnvelopeBody{Raw: payload},
 	}
 }
 
@@ -94,7 +94,7 @@ func TestUsageSameBaseTwoCodecs(t *testing.T) {
 			// 1) 请求帧往返
 			req := session.Envelope{
 				Cmd: 0x11, ReqID: 7, SrcTermID: 100, DstTermID: 200,
-				Payload: []byte("login"),
+				Body: session.EnvelopeBody{Raw: []byte("login")},
 			}
 			raw, err := codec.Encode(req)
 			if err != nil {

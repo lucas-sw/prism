@@ -390,26 +390,19 @@ addr = "127.0.0.1:19700"
 
 ### 2.x `[envelope]` —— 自定义信封
 
-默认情况下框架用内置的定长头信封（`session.DefaultHeaderCodec`），业务只关心消息本身。
-若你的业务协议自带信封（如 protobuf 的 `Packet`），可在 TOML 里声明它，
-`prism gen` 会生成零反射、强类型的适配器。
+默认用内置定长头信封（`session.DefaultHeaderCodec`）。若你的协议自带报文头，
+在 TOML 里声明它，`prism gen` 会生成零反射的适配器。
 
-```toml
-# configs/group/group.server.toml
-[envelope]
-message       = "Packet"      # proto 中的信封消息名
-resp_cmd_mask = 0x80          # 应答命令号 = 请求命令号 | 0x80
+关键在 **`payload_kind`**：它回答「哪个字段承载业务消息」——
 
-[envelope.fields]
-cmd         = "cmd"
-req_id      = "request_id"
-src_term_id = "source_terminal_id"
-dst_term_id = "target_terminal_id"
-code        = "code"
-payload     = "payload"
-```
+| `payload_kind` | 报文形态 | codec 交付方式 |
+| --- | --- | --- |
+| `bytes`（默认） | 载荷是独立 `bytes` 字段 | 交给调用方按 `Cmd` 查表反序列化 |
+| `message` | 载荷是具体消息字段 | 直接交付该消息 |
+| `oneof` | 载荷是 `oneof` 分支 | 依命中的分支交付消息 |
+| `none` | 无载荷字段（扁平协议） | 整条信封即业务消息 |
 
-对应的 proto：
+#### 形态 A：`bytes` 载荷（双重序列化）
 
 ```proto
 message Packet {
@@ -422,34 +415,107 @@ message Packet {
 }
 ```
 
-生成后 `apps/<app>/envelope_gen.go` 会有 `PacketCodec`，实现 `session.EnvelopeCodec`：
+```toml
+[envelope]
+message = "Packet"
+resp_cmd_mask = 0x80
+
+[envelope.fields]
+cmd = "cmd"
+req_id = "request_id"
+src_term_id = "source_terminal_id"
+dst_term_id = "target_terminal_id"
+code = "code"
+payload = "payload"
+```
+
+#### 形态 B：`oneof` 载荷（单层序列化，更省内存）
+
+```proto
+message Packet {
+  uint32 cmd = 1;
+  uint32 request_id = 2;
+  uint32 source_terminal_id = 3;
+  uint32 target_terminal_id = 4;
+  int32  code = 5;
+  oneof body {
+    LoginReq  login_req  = 10;
+    ReportReq report_req = 11;
+  }
+}
+```
+
+```toml
+[envelope]
+message = "Packet"
+payload_kind = "oneof"
+resp_cmd_mask = 0x80
+
+[envelope.fields]
+cmd = "cmd"
+req_id = "request_id"
+src_term_id = "source_terminal_id"
+dst_term_id = "target_terminal_id"
+code = "code"
+payload = "body"      # oneof 的名字
+```
+
+生成 `Body: oneofBody(pkt.GetBody())`——oneof 的 `Get` 直接返回命中分支的消息。
+
+#### 形态 C：扁平协议（无载荷字段）
+
+命令号就是业务消息的普通字段，整条消息即载荷：
+
+```toml
+[envelope]
+message = "Packet"
+payload_kind = "none"
+
+[envelope.fields]
+cmd = "cmd"
+req_id = "request_id"
+src_term_id = "source_terminal_id"
+dst_term_id = "target_terminal_id"
+code = "code"
+```
+
+生成 `Body: session.EnvelopeBody{Msg: &pkt}`。
+
+#### 生成的接口
 
 | 方法 | 作用 |
 | --- | --- |
-| `Decode(frame)` | 解出 `Packet` 并取出 `session.Envelope` |
-| `Encode(env)` | 把 `Envelope` 写回 `Packet` 并序列化 |
+| `Decode(frame)` | 解出信封消息并取出 `session.Envelope` |
+| `Encode(env)` | 把 `Envelope` 写回信封消息并序列化 |
 | `BuildReply(req, payload, code)` | 以请求为模板造应答（命令号 `req \| mask`，Src/Dst 互换） |
 
-**校验**（全部在写文件前完成）：
+#### 校验（写文件前完成）
 
 | 情况 | 报错 |
 | --- | --- |
 | `message` 指定的消息不存在 | `[gen:envelope] 在 proto 中找不到信封消息 "X"` |
-| 字段名写错 | `[gen:envelope] 消息 Packet 中不存在字段 "nope"` |
-| 字段类型不兼容 | `[gen:envelope] Packet.cmd 类型为 string，期望 uint32` |
-| 只写了 `resp_cmd_mask` 没写 `message` | `[gen:envelope] [envelope] 段缺少 message 却设置了其他键` |
-| 六个字段没写全 | `[gen:envelope] [envelope.fields] 未填写全部字段` |
+| 固定字段名写错 | `[gen:envelope] 消息 Packet 中不存在字段 "nope"` |
+| 固定字段类型不兼容 | `[gen:envelope] Packet.cmd 类型为 string，期望 uint32` |
+| `payload_kind` 取值非法 | `[gen:envelope] payload_kind = "x" 无效` |
+| `bytes` 形态但 payload 是 message | `[gen:envelope] ... 期望 bytes 或 string` |
+| `oneof` 形态但 oneof 名不存在 | `[gen:envelope] 消息 Packet 中不存在字段 "body"` |
+| `none` 形态却写了 payload | `[gen:envelope] payload_kind = none 时不应设置` |
+| 只写 `resp_cmd_mask` 没写 `message` | `[gen:envelope] [envelope] 段缺少 message` |
 
-**业务层零耦合**：`service/<group>/` 里不出现任何 `Packet` 引用。
-需要读命令号/关联号/终端 ID 时用元信息：
+#### 业务层零耦合
+
+`service/<group>/` 里**不出现任何 `Packet` 引用**。需要命令号/关联号/终端 ID 时：
 
 ```go
-if meta, ok := ctx.Meta(); ok {
+if meta, ok := interaction.EnvelopeMetaFrom(ctx); ok {
     // meta.Cmd / meta.ReqID / meta.SrcTermID / meta.DstTermID
 }
 ```
 
-不配置 `[envelope]` 时，生成器写入一个说明性常量，运行期行为与之前完全一致。
+不配置 `[envelope]` 时生成 `const envelopeConfigured = false`，行为与之前一致。
+
+> **分层约束**：`pkg/session` 不 import 任何序列化库，因此
+> `EnvelopeBody.Msg` 的类型是 `any`——上层按自己的协议断言。
 
 ### `[cache]` —— 是否生成本地缓存层
 
