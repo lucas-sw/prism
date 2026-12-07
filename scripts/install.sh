@@ -112,6 +112,18 @@ blue "③ 验证"
 if command -v prism >/dev/null 2>&1; then
   green "  ✓ prism 已就绪（生成器已内置）"
   prism version 2>&1 | head -1 || true
+
+  # Go proxy 上的 @latest 可能仍是旧架构（configs/ + apps/ 布局）。
+  # 旧版不认 proto/ 目录，用户会误以为「生成成功但跑不起来/没有日志」，
+  # 因此这里显式识别并给出本地构建路径。
+  if prism --help 2>&1 | grep -q 'prism add'; then
+    echo
+    red "  注意：该版本是旧架构（configs/ + apps/ 布局），不认 proto/ 目录。"
+    dim "    新架构（proto/ → gen/ → services/）尚未发布到 Go proxy，请从仓库本地构建："
+    dim "        git clone git@github.com:lucas-sw/prism.git && cd prism"
+    dim "        git checkout refactor/v1-clean && make cli"
+    dim "        export PATH=\$PWD/.bin:\$PATH"
+  fi
 else
   red "  ✗ prism 未找到，请确认 $GOBIN 在 PATH 中"
   exit 1
