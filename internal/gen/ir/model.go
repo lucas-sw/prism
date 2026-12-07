@@ -159,8 +159,8 @@ type Route struct {
 	Bind string
 	// Interval 是周期发送间隔；0 表示非周期。
 	Interval time.Duration
-	// File 是该路由归属的 handler/service 文件名（来自契约 file 键）。
-	File string
+	// Handler 是该路由归属的 handler 文件名（来自契约 handler 键）。
+	Handler string
 }
 
 // Unary 判断是否单向通知（无应答）。

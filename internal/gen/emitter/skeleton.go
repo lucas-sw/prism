@@ -57,10 +57,6 @@ func (e SkeletonEmitter) emitServiceTree(p *ir.Project, svc ir.Service) ([]Artif
 	if err != nil {
 		return nil, err
 	}
-	svcFiles, err := e.emitServicePkg(p, svc)
-	if err != nil {
-		return nil, err
-	}
 	hFiles, err := e.emitHandlerPkg(p, svc)
 	if err != nil {
 		return nil, err
@@ -71,7 +67,6 @@ func (e SkeletonEmitter) emitServiceTree(p *ir.Project, svc ir.Service) ([]Artif
 		{Path: dir + "/reqctx/reqctx.go", Content: reqctx, Policy: CreateIfMissing},
 		{Path: dir + "/api.go", Content: api, Policy: CreateIfMissing},
 	}
-	out = append(out, svcFiles...)
 	out = append(out, hFiles...)
 	return out, nil
 }

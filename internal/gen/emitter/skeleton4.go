@@ -26,7 +26,7 @@ func groupByFile(routes []ir.Route) ([]string, map[string][]ir.Route) {
 	byFile := map[string][]ir.Route{}
 	var order []string
 	for _, r := range routes {
-		f := r.File
+		f := r.Handler
 		if f == "" {
 			f = "default"
 		}
@@ -157,106 +157,21 @@ func emitReqCtx(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("// 内嵌 interaction.Context（命令、连接、载荷），并携带本服务的 Store，")
 	g.L("// 因此 handler 方法不必自己去找 cache / db。")
 	g.L("")
+	g.L("// To 按设备身份定位一条连接（服务端定向推送用）；未绑定时返回 ErrOffline。")
+	g.L("type To func(clientID string) %s.Conn", inter)
+	g.L("")
 	g.L("// ReqCtx 是 handler 的第一个参数。")
 	g.L("type ReqCtx struct {")
 	g.L("\t*%s.Context", inter)
 	g.L("\tStore *%s.Store", st)
+	g.L("\tTo    To // 定向发送：ctx.To(\"dev-1\").Send(cmd, payload)")
 	g.L("}")
 	g.L("")
 	g.L("// New 构造请求上下文。")
-	g.L("func New(c *%s.Context, st *%s.Store) *ReqCtx {", inter, st)
-	g.L("\treturn &ReqCtx{Context: c, Store: st}")
+	g.L("func New(c *%s.Context, st *%s.Store, to To) *ReqCtx {", inter, st)
+	g.L("\treturn &ReqCtx{Context: c, Store: st, To: to}")
 	g.L("}")
 	return g.Bytes()
-}
-
-// emitServicePkg 生成 services/<svc>/service：业务层，只收普通参数。
-func (e SkeletonEmitter) emitServicePkg(p *ir.Project, svc ir.Service) ([]Artifact, error) {
-	dir := "services/" + svc.Name + "/service"
-	storePkg := ""
-
-	g := goFile("service")
-	storePkg = g.Use(p.Module + "/services/" + svc.Name + "/store")
-	g.L("// Service 承载业务逻辑：只收普通参数，不依赖 proto。")
-	g.L("type Service struct {")
-	g.L("\tStore *%s.Store", storePkg)
-	g.L("}")
-	g.L("")
-	g.L("// New 构造业务层（装配本服务的数据访问层）。")
-	g.L("func New(store *%s.Store) *Service {", storePkg)
-	g.L("\treturn &Service{Store: store}")
-	g.L("}")
-	src, err := g.Bytes()
-	if err != nil {
-		return nil, err
-	}
-	out := []Artifact{{Path: dir + "/service.go", Content: src, Policy: Overwrite}}
-
-	incoming := svc.IncomingRoutes()
-	order, byFile := groupByFile(incoming)
-	desc := e.descFor(svc)
-
-	emit := func(file string, routes []ir.Route, core bool) error {
-		fg := goFile("service")
-		fg.Use("context")
-		if core {
-			// 默认组与 Service 定义同文件：重复声明要去掉
-			fg.Raw(serviceMethods(desc, routes))
-		} else {
-			fg.Raw(serviceMethods(desc, routes))
-		}
-		fsrc, err := fg.Bytes()
-		if err != nil {
-			return err
-		}
-		if file == "handler" && core {
-			// 默认组并入 service.go 单独文件会与 Service 定义重复，这里仍用独立文件
-		}
-		out = append(out, Artifact{Path: dir + "/" + file + ".go", Content: fsrc, Policy: CreateIfMissing})
-		return nil
-	}
-	for _, file := range order {
-		if err := emit(file, byFile[file], false); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
-}
-
-// serviceMethods 生成一组业务方法 + 返回结构体。
-func serviceMethods(desc *codec.ProtoDesc, routes []ir.Route) string {
-	var b strings.Builder
-	for _, r := range routes {
-		params := fieldParams(desc, r.Req)
-		args := make([]fieldParam, 0, len(params))
-		args = append(args, params...)
-		sig := paramSuffix(args)
-		if r.Unary() {
-			fmt.Fprintf(&b, "// %s 处理 %s 的业务（骨架：尚未实现）。\n", r.Name, r.Req)
-			fmt.Fprintf(&b, "func (s *Service) %s(ctx context.Context%s) error {\n", r.Name, sig)
-			fmt.Fprintf(&b, "\t_ = ctx\n")
-			for _, pr := range args {
-				fmt.Fprintf(&b, "\t_ = %s\n", pr.name)
-			}
-			fmt.Fprintf(&b, "\treturn nil\n}\n\n")
-			continue
-		}
-		result := r.Name + "Result"
-		fmt.Fprintf(&b, "// %s 是 %s 的业务返回值。\n", result, r.Name)
-		fmt.Fprintf(&b, "type %s struct {\n", result)
-		for _, rf := range fieldParams(desc, r.Resp) {
-			fmt.Fprintf(&b, "\t%s %s\n", rf.goName, rf.goType)
-		}
-		fmt.Fprintf(&b, "}\n\n")
-		fmt.Fprintf(&b, "// %s 处理 %s 的业务（骨架：尚未实现）。\n", r.Name, r.Req)
-		fmt.Fprintf(&b, "func (s *Service) %s(ctx context.Context%s) (%s, error) {\n", r.Name, sig, result)
-		fmt.Fprintf(&b, "\t_ = ctx\n")
-		for _, pr := range args {
-			fmt.Fprintf(&b, "\t_ = %s\n", pr.name)
-		}
-		fmt.Fprintf(&b, "\tvar out %s\n\treturn out, nil\n}\n\n", result)
-	}
-	return b.String()
 }
 
 // emitHandlerPkg 生成 services/<svc>/handler：协议入站层 + 统一注册实现。
@@ -271,12 +186,11 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 
 	g := goFile("handler")
 	storePkg := g.Use(p.Module + "/services/" + svc.Name + "/store")
-	svcpkg := g.Use(p.Module + "/services/" + svc.Name + "/service")
+	inter := g.Use("github.com/lucas-sw/prism/pkg/interaction")
 
-	var pb, inter, q string
+	var pb, q string
 	if len(incoming) > 0 {
 		pb = g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
-		inter = g.Use("github.com/lucas-sw/prism/pkg/interaction")
 		q = g.Use(p.Module + "/services/" + svc.Name + "/reqctx")
 		g.Use("fmt")
 	}
@@ -284,18 +198,21 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 	g.L("// Handler 承载本服务的全部入站处理（按契约 file 键分文件）。")
 	g.L("type Handler struct {")
 	g.L("\tStore *%s.Store", storePkg)
-	g.L("\tSvc   *%s.Service", svcpkg)
+	g.L("\t// To 按设备身份定位连接，用于服务端定向推送。")
+	g.L("\tTo func(clientID string) %s.Conn", inter)
 	g.L("}")
 	g.L("")
 	g.L("// New 构造入站层并装配依赖。")
 	g.L("func New() *Handler {")
-	g.L("\tst := %s.New()", storePkg)
-	g.L("\treturn &Handler{Store: st, Svc: %s.New(st)}", svcpkg)
+	g.L("\treturn &Handler{Store: %s.New()}", storePkg)
 	g.L("}")
+	g.L("")
+	g.L("// SetTo 由 gen/boot 在运行时构建完成后注入（定向推送能力）。")
+	g.L("func (h *Handler) SetTo(to func(clientID string) %s.Conn) { h.To = to }", inter)
 
 	if len(incoming) > 0 {
 		g.L("")
-		g.L("// Handlers 把强类型方法适配成命令号分发表（统一实现，业务不用写）。")
+		g.L("// Handlers 把强类型方法适配成命令号分发表（生成物，业务不用写）。")
 		g.L("func (h *Handler) Handlers() map[uint32]%s.Handler {", inter)
 		g.L("\tm := map[uint32]%s.Handler{}", inter)
 		for _, r := range incoming {
@@ -304,7 +221,7 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 			g.L("\t\tif !ok {")
 			g.L("\t\t\treturn fmt.Errorf(%s, c.Req)", quote("unexpected request for "+r.Req+": %T"))
 			g.L("\t\t}")
-			g.L("\t\tctx := %s.New(c, h.Store)", q)
+			g.L("\t\tctx := %s.New(c, h.Store, %s.To(h.To))", q, q)
 			if r.Unary() {
 				g.L("\t\treturn h.%s(ctx, req)", r.Name)
 			} else {
@@ -326,7 +243,7 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 		return nil, err
 	}
 	// handler.go 是纯生成物：路由变了注册表必须跟着变，因此每次覆盖。
-	out := []Artifact{{Path: dir + "/handler.go", Content: src, Policy: Overwrite}}
+	out := []Artifact{{Path: dir + "/z_handler.go", Content: src, Policy: Overwrite}}
 
 	// 生命周期与业务方法都是手写物：仅首次生成。
 	life := goFile("handler")
@@ -373,25 +290,16 @@ func handlerMethods(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc, routes
 	var b strings.Builder
 	for _, r := range routes {
 		if r.Unary() {
-			fmt.Fprintf(&b, "// %s 处理 %s（骨架：校验后交给业务层）。\n", r.Name, r.Req)
+			fmt.Fprintf(&b, "// %s 处理 %s（骨架：在此写业务）。\n", r.Name, r.Req)
 			fmt.Fprintf(&b, "func (h *Handler) %s(ctx *reqctx.ReqCtx, req *pb.%s) error {\n", r.Name, r.Req)
-			fmt.Fprintf(&b, "\t_ = req\n\treturn nil\n}\n\n")
+			fmt.Fprintf(&b, "\t_ = ctx\n\t_ = req\n\treturn nil\n}\n\n")
 			continue
 		}
-		fmt.Fprintf(&b, "// %s 处理 %s（骨架：校验后交给业务层）。\n", r.Name, r.Req)
+		fmt.Fprintf(&b, "// %s 处理 %s（骨架：在此写业务，数据访问用 ctx.Store）。\n", r.Name, r.Req)
 		fmt.Fprintf(&b, "func (h *Handler) %s(ctx *reqctx.ReqCtx, req *pb.%s) (*pb.%s, error) {\n", r.Name, r.Req, r.Resp)
-		params := fieldParams(desc, r.Req)
-		args := []string{"ctx.Context.Ctx()"}
-		for _, pr := range params {
-			args = append(args, "req.Get"+pr.goName+"()")
-		}
-		fmt.Fprintf(&b, "\tres, err := h.Svc.%s(%s)\n", r.Name, strings.Join(args, ", "))
-		fmt.Fprintf(&b, "\tif err != nil {\n\t\treturn nil, err\n\t}\n")
-		fmt.Fprintf(&b, "\tout := &pb.%s{\n", r.Resp)
-		for _, rf := range fieldParams(desc, r.Resp) {
-			fmt.Fprintf(&b, "\t\t%s: res.%s,\n", rf.goName, rf.goName)
-		}
-		fmt.Fprintf(&b, "\t}\n\treturn out, nil\n}\n\n")
+		fmt.Fprintf(&b, "\t_ = ctx\n\t_ = req\n")
+		fmt.Fprintf(&b, "\tout := &pb.%s{}\n", r.Resp)
+		fmt.Fprintf(&b, "\treturn out, nil\n}\n\n")
 	}
 	return b.String()
 }
@@ -399,15 +307,18 @@ func handlerMethods(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc, routes
 // emitAPI 生成 services/<svc>/api.go：对外契约。
 func (e SkeletonEmitter) emitAPI(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g := goFile(svc.Name)
-	svcpkg := g.Use(p.Module + "/services/" + svc.Name + "/service")
+	storePkg := g.Use(p.Module + "/services/" + svc.Name + "/store")
 	g.L("// API 是服务 %s 对外暴露的能力（其他服务经 p.%s 调用）。", svc.Name, ir.GoIdent(svc.Name))
 	g.L("type API struct {")
-	g.L("\tsvc *%s.Service", svcpkg)
+	g.L("\tStore *%s.Store", storePkg)
 	g.L("}")
 	g.L("")
 	g.L("// NewAPI 构造对外门面。")
-	g.L("func NewAPI(svc *%s.Service) *API {", svcpkg)
-	g.L("\treturn &API{svc: svc}")
+	g.L("func NewAPI(st *%s.Store) *API {", storePkg)
+	g.L("\tif st == nil {")
+	g.L("\t\tst = %s.New()", storePkg)
+	g.L("\t}")
+	g.L("\treturn &API{Store: st}")
 	g.L("}")
 	g.L("")
 	g.L("// Version 返回服务版本（示例方法：继续补充导出方法即可被 p.%s 调用）。", ir.GoIdent(svc.Name))

@@ -257,6 +257,11 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("\tif err != nil {")
 	g.L("\t\treturn fmt.Errorf(%s, err)", quote("build "+svc.Name+": %w"))
 	g.L("\t}")
+	if svc.Role == ir.RoleServer {
+		interpkg := g.Use("github.com/lucas-sw/prism/pkg/interaction")
+		g.L("\t// 服务端定向推送：按设备身份定位连接。")
+		g.L("\timpl.SetTo(func(clientID string) %s.Conn { return rt.PeerConn(clientID) })", interpkg)
+	}
 	g.L("")
 	// 周期任务：只在发起端注册，控制流全部由运行时承担。
 	if r, ok := svc.IntervalRoute(); ok && r.From == svc.Role {

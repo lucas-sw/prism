@@ -194,20 +194,20 @@ func normalizeRoute(path string, i int, raw RawRoute) (Route, error) {
 	}
 
 	r := Route{
-		Name: raw.Name,
-		From: from,
-		Req:  raw.Req,
-		Resp: raw.Resp,
-		Bind: raw.Bind,
-		File: raw.File,
+		Name:    raw.Name,
+		From:    from,
+		Req:     raw.Req,
+		Resp:    raw.Resp,
+		Bind:    raw.Bind,
+		Handler: raw.Handler,
 	}
 	if r.Name == "" {
 		r.Name = strings.TrimSuffix(raw.Req, "Req")
 	}
-	// file 决定 handler/service 的落文件；不写则归入 default。
-	r.File = strings.TrimSpace(raw.File)
-	if r.File == "" {
-		r.File = "default"
+	// handler 决定入站方法的落文件；不写则归入 default。
+	r.Handler = strings.TrimSpace(raw.Handler)
+	if r.Handler == "" {
+		r.Handler = "default"
 	}
 	if raw.Cmd != nil {
 		n, ok := toUint(raw.Cmd)

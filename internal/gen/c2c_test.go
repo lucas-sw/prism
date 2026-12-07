@@ -421,19 +421,18 @@ interval = "1s"
 		"services/echo_server/api.go": `package echo_server
 
 import (
-	"example.com/c2cfa/services/echo_server/service"
 	"example.com/c2cfa/services/echo_server/store"
 )
 
 // API 是服务对外门面。
-type API struct{ svc *service.Service }
+type API struct{ Store *store.Store }
 
 // NewAPI 构造对外门面。
-func NewAPI(svc *service.Service) *API {
-	if svc == nil {
-		svc = service.New(store.New())
+func NewAPI(st *store.Store) *API {
+	if st == nil {
+		st = store.New()
 	}
-	return &API{svc: svc}
+	return &API{Store: st}
 }
 
 // Version 返回服务版本。
@@ -450,19 +449,18 @@ import (
 	"sync"
 
 	"example.com/c2cfa/gen/p"
-	"example.com/c2cfa/services/echo_client/service"
 	"example.com/c2cfa/services/echo_client/store"
 )
 
 // API 是服务对外门面。
-type API struct{ svc *service.Service }
+type API struct{ Store *store.Store }
 
 // NewAPI 构造对外门面。
-func NewAPI(svc *service.Service) *API {
-	if svc == nil {
-		svc = service.New(store.New())
+func NewAPI(st *store.Store) *API {
+	if st == nil {
+		st = store.New()
 	}
-	return &API{svc: svc}
+	return &API{Store: st}
 }
 
 // Version 返回服务版本。
@@ -479,8 +477,8 @@ func (a *API) Smoke() string {
 		go func(n int) {
 			defer wg.Done()
 			key := fmt.Sprintf("k%d", n)
-			a.svc.Store.Save(key, "v")
-			_, _ = a.svc.Store.Load(key)
+			a.Store.Save(key, "v")
+			_, _ = a.Store.Load(key)
 		}(i)
 	}
 	wg.Wait()

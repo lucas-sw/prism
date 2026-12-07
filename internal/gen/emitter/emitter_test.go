@@ -276,7 +276,7 @@ func TestCreateIfMissingPolicy(t *testing.T) {
 	}
 	for _, f := range files {
 		// 注册表/结构体是纯生成物（每次覆盖），业务方法首次生成后不覆盖。
-		generated := strings.HasSuffix(f.Path, "/handler/handler.go") || strings.HasSuffix(f.Path, "/service/service.go")
+		generated := strings.HasSuffix(f.Path, "/handler/z_handler.go") || strings.HasSuffix(f.Path, "/service/service.go")
 		if generated {
 			if f.Policy != emitter.Overwrite {
 				t.Fatalf("%s 的策略应为 Overwrite（注册表须随路由更新），实际 %v", f.Path, f.Policy)
