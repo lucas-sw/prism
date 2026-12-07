@@ -2,6 +2,7 @@ package emitter
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/lucas-sw/prism/internal/gen/codec"
@@ -271,10 +272,20 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 		g.L("\tif err := rt.RegisterTasks(&%s.FuncTask{", inter)
 		g.L("\t\tLabel: %s,", quote(r.Name))
 		g.L("\t\tEvery: time.Duration(%d),", int64(r.Interval))
-		// 请求里带上可见内容与递增流水号，便于从日志确认收发。
+		// 请求内容：身份字段写本端稳定身份，描述字段带时间戳便于看日志。
+		//
+		// 这里不能无脑给所有 string 字段填时间戳：bind 字段一旦被写成
+		// "ping@HH:MM:SS"，服务端注册的身份就是脏的，定向推送会全部失联。
 		g.L("\t\tBuild: func() proto.Message {")
 		g.L("\t\t\treq := &%s.%s{", pb, r.Req)
 		for _, f := range stringFields(e.descFor(svc), r.Req) {
+			if r.Bind != "" && strings.EqualFold(f, r.Bind) {
+				g.L("\t\t\t\t%s: %s,", ir.GoIdent(f), quote(clientID(svc)))
+				continue
+			}
+			if !descriptiveField(f) {
+				continue
+			}
 			g.L("\t\t\t\t%s: %s + time.Now().Format(\"15:04:05\"),", ir.GoIdent(f), quote("ping@"))
 		}
 		g.L("\t\t\t}")
@@ -673,4 +684,16 @@ func (e BootEmitter) emitEnvelope(p *ir.Project, svc ir.Service) ([]byte, bool, 
 		return nil, false, err
 	}
 	return src, true, nil
+}
+
+// descriptiveField 判断字段是否适合放演示用的时间戳。
+//
+// 只给描述性字段填内容；id / secret / code 这类身份或键值字段保持零值，
+// 否则 bind 字段会被写成 "ping@HH:MM:SS"，服务端注册的身份就是脏的。
+func descriptiveField(name string) bool {
+	switch strings.ToLower(name) {
+	case "msg", "message", "text", "content", "reason", "desc", "description":
+		return true
+	}
+	return false
 }
