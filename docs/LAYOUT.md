@@ -14,10 +14,10 @@ demo/
 ├── config/
 │   ├── device.proto                                [用户]  协议 1
 │   ├── telemetry.proto                             [用户]  协议 2
-│   ├── gateway.server.toml                         [用户]  app=gateway      type=server port=19400
-│   ├── gateway-cli.client.toml                     [用户]  app=gateway-cli  type=client port=19500
-│   ├── collector.server.toml                       [用户]  app=collector    type=server port=19401
-│   └── collector-cli.client.toml                   [用户]  app=collector-cli type=client port=19501
+│   ├── gateway.server.prism.toml                         [用户]  app=gateway      type=server port=19400
+│   ├── gateway-cli.client.prism.toml                     [用户]  app=gateway-cli  type=client port=19500
+│   ├── collector.server.prism.toml                       [用户]  app=collector    type=server port=19401
+│   └── collector-cli.client.prism.toml                   [用户]  app=collector-cli type=client port=19501
 │
 ├── protocol/                                     ← 数量 = 协议数 M = 2
 │   ├── device/
@@ -125,8 +125,8 @@ demo/
 demo/
 ├── config/
 │   ├── device.proto
-│   ├── device.server.toml
-│   └── device.client.toml
+│   ├── device.server.prism.toml
+│   └── device.client.prism.toml
 └── …（其余同上）
 ```
 
@@ -142,8 +142,8 @@ demo/
 │
 ├── config/
 │   ├── device.proto
-│   ├── device.server.toml
-│   └── device.client.toml
+│   ├── device.server.prism.toml
+│   └── device.client.prism.toml
 │
 ├── protocol/
 │   └── device/
@@ -201,10 +201,10 @@ demo/
 | 对象 | 规则 | 示例 |
 | --- | --- | --- |
 | 协议文件 | `<proto>.proto`，放 `config/` | `device.proto` |
-| 契约文件 | `<app>.<type>.toml`，`type ∈ {server, client}` | `gateway.server.toml` |
+| 契约文件 | `<app>.<type>.toml`，`type ∈ {server, client}` | `gateway.server.prism.toml` |
 | 协议产物目录 | 取 `.proto` 文件名（不含扩展名） | `protocol/device/` |
 | app 目录 | 由 TOML 的 `app` 字段决定，**非文件名** | `app = "collector"` → `apps/collector/` |
 | group 目录 | 取 `[[group]] name`，小写下划线 | `name = "session"` → `controller/session/` |
 | 跨服契约类型 | `apps/<app>/api.go` 中的 `API` | `gatewaycli.API` |
 
-> 注意：`<app>.<type>.toml` 的文件名只是约定，**类型一律以 TOML 内的 `type` 字段为准**，不靠文件名推断。
+> 注意：`.prism.toml` 的文件名只是约定，**类型一律以 TOML 内的 `type` 字段为准**，不靠文件名推断。

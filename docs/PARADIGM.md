@@ -1,6 +1,6 @@
 # Prism 工程范式（N 个 service 单进程装配）
 
-> 本文是**目标范式**的唯一依据。实现以本文为准；与旧布局的差异见文末「迁移」。
+> 本文是**目标范式**的唯一依据。可直接运行的示例见 [DEMO.md](DEMO.md)，逐文件清单见 [LAYOUT.md](LAYOUT.md)。实现以本文为准；与旧布局的差异见文末「迁移」。
 
 ## 1. 定位
 
@@ -20,8 +20,8 @@
 │
 ├── config/                        ★ 输入：人写的契约
 │   ├── <proto>.proto              一份协议一份定义
-│   ├── <app>.server.toml          一个 app 一份契约
-│   └── <app>.client.toml
+│   ├── echo.server.prism.toml     一端一份契约
+│   └── echo.client.prism.toml
 │
 ├── protocol/                      ★ 产物：按协议共享，数量 = 协议数 M
 │   └── <proto>/
@@ -152,6 +152,7 @@ func (c *Controller) ReportReq(ctx *interaction.Context, req *devicepb.ReportReq
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
 | `proto` | ✅ | 协议路径，**相对本 TOML 所在目录**解析，与执行 cwd 无关 |
+| `target` | client 必填 | 连接的 server app 名；决定拨号地址与启动顺序 |
 | `app` | ✅ | 输出目录名 → `apps/<app>/` |
 | `type` | ✅ | `client` \| `server`；**不靠文件名推断** |
 | `port` | ✅ | 全局 `(type, port)` 唯一 |
@@ -159,7 +160,7 @@ func (c *Controller) ReportReq(ctx *interaction.Context, req *devicepb.ReportReq
 | `[[group]]` | ✅ | 至少一个；`name` 决定四层目录 |
 
 ```toml
-# config/collector.server.toml
+# config/echo.server.prism.toml
 proto   = "telemetry.proto"
 app     = "collector"
 type    = "server"
