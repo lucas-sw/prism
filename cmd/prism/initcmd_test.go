@@ -498,3 +498,54 @@ func assertFormat(t *testing.T, err error, prefix, contains string) {
 		t.Errorf("错误应包含 Hint，得到 %q", msg)
 	}
 }
+
+// TestValidModulePath 覆盖模块路径校验：大小写都合法，路径形态错误被拦截。
+func TestValidModulePath(t *testing.T) {
+	ok := []string{
+		"opss",
+		"example.com/opss",
+		"thousands-of-thunderbirds.com/DCPC/opss",
+		"github.com/Acme/MyApp",
+		"example.com/v2/app",
+	}
+	for _, m := range ok {
+		if err := validModulePath(m); err != nil {
+			t.Errorf("%q 应合法，得到 %v", m, err)
+		}
+	}
+
+	bad := []string{
+		"",
+		"bad name",
+		"example.com/中文",
+		"/leading",
+		"../up",
+		"a//b",
+		"a/",
+		"a/../b",
+	}
+	for _, m := range bad {
+		if err := validModulePath(m); err == nil {
+			t.Errorf("%q 应被拒绝", m)
+		}
+	}
+}
+
+// TestInitAcceptsUppercaseModule 验证大写 module 路径在 init 中能真正落盘。
+func TestInitAcceptsUppercaseModule(t *testing.T) {
+	isolateConfig(t)
+	cwd := chdirTemp(t)
+
+	const mod = "thousands-of-thunderbirds.com/DCPC/opss"
+	if code := cmdInit([]string{"opss", "-m", mod}); code != 0 {
+		t.Fatalf("init 退出码 %d", code)
+	}
+	gomod := readFileT(t, filepath.Join(cwd, "opss", "go.mod"))
+	if !strings.Contains(gomod, "module "+mod+"\n") {
+		t.Fatalf("go.mod 未写入大写 module:\n%s", gomod)
+	}
+	mainSrc := readFileT(t, filepath.Join(cwd, "opss", "main.go"))
+	if !strings.Contains(mainSrc, mod+"/internal/gen/app") {
+		t.Fatalf("main.go 未引用大写 module:\n%s", mainSrc)
+	}
+}

@@ -181,12 +181,14 @@ func validModulePath(m string) error {
 	if strings.ContainsAny(m, " \t\r\n") {
 		return bad("不能包含空白字符")
 	}
+	// Go 模块路径不限制大小写（如 …/DCPC/opss 合法），这里只拦截
+	// 空白、非 ASCII 与路径分隔符以外的字符。
 	for _, r := range m {
 		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
 		case strings.ContainsRune("-._~/", r):
 		default:
-			return bad("只允许小写字母、数字与 -._~/，且不能有空格")
+			return bad("只允许字母、数字与 -._~ /，且不能有空格或非 ASCII 字符")
 		}
 	}
 	if strings.HasPrefix(m, "-") || strings.HasPrefix(m, ".") || strings.HasPrefix(m, "/") {
