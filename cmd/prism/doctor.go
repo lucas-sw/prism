@@ -50,6 +50,10 @@ func checks() []check {
 				if err := checkVersionAtLeast(ver, minProtocVersion, "protoc"); err != nil {
 					return ver, err
 				}
+				// 满足硬下限但低于 protobuf 官方维护窗口：提示升级，不算失败。
+				if same, _ := minAccepted(ver, recommendedProtocVersion); !same {
+					ver += fmt.Sprintf("（protobuf 官方推荐 >= %s，可按需升级）", recommendedProtocVersion)
+				}
 				return ver, nil
 			},
 		},
@@ -199,10 +203,17 @@ func probeHTTP(u string) error {
 //   - protoc 3.3.0：--go_opt 自 3.3 引入，3.2.0 及以下报 "Unknown flag: --go_opt"
 //   - protoc-gen-go v1.31.0：与 go.mod 的 protobuf runtime 对齐
 //   - go 1.21：log/slog 自 1.21 引入
+//
+// 硬性检查用「能工作」的下限；protobuf 官方另有一条更严的推荐线
+// （见 https://protobuf.dev/support/version-support/：protoc 当前支持 36.x、
+// 维护版 33.x），作为建议在输出里单独提示，不作为失败条件。
 const (
 	minGoVersion      = "1.21"
 	minProtocVersion  = "3.3"
 	minProtocGenGoVer = "v1.31.0"
+
+	// recommendedProtocVersion 是 protobuf 官方维护窗口的下限（仅供参考）。
+	recommendedProtocVersion = "33.0"
 )
 
 // parseVersion 提取版本号中第一段形如 1.21 / 3.21.12 / v1.31.0 的数字序列。
@@ -254,6 +265,15 @@ func versionAtLeast(got []int, want string) bool {
 		}
 	}
 	return true
+}
+
+// minAccepted 判断版本是否达到某条线；用于「建议」性质的比较。
+func minAccepted(raw, line string) (bool, error) {
+	got := parseVersion(raw)
+	if len(got) == 0 {
+		return true, nil // 无法解析时不打扰
+	}
+	return versionAtLeast(got, line), nil
 }
 
 // checkVersionAtLeast 返回版本过低的错误；解析不出时按通过处理（不误伤自定义版本串）。

@@ -232,7 +232,8 @@ type Deps struct {
 | 项 | 要求 | 性质 |
 | --- | --- | --- |
 | Go | ≥ 1.21 | 下限（`log/slog` 自 1.21 引入） |
-| protoc | ≥ 3.3 | 下限（`--go_opt` 自 3.3 引入） |
+| protoc | ≥ 3.3 | 下限（`--go_opt` 自 3.3 引入，实测 3.2 及以下必然失败） |
+| protoc | ≥ 33.0 | **推荐**（protobuf 官方维护窗口，见 version-support） |
 | protoc-gen-go | ≥ v1.31.0 | 下限 |
 | `.proto` 语法 | **仅 proto3** | **互斥选项**，不是下限 |
 
