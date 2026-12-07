@@ -38,6 +38,9 @@
 
 关键解耦：**`protocol/` 按协议数 M 生成，`apps/` 按服务数 N 生成**，同一份协议可被多个 app 复用（server 端 + client 端）。
 
+> 每个阶段的**逐文件完整清单**（init 后 / 写完契约 / gen 后 / 单 app 展开 / 所有权速查 / 命名约定）
+> 见 [LAYOUT.md](LAYOUT.md)。
+
 ## 3. `apps/<app>/` 四层
 
 ```text
