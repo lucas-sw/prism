@@ -30,6 +30,30 @@ go run .
 
 配置保存在 `~/.config/prism/config.toml`（用户级，遵循 `XDG_CONFIG_HOME`）。
 
+## `prism config`：契约校验
+
+校验 `config/` 下的多 TOML 契约（proto 可被多端复用）。
+
+| 用法 | 效果 |
+| --- | --- |
+| `prism config check` | 校验 `config/` |
+| `prism config check -dir cfg` | 指定目录 |
+| `prism config -h` | 帮助 |
+
+校验项：
+
+| # | 规则 |
+| --- | --- |
+| 1 | 每份契约的 `app` / `type` / `port` / `[[group]]` 合法 |
+| 2 | `app` 名全局唯一 |
+| 3 | `(type, port)` 组合全局唯一 |
+| 4 | `proto` 指向的文件存在（路径相对该 TOML） |
+| 5 | client 的 `target` 指向已声明的 server |
+| 6 | `depends` 指向已声明的 app |
+| 7 | `depends` 无循环依赖 |
+
+通过时输出拓扑排序后的启动顺序（被依赖者优先）。
+
 ## `prism doc`：内置文档
 
 文档（含本文件）已嵌入 `prism` 二进制，**不依赖源码目录与网络**。

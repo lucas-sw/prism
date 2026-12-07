@@ -37,6 +37,8 @@ func run(args []string) int {
 		return cmdProxy(args[1:])
 	case "doc":
 		return cmdDoc(args[1:])
+	case "config":
+		return cmdConfig(args[1:])
 	case "version", "-v", "--version":
 		fmt.Println("prism", version)
 		if commit != "" {
@@ -70,6 +72,7 @@ func usage() {
   prism proxy --unset                     清除设置，恢复默认
   prism doc web [-addr host:port]         启动内置文档服务（默认 127.0.0.1:8099）
   prism doc export <目录>                  导出文档为静态站点
+  prism config check [-dir config]        校验 config/ 下的契约
   prism version                           打印版本
 
 目录约定:

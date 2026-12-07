@@ -287,11 +287,26 @@ reconnect = "1s"
 | controller / service | 单文件 / 不生成 | 按 group 四层 |
 | `internal/` | 3 个包 | 不再存在 |
 
-## 10. 待实现清单
+## 10. 实现进度
 
-1. IR 收敛 + 死键清理（`[protocol]`/`[log]` 段、`RuntimeDefaults`、`cache.default_ttl` 等）
-2. `config/` 多 TOML 解析 + §6 全部校验（含拓扑排序与环检测）
-3. `protocol/` 共享产物 + `apps/<app>/` 四层生成
-4. `bootstrap/` 组合根与 `Deps` 注入
-5. §7 增量删除规则
-6. Quick Start 重写
+| # | 项 | 状态 |
+| --- | --- | --- |
+| 1 | IR 收敛 + 死键清理（`[protocol]`/`[log]` 段、`RuntimeDefaults`、`cache.default_ttl` 等） | ✅ 完成 |
+| 2 | `config/` 多 TOML 解析 + §6 全部校验（含拓扑排序与环检测） | ✅ 完成（`prism config check`） |
+| 3 | `protocol/` 共享产物 + `apps/<app>/` 四层生成 | ⚠️ 四层已完成；协议产物仍在 `apps/<svc>/proto/` |
+| 4 | `bootstrap/` 组合根与 `Deps` 注入 | ❌ 未实现（仍用 `internal/gen/app` + `p` 全局门面） |
+| 5 | §7 增量删除规则 | ❌ 未实现 |
+| 6 | Quick Start 重写 | ✅ 完成（`docs/USAGE.md` 0/1/2/3 结构） |
+
+### 第 2 项的使用方式
+
+```bash
+prism config check            # 校验 config/ 下的契约
+prism config check -dir cfg   # 指定目录
+```
+
+校验项：单份契约字段合法性、app 名唯一、`(type, port)` 唯一、proto 文件存在、
+client 的 `target` 指向已声明的 server、`depends` 指向已声明的 app、`depends` 无环。
+通过时还会输出拓扑排序后的启动顺序。
+
+> 目前 `config/` 只做**校验与编排**，尚未驱动生成；生成仍读 `apps/<svc>/proto/<svc>.toml`。
