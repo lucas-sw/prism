@@ -51,6 +51,8 @@ type RawRoute struct {
 	Resp       string
 	Bind       string
 	BindMethod string
+	// Public 为真时生成对外 API（其他服务经 p.<Svc> 调用）。
+	Public bool
 	// Group 决定方法落在 handler/<group>/ 目录下。
 	Group string
 	// Trigger 是发送时机；写 [route.trigger] 子表或内联表。
@@ -91,6 +93,7 @@ type routeRaw struct {
 	Bind       string      `toml:"bind"`
 	BindMethod string      `toml:"bind_method"`
 	Group      string      `toml:"group"`
+	Public     bool        `toml:"public"`
 	Trigger    *triggerRaw `toml:"trigger"`
 }
 
@@ -261,7 +264,7 @@ func toRawRoute(path string, i int, raw routeRaw) RawRoute {
 		Cmd:  raw.Cmd, RespCmd: raw.RespCmd,
 		Req: raw.Req, Resp: raw.Resp,
 		Bind: raw.Bind, BindMethod: raw.BindMethod,
-		Group: raw.Group, Trigger: raw.Trigger,
+		Public: raw.Public, Group: raw.Group, Trigger: raw.Trigger,
 	}
 }
 

@@ -290,6 +290,12 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("\tif err != nil {")
 	g.L("\t\treturn fmt.Errorf(%s, err)", quote("build "+svc.Name+": %w"))
 	g.L("\t}")
+	// 注入本服务的跨服务门面：public 路由生成的方法在这里生效。
+	if serviceHasPublic(p, svc.Name) {
+		apiPkg := g.Use(svc.Pkg(p.Module))
+		facadePkg := g.Use(p.Module + "/gen/p")
+		g.L("\t%s.%s = %s.NewAPI(impl)", facadePkg, ir.GoIdent(svc.Name), apiPkg)
+	}
 	// 周期任务：生成物只声明数据，装配交给 interaction.NewTasks。
 	if routes := svc.TriggerRoutes(); len(routes) > 0 {
 		inter := interpkg
@@ -435,20 +441,35 @@ func emitBootEntry(p *ir.Project) ([]byte, error) {
 	for _, svc := range sortedService(p) {
 		g.UseAs(p.Module+"/gen/boot/"+svc.Name, bootAlias(svc.Name))
 	}
-	// 门面注入需要各服务的 api 包（p.<Service> 的实现方）。
-	hasFacade := len(p.Facades) > 0
-	if hasFacade {
+	// 门面注入分两路：
+	//   - 声明了 public 路由的服务：由它自己的 run.go 用 handler 实例注入；
+	//   - 其余（手写 api.go）：在这里注入 NewAPI(nil)，维持原有行为。
+	var handFacades []ir.Facade
+	for _, f := range p.Facades {
+		if len(f.Methods) > 0 && !serviceHasPublic(p, f.Service) {
+			handFacades = append(handFacades, f)
+		}
+	}
+	if len(handFacades) > 0 {
 		g.Use(p.Module + "/gen/p")
-		for _, f := range p.Facades {
+		for _, f := range handFacades {
 			g.UseAs(p.Module+"/services/"+f.Service, facadeAlias(f.Service))
 		}
 	}
 
 	g.L("// Run 拉起全部服务，直到 ctx 取消或某个服务失败。")
 	g.L("func Run(ctx context.Context, logger *slog.Logger) error {")
-	if hasFacade {
-		g.L("\t// 先注入跨服务门面：服务启动前 p.<Service> 必须可解析。")
-		for _, f := range p.Facades {
+	if len(handFacades) > 0 {
+		g.L("// 手写门面：服务启动前注入，保证 p.<Service> 可解析。")
+		for _, f := range handFacades {
+			g.L("\tp.%s = %s.NewAPI(nil)", ir.GoIdent(f.Service), facadeAlias(f.Service))
+		}
+		g.L("")
+	}
+
+	if len(handFacades) > 0 {
+		g.L("\t// 手写门面：服务启动前注入，保证 p.<Service> 可解析。")
+		for _, f := range handFacades {
 			g.L("\tp.%s = %s.NewAPI(nil)", ir.GoIdent(f.Service), facadeAlias(f.Service))
 		}
 		g.L("")
@@ -662,4 +683,27 @@ func descriptiveField(name string) bool {
 		return true
 	}
 	return false
+}
+
+// serviceHasPublic 报告该服务是否声明了 public 路由。
+func serviceHasPublic(p *ir.Project, svcName string) bool {
+	for _, svc := range p.Services {
+		if svc.Name == svcName {
+			return len(svc.PublicRoutes()) > 0
+		}
+	}
+	return false
+}
+
+// facadeOf 返回该服务的门面名；出现在门面表里就需要注入。
+//
+// 门面表来自 api.go 的 AST 扫描：public 路由会生成方法，
+// 业务手写的 api.go 方法同样算。
+func facadeOf(p *ir.Project, svcName string) string {
+	for _, f := range p.Facades {
+		if f.Service == svcName {
+			return f.Service
+		}
+	}
+	return ""
 }

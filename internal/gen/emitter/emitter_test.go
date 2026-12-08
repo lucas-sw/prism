@@ -329,3 +329,50 @@ func TestTransportPerEnd(t *testing.T) {
 		t.Fatalf("UDP 应使用 UnsizedDatagramWirer:\n%s", cliRun)
 	}
 }
+
+// TestPublicAPI 验证 public 路由生成对外 API：api.go 委托到业务方法，p 暴露同名接口。
+func TestPublicAPI(t *testing.T) {
+	s := svc(ir.RoleServer, "cmd16")
+	ping := route("Ping", ir.RoleClient, false, 0x01, 0x81)
+	ping.Public = true
+	order := route("Order", ir.RoleClient, false, 0x02, 0x82)
+	order.Group = "order"
+	order.Public = true
+	s.Routes = []ir.Route{ping, order}
+
+	p := &ir.Project{
+		Module:   "example.com/demo",
+		Services: []ir.Service{s},
+		Protos:   []string{"/p/echo.proto"},
+		Facades:  []ir.Facade{{Service: s.Name}},
+	}
+	descs := map[string]*codec.ProtoDesc{"echo": desc()}
+	skel := emit(t, emitter.SkeletonEmitter{Descs: descs}, p)
+
+	api := skel["services/echo_server/api.go"]
+	assertParses(t, "api.go", api)
+	for _, want := range []string{
+		"func (a *API) Ping(ctx context.Context, req *pb.PingReq) (*pb.PingAns, error)",
+		"a.h.Ping(reqctx.NewBackground(ctx, a.h.Store), req)",
+		// 分组路由的方法挂在子包 Service 上
+		"order.New(a.h.Store).Order(",
+	} {
+		if !strings.Contains(api, want) {
+			t.Fatalf("api.go 缺少 %q:\n%s", want, api)
+		}
+	}
+
+	// 没有 public 路由的路由不生成 API 方法。
+	if strings.Contains(api, "Kick(") {
+		t.Fatal("非 public 路由不应出现在 api.go")
+	}
+
+	// p 的接口来自 api.go 的 AST 扫描：把扫描结果塞进 Project 再发射。
+	p.Facades = []ir.Facade{{Service: s.Name, Methods: []ir.Method{
+		{Name: "Ping", Params: "ctx context.Context, req *pb.PingReq", Results: "*pb.PingAns, error"},
+	}}}
+	pg := emit(t, emitter.FacadeEmitter{}, p)
+	if !strings.Contains(pg["gen/p/global.go"], "Ping(ctx context.Context, req *pb.PingReq) (*pb.PingAns, error)") {
+		t.Fatalf("gen/p 应暴露 public 方法:\n%s", pg["gen/p/global.go"])
+	}
+}

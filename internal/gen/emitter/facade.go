@@ -1,6 +1,7 @@
 package emitter
 
 import (
+	"path/filepath"
 	"strings"
 
 	"github.com/lucas-sw/prism/internal/gen/ir"
@@ -54,10 +55,41 @@ func emitPGlobal(p *ir.Project) ([]byte, error) {
 
 	g.L("// 跨服务门面：业务通过 p.<Service> 调用其他服务，不直接 import services/*。")
 	g.L("//")
-	g.L("// 本包严禁 import services/* 或 gen/boot：实现由 gen/boot 在启动时注入。")
+	g.L("// 本包严禁 import services/* 或 gen/boot：实现由各服务 run.go 注入。")
 	g.L("")
+
+	// 方法签名来自 api.go 的 AST 扫描，可能引用 context / pb，
+	// 这里按需补上 import，避免生成出「undefined: context」。
+	needCtx, needPB := false, false
+	for _, f := range p.Facades {
+		if len(f.Methods) == 0 {
+			continue
+		}
+		for _, m := range f.Methods {
+			if strings.Contains(m.Params, "context.") || strings.Contains(m.Results, "context.") {
+				needCtx = true
+			}
+			if strings.Contains(m.Params, "pb.") || strings.Contains(m.Results, "pb.") {
+				needPB = true
+			}
+		}
+	}
+	if needCtx {
+		g.Use("context")
+	}
+	if needPB {
+		// 门面方法的 pb 别名固定为 pb：协议分组不同则无法共用一个 import。
+		for _, svc := range sortedService(p) {
+			g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
+			break
+		}
+	}
+
 	g.L("var (")
 	for _, f := range p.Facades {
+		if len(f.Methods) == 0 {
+			continue
+		}
 		g.L("\t// %s 是服务 %s 对外暴露的能力。", ir.GoIdent(f.Service), f.Service)
 		g.L("\t%s %sAPI", ir.GoIdent(f.Service), ir.GoIdent(f.Service))
 	}
@@ -65,6 +97,9 @@ func emitPGlobal(p *ir.Project) ([]byte, error) {
 	g.L("")
 
 	for _, f := range p.Facades {
+		if len(f.Methods) == 0 {
+			continue
+		}
 		id := ir.GoIdent(f.Service)
 		g.L("// %sAPI 是服务 %s 的对外接口。", id, f.Service)
 		g.L("type %sAPI interface {", id)
@@ -87,3 +122,9 @@ func emitPGlobal(p *ir.Project) ([]byte, error) {
 func goIdent(s string) string { return ir.GoIdent(s) }
 
 var _ = strings.TrimSpace
+
+// protoGroup 返回协议文件的分组名（目录名或文件 stem）。
+func protoGroup(protoPath string) string {
+	stem := strings.TrimSuffix(filepath.Base(protoPath), filepath.Ext(protoPath))
+	return stem
+}

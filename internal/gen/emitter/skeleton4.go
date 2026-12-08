@@ -131,6 +131,7 @@ func (e SkeletonEmitter) emitStorePkg(p *ir.Project, svc ir.Service) ([]byte, er
 // emitReqCtx 生成 services/<svc>/reqctx/reqctx.go。
 func emitReqCtx(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g := goFile("reqctx")
+	g.Use("context")
 	inter := g.Use("github.com/lucas-sw/prism/pkg/interaction")
 	st := g.Use(p.Module + "/services/" + svc.Name + "/store")
 
@@ -152,6 +153,13 @@ func emitReqCtx(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("// New 构造请求上下文。")
 	g.L("func New(c *%s.Context, st *%s.Store, to To) *ReqCtx {", inter, st)
 	g.L("\treturn &ReqCtx{Context: c, Store: st, To: to}")
+	g.L("}")
+	g.L("")
+	g.L("// NewBackground 构造没有入站连接的上下文（跨服务调用 public 方法时用）。")
+	g.L("//")
+	g.L("// 此时 ClientID 为空、Conn 为 nil：public 方法里不要做定向推送。")
+	g.L("func NewBackground(base context.Context, st *%s.Store) *ReqCtx {", st)
+	g.L("\treturn &ReqCtx{Context: &%s.Context{Base: base}, Store: st}", inter)
 	g.L("}")
 
 	// 每个服务的身份字段名不同（devicemac / term_id / sn ...），
@@ -462,22 +470,50 @@ func setPackage(src []byte, pkg string) []byte {
 // emitAPI 生成 services/<svc>/api.go：对外契约。
 func (e SkeletonEmitter) emitAPI(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g := goFile(svc.Name)
-	storePkg := g.Use(p.Module + "/services/" + svc.Name + "/store")
+	handlerPkg := g.Use(svc.Pkg(p.Module) + "/handler")
+	public := svc.PublicRoutes()
+	var pb, q string
+	if len(public) > 0 {
+		pb = g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
+		q = g.Use(svc.Pkg(p.Module) + "/reqctx")
+		g.Use("context")
+		for _, r := range public {
+			if d := r.Dir(); d != "" {
+				g.Use(svc.Pkg(p.Module) + "/handler/" + d)
+			}
+		}
+	}
+
 	g.L("// API 是服务 %s 对外暴露的能力（其他服务经 p.%s 调用）。", svc.Name, ir.GoIdent(svc.Name))
+	g.L("//")
+	g.L("// 由契约 public = true 的路由自动生成：每个 public 路由对应一个方法，")
+	g.L("// 直接委托给 handler 的同名业务方法。")
 	g.L("type API struct {")
-	g.L("\tStore *%s.Store", storePkg)
+	g.L("\th *%s.Handler", handlerPkg)
 	g.L("}")
 	g.L("")
 	g.L("// NewAPI 构造对外门面。")
-	g.L("func NewAPI(st *%s.Store) *API {", storePkg)
-	g.L("\tif st == nil {")
-	g.L("\t\tst = %s.New()", storePkg)
-	g.L("\t}")
-	g.L("\treturn &API{Store: st}")
-	g.L("}")
-	g.L("")
-	g.L("// Version 返回服务版本（示例方法：继续补充导出方法即可被 p.%s 调用）。", ir.GoIdent(svc.Name))
-	g.L("func (a *API) Version() string { return \"v1\" }")
+	g.L("func NewAPI(h *%s.Handler) *API { return &API{h: h} }", handlerPkg)
+
+	for _, r := range public {
+		// 分组路由的方法挂在子包 Service 上；API 层负责构造并调用。
+		recv := "a.h"
+		if d := r.Dir(); d != "" {
+			recv = ir.Snake(r.Group) + ".New(a.h.Store)"
+		}
+		g.L("")
+		g.L("// %s 由 public 路由生成：无入站连接，身份为空。", r.Name)
+		if r.Unary() {
+			g.L("func (a *API) %s(ctx context.Context, req *%s.%s) error {", r.Name, pb, ir.GoIdent(r.Req))
+			g.L("\treturn %s.%s(%s.NewBackground(ctx, a.h.Store), req)", recv, r.Name, q)
+			g.L("}")
+			continue
+		}
+		g.L("func (a *API) %s(ctx context.Context, req *%s.%s) (*%s.%s, error) {",
+			r.Name, pb, ir.GoIdent(r.Req), pb, ir.GoIdent(r.Resp))
+		g.L("\treturn %s.%s(%s.NewBackground(ctx, a.h.Store), req)", recv, r.Name, q)
+		g.L("}")
+	}
 	return g.Bytes()
 }
 

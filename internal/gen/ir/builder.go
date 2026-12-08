@@ -199,6 +199,7 @@ func normalizeRoute(path string, i int, raw RawRoute) (Route, error) {
 		Resp:       raw.Resp,
 		Bind:       raw.Bind,
 		BindMethod: raw.BindMethod,
+		Public:     raw.Public,
 		Group:      strings.TrimSuffix(strings.TrimSpace(raw.Group), "/"),
 	}
 	// 方法名与报文名严格 1:1：LoginReq → Login，不接受自定义。
@@ -311,6 +312,10 @@ func checkModelOptions(path string, i int, r Route, role Role) error {
 	if r.Trigger.Enabled() && r.From != role {
 		return fmt.Errorf("%s，由 %s 发起而本端角色是 %s -> Hint: trigger 必须写在本端发起的路由上",
 			where, r.From, role)
+	}
+	if r.Public && r.From == role {
+		return fmt.Errorf("%s，但 public 只能标在本端接收的路由上"+
+			" -> Hint: public 表示「其他服务可调用我的业务」，发起端路由没有可调用的处理方法", where)
 	}
 	if r.Resp == "" && r.HasResp {
 		return fmt.Errorf("%s，声明了 resp_cmd 却没有 resp -> Hint: 单向通知不放回包", where)

@@ -41,6 +41,17 @@ func (e SkeletonEmitter) Emit(p *ir.Project) ([]Artifact, error) {
 	return out, nil
 }
 
+// apiPolicy 决定 api.go 的落盘策略。
+//
+// 有 public 路由时它是纯生成物（public 方法随契约变），每次覆盖；
+// 否则交给业务手写，只在缺失时生成骨架。
+func apiPolicy(svc ir.Service) Policy {
+	if len(svc.PublicRoutes()) > 0 {
+		return Overwrite
+	}
+	return CreateIfMissing
+}
+
 // emitServiceTree 生成一个服务的四层骨架。
 func (e SkeletonEmitter) emitServiceTree(p *ir.Project, svc ir.Service) ([]Artifact, error) {
 	dir := "services/" + svc.Name
@@ -65,7 +76,7 @@ func (e SkeletonEmitter) emitServiceTree(p *ir.Project, svc ir.Service) ([]Artif
 	out := []Artifact{
 		{Path: dir + "/store/store.go", Content: store, Policy: CreateIfMissing},
 		{Path: dir + "/reqctx/reqctx.go", Content: reqctx, Policy: Overwrite},
-		{Path: dir + "/api.go", Content: api, Policy: CreateIfMissing},
+		{Path: dir + "/api.go", Content: api, Policy: apiPolicy(svc)},
 	}
 	out = append(out, hFiles...)
 	return out, nil
@@ -92,7 +103,7 @@ func (e SkeletonEmitter) emitService(p *ir.Project, svc ir.Service) ([]Artifact,
 	}
 	return []Artifact{
 		{Path: dir + "/handler.go", Content: handler, Policy: CreateIfMissing},
-		{Path: dir + "/api.go", Content: api, Policy: CreateIfMissing},
+		{Path: dir + "/api.go", Content: api, Policy: apiPolicy(svc)},
 		{Path: dir + "/logic.go", Content: logic, Policy: CreateIfMissing},
 		{Path: dir + "/store.go", Content: store, Policy: CreateIfMissing},
 	}, nil

@@ -109,6 +109,17 @@ func (s Service) BindRoute() (Route, bool) {
 	return Route{}, false
 }
 
+// PublicRoutes 返回声明了 public 的入站路由（可被其他服务调用）。
+func (s Service) PublicRoutes() []Route {
+	var out []Route
+	for _, r := range s.Routes {
+		if r.Public && r.From == s.Incoming() {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // TriggerRoutes 返回本端发起的全部定时路由。
 //
 // 每条都会生成独立任务，由调度器各自计时；
@@ -185,6 +196,8 @@ type Route struct {
 	Bind string
 	// BindMethod 覆盖 reqctx 上身份方法的名称；空则由字段名推导。
 	BindMethod string
+	// Public 为真时该路由生成对外 API，其他服务可经 p.<Svc> 调用。
+	Public bool
 	// Group 是业务分组，决定方法落在 handler/<group>/ 目录下；空表示平铺。
 	Group string
 	// Trigger 是发送时机，仅发起端有意义。
