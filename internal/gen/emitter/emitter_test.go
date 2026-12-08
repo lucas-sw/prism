@@ -376,3 +376,44 @@ func TestPublicAPI(t *testing.T) {
 		t.Fatalf("gen/p 应暴露 public 方法:\n%s", pg["gen/p/global.go"])
 	}
 }
+
+// TestProjectReadme 验证生成的 README 遵守「先怎么跑、再改哪里」的优先级。
+func TestProjectReadme(t *testing.T) {
+	srv := svc(ir.RoleServer, "cmd16")
+	srv.Routes = []ir.Route{route("Ping", ir.RoleClient, false, 0x01, 0x81)}
+	cli := svc(ir.RoleClient, "cmd16")
+	cli.Routes = []ir.Route{route("Ping", ir.RoleClient, false, 0x01, 0x81)}
+	p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{srv, cli}, Protos: []string{"/p/echo.proto"}}
+
+	files := emit(t, emitter.SkeletonEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
+	md, ok := files["README.md"]
+	if !ok {
+		t.Fatal("应生成 README.md")
+	}
+	text := string(md)
+
+	// 首屏必须先是定位与快速启动，而不是架构原理。
+	order := []string{"# demo", "## 快速启动", "## 开发指南", "## 核心配置", "## 运维与观测", "## 延伸阅读"}
+	last := -1
+	for _, h := range order {
+		i := strings.Index(text, h)
+		if i < 0 {
+			t.Fatalf("README 缺少 %q", h)
+		}
+		if i < last {
+			t.Fatalf("README 章节顺序不对：%q 出现在 %q 之前", h, order)
+		}
+		last = i
+	}
+	// 目录树/分层原理不应出现在正文前半段。
+	firstH2 := strings.Index(text, "## 快速启动")
+	if strings.Contains(text[:firstH2], "分层") || strings.Contains(text[:firstH2], "gen/pb") {
+		t.Fatal("首屏不应堆砌分层说明或完整目录树")
+	}
+	// 必须点到「改哪里」与业务示例。
+	for _, want := range []string{"services/echo_server/handler/", "prism gen", "go run ."} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("README 缺少 %q", want)
+		}
+	}
+}

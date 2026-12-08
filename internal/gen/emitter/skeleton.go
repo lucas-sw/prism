@@ -30,7 +30,13 @@ func (e SkeletonEmitter) descFor(svc ir.Service) *codec.ProtoDesc {
 
 // Emit 实现 Emitter。
 func (e SkeletonEmitter) Emit(p *ir.Project) ([]Artifact, error) {
-	var out []Artifact
+	out := []Artifact{}
+	// 项目 README 只首次生成：业务往往要补自己的部署说明。
+	if readme, err := emitProjectReadme(p); err != nil {
+		return nil, err
+	} else {
+		out = append(out, Artifact{Path: "README.md", Content: readme, Policy: CreateIfMissing})
+	}
 	for _, svc := range sortedService(p) {
 		files, err := e.emitServiceTree(p, svc)
 		if err != nil {
@@ -92,3 +98,123 @@ func prefixComma(args []string) string {
 
 // echoPair 是请求字段 → 响应同名字段。
 type echoPair struct{ req, resp string }
+
+// emitProjectReadme 生成项目 README.md。
+//
+// 写作约束：先说「怎么跑」「改哪里」，底层原理与完整目录树放最后。
+// 只首次生成，业务可自由补充部署与运维说明。
+func emitProjectReadme(p *ir.Project) ([]byte, error) {
+	var b strings.Builder
+	mod := moduleName(p.Module)
+
+	// ① 一句话定位
+	roles := map[string][]string{}
+	for _, svc := range sortedService(p) {
+		r := "服务端"
+		if svc.Role == ir.RoleClient {
+			r = "客户端"
+		}
+		roles[r] = append(roles[r], fmt.Sprintf("`%s`（%s://%s）", svc.Name, svc.Scheme, svc.Addr))
+	}
+	b.WriteString("# " + mod + "\n\n")
+	b.WriteString("基于 [prism](https://github.com/lucas-sw/prism) 生成的双端工程。")
+	b.WriteString("包含 " + itoa(len(p.Services)) + " 个服务：")
+	var roleParts []string
+	for _, r := range []string{"服务端", "客户端"} {
+		if list, ok := roles[r]; ok {
+			roleParts = append(roleParts, r+" "+strings.Join(list, "、"))
+		}
+	}
+	b.WriteString("\n\n" + strings.Join(roleParts, "；") + "。\n")
+
+	// ② 快速启动
+	b.WriteString(`
+## 快速启动
+
+**依赖**：Go 1.21+、` + "`protoc`" + ` 与 ` + "`protoc-gen-go`" + `（` + "`prism doctor`" + ` 可自检）。
+
+` + "```bash\n" + `prism gen      # 生成 gen/ 并按需补 services/ 骨架
+go mod tidy
+go run .       # 同时拉起全部服务
+` + "```\n" + `
+看到每个服务的 ` + "`banner`" + ` 与 ` + "`listen`" + `/` + "`dial`" + ` 日志即为启动成功；
+收发帧会以 ` + "`frame`" + ` 日志实时打印（含命令号、消息名、耗时、结果）。
+
+`)
+
+	// ③ 开发指南
+	b.WriteString(`## 开发指南：代码写在哪
+
+| 位置 | 作用 | 谁维护 |
+|---|---|---|
+`)
+	for _, svc := range sortedService(p) {
+		b.WriteString(fmt.Sprintf("| `services/%s/handler/<msg>.go` | %s 的业务方法（一报文一文件） | 你 |\n", svc.Name, svc.Name))
+	}
+	b.WriteString(`| ` + "`services/<svc>/handler/on_login.go`" + ` 等 | 生命周期：启动、登录、断线、应答 | 你 |
+| ` + "`services/<svc>/handler/internal/`" + ` | 自起子服务（登录后启动） | 你 |
+| ` + "`services/<svc>/api.go`" + ` | 对外门面（` + "`public`" + ` 路由自动生成） | 你或生成器 |
+| ` + "`services/<svc>/reqctx/reqctx.go`" + ` | 请求上下文与身份方法 | 生成器（勿改） |
+| ` + "`gen/**`" + ` | 编解码、注册表、启动编排 | 生成器（勿改，可随时删除重建） |
+| ` + "`proto/**`" + ` | 契约（消息 + 路由 + 端口） | 你 |
+
+最简接入：在 ` + "`services/<svc>/handler/`" + ` 下补方法体即可。
+
+` + "```go\n" + `// 已有文件，只改方法体
+func (h *Handler) Login(ctx *reqctx.ReqCtx, req *pb.LoginReq) (*pb.LoginAns, error) {
+    return &pb.LoginAns{Ok: true}, nil
+}
+` + "```\n" + `
+新增一条消息：改 ` + "`proto/`" + ` 里的 ` + "`[[route]]`" + ` 后重跑 ` + "`prism gen`" + `，
+会生成对应文件；已存在的文件永不覆盖。
+
+`)
+
+	// ④ 核心配置
+	b.WriteString(`## 核心配置
+
+契约文件：` + "`proto/<group>/<group>.<server|client>.toml`" + `。
+
+| 键 | 说明 |
+|---|---|
+| ` + "`listen` / `dial`" + ` | 端点与角色（二选一），如 ` + "`tcp://0.0.0.0:9000`" + ` |
+| ` + "`codec`" + ` | 线格式：` + "`cmd16`" + ` / ` + "`cmd32`" + ` / ` + "`envelope`" + ` |
+| ` + "`[[route]] from/req/resp`" + ` | 谁发起、请求与应答消息；省略 ` + "`resp`" + ` 即单向 |
+| ` + "`req_cmd` / `resp_cmd`" + ` | 命令号（` + "`envelope`" + ` 可省略） |
+| ` + "`group`" + ` | 业务分组 → ` + "`handler/<group>/`" + ` 目录 |
+| ` + "`[route.trigger]`" + ` | ` + "`login_after`" + `（登录后首包）+ ` + "`interval`" + `（周期），可叠加 |
+| ` + "`[cache]` / `[db]`" + ` | 服务级缓存与 SQLite；未启用则不生成代码 |
+
+其余键与默认值见框架文档《TOML 关键字参考》。
+
+`)
+
+	// ⑤ 运维与观测
+	b.WriteString(`## 运维与观测
+
+` + "```bash\ngo run .          # 前台运行（Ctrl-C 优雅退出）\n" + `go build -o app . && ./app &   # 后台运行
+` + "```\n\n" + `- 日志：stdout，结构化 ` + "`slog`" + `（` + "`banner`" + ` / ` + "`listen`" + ` / ` + "`online`" + ` / ` + "`frame`" + ` / ` + "`serve`" + `）
+- 退出信号：` + "`SIGINT` / `SIGTERM`" + `，框架按「停止收包 → 等待在途 → 停调度 → 关连接」有序关闭
+- 设备在线状态：` + "`online`" + ` / ` + "`offline`" + ` 日志；业务可在 ` + "`on_login.go`" + ` 自建健康检查
+
+`)
+
+	// ⑥ 延伸阅读
+	b.WriteString(`## 延伸阅读
+
+- ` + "`prism doc web`" + ` 打开内置文档（关键字、分层、使用手册）
+- 框架仓库：https://github.com/lucas-sw/prism
+`)
+	return []byte(b.String()), nil
+}
+
+// moduleName 取 module 路径最后一段作为项目名。
+func moduleName(module string) string {
+	if i := strings.LastIndex(module, "/"); i >= 0 {
+		return module[i+1:]
+	}
+	return module
+}
+
+// itoa 避免为一行格式化引入 strconv。
+func itoa(n int) string { return fmt.Sprintf("%d", n) }
