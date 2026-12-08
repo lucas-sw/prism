@@ -51,7 +51,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        # prism init 会把 go.mod 的 require 指向最近一次发布，需要完整 tag 信息。
 
       # 只定义下限：1.21 是最低要求，更高版本同样必须通过。
       - uses: actions/setup-go@v5
@@ -64,39 +63,50 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y protobuf-compiler
 
-      - name: Install protoc-gen-go
-        run: go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.31.0
-
       - name: Build tools
         run: |
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.31.0
           go build -o .bin/prism ./cmd/prism
-          echo "$PWD/.bin" >> "$GITHUB_PATH"
+          # go install 落在 $(go env GOPATH)/bin，不能假定 runner 默认在 PATH 里。
+          echo "$GITHUB_WORKSPACE/.bin" >> "$GITHUB_PATH"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
-      # 走一遍真实用户路径：init → gen → gen → build。
-      # 之前这里引用 example/ 目录，但示例早在 v0.2.0 就删了（见 CHANGELOG），
+      - name: Check toolchain
+        run: |
+          set -euxo pipefail
+          go version
+          go env GOPROXY GOFLAGS
+          protoc --version
+          command -v protoc-gen-go
+          "$GITHUB_WORKSPACE/.bin/prism" version
+
+      # 走一遍真实用户路径：init → gen → gen → build → check。
+      # 旧版这里引用 example/ 目录，但示例在 v0.2.0 就删了（见 CHANGELOG），
       # 于是 job 一直是红的。改成现场脚手架，覆盖同样的事还多测了 init。
       - name: Scaffold smoke test
         run: |
-          set -euo pipefail
+          set -euxo pipefail
+          prism="$GITHUB_WORKSPACE/.bin/prism"
           work="$(mktemp -d)"
           cd "$work"
-          prism init demo -m example.com/demo
+          "$prism" init demo -m example.com/demo
           cd demo
-          prism gen
-          prism gen
+          "$prism" gen
+          "$prism" gen
           go build ./...
-          prism check
+          "$prism" check
 
       - name: Verify generation is reproducible
         run: |
-          set -euo pipefail
+          set -euxo pipefail
+          prism="$GITHUB_WORKSPACE/.bin/prism"
           work="$(mktemp -d)"
           cd "$work"
-          prism init demo -m example.com/demo
+          "$prism" init demo -m example.com/demo
           cd demo
-          prism gen >/dev/null
+          "$prism" gen >/dev/null
           cp -a "$work/demo" "$work/before"
-          prism gen >/dev/null
+          "$prism" gen >/dev/null
           # .pb.go 顶部 "// protoc / // protoc-gen-go" banner 随工具链版本变化，
           # 与生成逻辑无关；忽略它，避免因 protoc 版本不同而误报。
           diff -r -I'^//[[:space:]]*protoc' "$work/before" "$work/demo" \
