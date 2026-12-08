@@ -379,9 +379,12 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("\tif err := rt.Start(ctx); err != nil {")
 	g.L("\t\treturn fmt.Errorf(%s, err)", quote("start "+svc.Name+": %w"))
 	g.L("\t}")
-	if _, hasBind := svc.BindRoute(); len(svc.TriggerRoutes()) > 0 && !(svc.Role == ir.RoleClient && hasBind) {
-		// 没有登录流程的客户端：连上就开始计时；
-		// 有登录流程的客户端等 LoginAns，由 onReply 触发 Resume。
+	if _, hasBind := svc.BindRoute(); svc.Role == ir.RoleClient && !hasBind {
+		// 没有登录流程的客户端：拨号成功即视为「身份已确立」，
+		// 在这里触发 OnLogin 并放开定时任务。
+		g.L("\trt.Scheduler().Resume()")
+		g.L("\timpl.OnLogin(ctx, rt.ClientID(), rt.Sender())")
+	} else if len(svc.TriggerRoutes()) > 0 && !(svc.Role == ir.RoleClient && hasBind) {
 		g.L("\trt.Scheduler().Resume()")
 	}
 	g.L("\tdefer func() {")

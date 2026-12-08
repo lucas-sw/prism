@@ -326,6 +326,13 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 			b.L("// OnLogin 在本端身份确立后回调，每次登录/重连各一次。")
 			b.L("//")
 			b.L("// 自起子服务在这里启动，保证「登录后」才开始发送；断线在 OnOffline 收尾。")
+			b.L("//")
+			b.L("// 接法（internal/example 是现成骨架）：")
+			b.L("//")
+			b.L("//\tif h.example == nil {")
+			b.L("//\t\th.example = example.New(out)")
+			b.L("//\t}")
+			b.L("//\th.example.Start(ctx)")
 			b.L("func (h *Handler) OnLogin(ctx context.Context, clientID string, out Outbound) {}")
 		}},
 		{"on_offline.go", func(b *goFileBuilder) {
@@ -422,7 +429,104 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 	}
 	out = append(out, Artifact{Path: dir + "/wire.go", Content: wsrc, Policy: CreateIfMissing})
 
-	// ⑥ internal/：自起子服务的落点，空目录也要入库。
+	// ⑥ internal/：自起子服务的落点。
+	//
+	// 生成两样东西：
+	//   - sender.go：最小出站接口（handler 在 OnLogin 里把 Outbound 传进来）；
+	//   - example/：骨架子服务，Start/Stop 由 OnLogin / OnOffline 调用。
+	// 再放一个 .gitkeep，保证目录无论怎么删都还在。
+	internalPkg := svc.Pkg(p.Module) + "/handler/internal"
+	senderSrc := []byte(`// Package internal 是自起子服务的落点。
+//
+// 这里的服务由 handler 在登录后启动、断线时停止，
+// 只依赖下面这个最小接口，不依赖 assembly、也不依赖 p 包。
+package internal
+
+import (
+	"context"
+
+	"google.golang.org/protobuf/proto"
+)
+
+// Sender 是自起子服务需要的最小出站能力。
+//
+// handler 层在 OnLogin(ctx, clientID, out) 里拿到的 Outbound 与它签名一致，
+// 直接传进来即可。
+type Sender interface {
+	// Send 发一条单向报文。
+	Send(ctx context.Context, cmd uint32, req proto.Message) error
+	// Call 发一条请求并等待应答写入 resp。
+	Call(ctx context.Context, cmd uint32, req, resp proto.Message) error
+}
+`)
+	out = append(out, Artifact{Path: dir + "/internal/sender.go", Content: senderSrc, Policy: CreateIfMissing})
+
+	exampleSrc := []byte(`// Package example 是自起子服务骨架。
+//
+// 复制这个目录改成你的业务子服务（如 downloader、scanner），
+// 然后在 OnLogin 里 New + Start、在 OnOffline 里 Stop。
+package example
+
+import (
+	"context"
+	"log/slog"
+	"sync"
+
+	"` + internalPkg + `"
+)
+
+// Service 是一个随登录启动、随断线停止的后台服务。
+type Service struct {
+	send ` + `internal.Sender
+
+	mu     sync.Mutex
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// New 注入出站能力。
+func New(s ` + `internal.Sender) *Service { return &Service{send: s} }
+
+// Start 在 OnLogin 里调用：登录成功后开始工作。
+func (s *Service) Start(parent context.Context) {
+	ctx, cancel := context.WithCancel(parent)
+
+	s.mu.Lock()
+	s.cancel = cancel
+	s.done = make(chan struct{})
+	done := s.done
+	s.mu.Unlock()
+
+	go func() {
+		defer close(done)
+		s.run(ctx)
+	}()
+}
+
+// Stop 在 OnOffline 里调用：断线或重登前停止。
+func (s *Service) Stop() {
+	s.mu.Lock()
+	cancel, done := s.cancel, s.done
+	s.cancel, s.done = nil, nil
+	s.mu.Unlock()
+
+	if cancel == nil {
+		return
+	}
+	cancel()
+	if done != nil {
+		<-done
+	}
+}
+
+// run 是骨架：换成你的循环（扫描、拉包、上报……）。
+func (s *Service) run(ctx context.Context) {
+	slog.Info("example subservice started")
+	<-ctx.Done() // 骨架：这里写 for { select { case <-ctx.Done(): return ... } }
+	slog.Info("example subservice stopped")
+}
+`)
+	out = append(out, Artifact{Path: dir + "/internal/example/example.go", Content: exampleSrc, Policy: CreateIfMissing})
 	out = append(out, Artifact{Path: dir + "/internal/.gitkeep", Content: []byte(""), Policy: CreateIfMissing})
 
 	return out, nil

@@ -213,13 +213,13 @@ timeout   = "5s"
 codec     = "cmd16"
 proto     = "echo.proto"
 
+# 方法名与报文名 1:1：PingReq → Ping
 [[route]]
 from     = "client"
 req      = "PingReq"
 resp     = "PingAns"
 req_cmd  = 0x01
 resp_cmd = 0x81
-name     = "Ping"
 `
 }
 
@@ -233,13 +233,15 @@ timeout   = "5s"
 codec     = "cmd16"
 proto     = "echo.proto"
 
+# 每 2s 发一次 Ping
 [[route]]
 from     = "client"
 req      = "PingReq"
 resp     = "PingAns"
 req_cmd  = 0x01
 resp_cmd = 0x81
-name     = "Ping"
+
+[route.trigger]
 interval = "2s"
 `
 }
