@@ -84,7 +84,7 @@ explain_go_install_failure() {
     dim "    → git 认证失败（仓库可能为私有）。确认凭据可用，或改用 HTTPS + token："
     dim "        git config --global url.\"https://<token>@github.com/\".insteadOf git@github.com:"
   elif has "$log" 'i/o timeout|connection refused|no such host|TLS handshake|proxyconnect|dial tcp|sum.golang.org'; then
-    dim "    → 网络无法访问 Go proxy / sumdb，这是内网环境最常见的原因。配置可用的模块代理后重试："
+    dim "    → 网络无法访问 Go proxy / sumdb，这是受限网络环境最常见的原因。配置可用的模块代理后重试："
     dim "        go env -w GOPROXY=<你的模块代理>,direct"
     dim "        curl -fsSL https://raw.githubusercontent.com/lucas-sw/prism/main/scripts/install.sh | bash"
   else

@@ -1,7 +1,7 @@
 # 更新日志
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
-模块路径 `github.com/lucas-sw/prism`，托管于内网 GitLab。
+模块路径 `github.com/lucas-sw/prism`，托管于 GitHub。
 
 ## [v0.2.1] - 2026-12-08
 
@@ -259,7 +259,7 @@ protocol/group/
 
 - `prism init` / `prism add` / `prism gen` / `prism check` / `prism doctor` 基础命令
 - `prism proxy`：指定 prism 自身模块来源（本地目录 / 模块代理）
-  - 默认走 GitHub，内网可指向本地源码，`init` 自动写入 `replace`
+  - 默认走 GitHub，也可指向本地源码，`init` 自动写入 `replace`
 - `prism doc web`：内置文档服务，文档通过 `go:embed` 打包进二进制
   - `prism doc export <目录>` 导出静态站点
   - 自带极简 Markdown 渲染，零第三方依赖
