@@ -173,6 +173,16 @@ func (s *Scheduler) Resume() {
 	s.paused = false
 	for _, e := range s.entries {
 		e.loginAt = now
+		// 重新登录也是登录：声明了 login_after 的任务重新等待延迟。
+		if loginDelayOf(e.task) > 0 {
+			e.fired = false
+		}
+		// 打断在途计时，让本轮重新按「登录时刻」评估，
+		// 否则重新登录后要等完上一个 interval 才响应。
+		select {
+		case e.reset <- struct{}{}:
+		default:
+		}
 	}
 	s.mu.Unlock()
 }
@@ -262,8 +272,18 @@ func (s *Scheduler) loop(name string, stop <-chan struct{}) {
 			if !enabled {
 				continue
 			}
+			// 到点后用最新状态重新判定：本轮等待期间可能发生了重新登录。
+			s.mu.Lock()
+			loginAt = e.loginAt
+			fired = e.fired
+			s.mu.Unlock()
+			if wait2 := loginDelayOf(e.task); wait2 > 0 && !fired {
+				if loginAt.IsZero() || time.Since(loginAt) < wait2 {
+					continue
+				}
+			}
 			if blocked {
-				continue // 还没到该发的时刻
+				continue
 			}
 			c := NewContext(context.Background(), nil, "", 0, 0, nil)
 			_ = s.runTask(e.task, c)

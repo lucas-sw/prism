@@ -1,6 +1,7 @@
 package interaction_test
 
 import (
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,13 +15,33 @@ type loginTask struct {
 	every      time.Duration
 	loginAfter time.Duration
 	n          int64
+	mu         sync.Mutex
+	at         []time.Time
 }
 
-func (f *loginTask) Name() string                   { return f.name }
-func (f *loginTask) Interval() time.Duration        { return f.every }
-func (f *loginTask) LoginDelay() time.Duration      { return f.loginAfter }
-func (f *loginTask) Run(*interaction.Context) error { atomic.AddInt64(&f.n, 1); return nil }
-func (f *loginTask) got() int64                     { return atomic.LoadInt64(&f.n) }
+func (f *loginTask) Name() string              { return f.name }
+func (f *loginTask) Interval() time.Duration   { return f.every }
+func (f *loginTask) LoginDelay() time.Duration { return f.loginAfter }
+func (f *loginTask) Run(*interaction.Context) error {
+	atomic.AddInt64(&f.n, 1)
+	f.mu.Lock()
+	f.at = append(f.at, time.Now())
+	f.mu.Unlock()
+	return nil
+}
+
+// since 返回 after 之后第一次发送距 after 的间隔；没有则 ok=false。
+func (f *loginTask) firstAfter(after time.Time) (time.Duration, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, ts := range f.at {
+		if ts.After(after) {
+			return ts.Sub(after), true
+		}
+	}
+	return 0, false
+}
+func (f *loginTask) got() int64 { return atomic.LoadInt64(&f.n) }
 
 // TestLoginAfterDelaysFirstFire 验证 login_after 语义：
 //
@@ -68,5 +89,34 @@ func TestOneShotTaskStopsAfterFirstFire(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	if got := task.got(); got != 1 {
 		t.Fatalf("一次性任务应只发 1 次，实际 %d 次", got)
+	}
+}
+
+// TestReLoginWaitsAgain 验证「重新登录也是登录」：
+//
+//	每次 Resume（登录/重连）后，login_after 都要重新等待。
+func TestReLoginWaitsAgain(t *testing.T) {
+	s := interaction.NewScheduler()
+	task := &loginTask{name: "hb", every: 50 * time.Millisecond, loginAfter: 200 * time.Millisecond}
+	if err := s.Add(task); err != nil {
+		t.Fatal(err)
+	}
+	s.Start()
+	defer s.Stop()
+
+	s.Resume()
+	time.Sleep(350 * time.Millisecond)
+
+	// 重新登录：之后第一包必须等满 login_after。
+	relogin := time.Now()
+	s.Resume()
+	time.Sleep(400 * time.Millisecond)
+
+	gap, ok := task.firstAfter(relogin)
+	if !ok {
+		t.Fatal("重新登录后应恢复发送")
+	}
+	if gap < 180*time.Millisecond {
+		t.Fatalf("重新登录后第一包应等满 login_after(200ms)，实际 %v", gap)
 	}
 }
