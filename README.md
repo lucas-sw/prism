@@ -63,15 +63,23 @@ enabled = true
 dsn     = "data/device.db"
 
 [[route]]
-handler  = "session"             # 归属文件：handler/session.go；不写则 default
+group    = "session"             # 业务分组 → handler/session/login.go
 from     = "client"
-req      = "LoginReq"
+req      = "LoginReq"            # 方法名固定 = Login（与报文 1:1）
 resp     = "LoginAns"            # 省略 resp 即单向通知，不回包
 req_cmd  = 0x01
 resp_cmd = 0x81
-name     = "Login"
 bind     = "mac"                 # 身份字段；reqctx 生成 ToMac()
-interval = "2s"                  # 周期发送（仅发起端）
+public   = true                  # 可选：生成 API，其他服务经 p.<Svc> 调用
+
+[[route]]
+from  = "client"
+req   = "HeartbeatReq"
+req_cmd = 0x02
+
+[route.trigger]                  # 发送时机：两个属性可叠加
+login_after = "5s"               # 登录成功后 5s 首包
+interval    = "30s"              # 之后每 30s 一次
 ```
 
 每个键的类型、默认值、校验规则和对应产物，见 [TOML 关键字参考](docs/TOML.md)。
@@ -84,20 +92,27 @@ gen/pb/<group>/                消息代码 + 命令号常量（生成）
 gen/p/                         p.Log 与跨服务门面 p.<Service>（生成）
 gen/boot/<service>/            编解码装配、启停编排、周期任务（生成）
 services/<service>/            手写，只首次生成骨架
-├── api.go                     对外契约（其他服务经 p.<Service> 调用）
-├── reqctx/reqctx.go           请求上下文：interaction.Context + Store + To + 身份方法（覆盖）
+├── api.go                     对外契约（有 public 路由时自动生成）
+├── reqctx/reqctx.go           请求上下文：Context + Store + To + 身份方法（覆盖）
 ├── store/store.go             服务独占的 cache / db（首次生成，之后你改）
 └── handler/
-    ├── z_handler.go           统一注册实现：Handlers() 分发表（每次覆盖）
-    ├── lifecycle.go           OnStart / OnStop / OnOnline / OnOffline
-    ├── <file>.go              业务方法，按契约 handler 键拆分
-    └── default.go             未写 handler 键的路由
+    ├── handler.go             结构体 + New + Outbound（手写，可加字段）
+    ├── z_handler.go           注册表 + 定向查找（每次覆盖）
+    ├── wire.go                构造期注入接缝
+    ├── on_start.go             生命周期钩子：一个函数一个文件
+    ├── on_stop.go
+    ├── on_login.go
+    ├── on_offline.go
+    ├── on_reply.go
+    ├── login.go                未分组报文：方法在 Handler 上
+    ├── <group>/<msg>.go        分组报文：子包 Service
+    └── internal/               自起子服务（sender.go + example/ + .gitkeep）
 main.go                        入口，只调用 boot.MustRun(ctx)
 ```
 
 ## 四种业务模型
 
-模型由「谁发起」×「要不要回」决定，与 `interval` 正交：
+模型由「谁发起」×「要不要回」决定，与 `trigger` 正交：
 
 | 模型 | 触发 | handler 签名 |
 |---|---|---|
@@ -106,7 +121,7 @@ main.go                        入口，只调用 boot.MustRun(ctx)
 `recv-send` | 对端发来、要回 | `(ctx, req) (*pb.Ans, error)` |
 `recv-only` | 对端发来、不回 | `(ctx, req) error` |
 
-`interval` 只能挂在发起端（`send-recv` / `send-only`）；一个服务可以挂任意多条，各自计时。
+`trigger` 只能挂在发起端（`send-recv` / `send-only`）：`login_after` 管首包时机、`interval` 管节奏，两者可叠加；不写 `interval` 即只发一次。
 
 ```go
 // recv-send
@@ -115,6 +130,55 @@ func (h *Handler) Login(ctx *reqctx.ReqCtx, req *pb.LoginReq) (*pb.LoginAns, err
 func (h *Handler) OnPush(ctx *reqctx.ReqCtx, req *pb.PushNotify) error
 // 本端发出的结果统一在这里收
 func (h *Handler) OnReply(cmd uint32, resp proto.Message, err error)
+```
+
+## public：把业务暴露给其他服务
+
+```toml
+[[route]]
+group  = "ota"
+public = true
+from   = "client"
+req    = "CheckOTAReq"
+resp   = "CheckOTAAns"
+req_cmd  = 0x02
+resp_cmd = 0x82
+```
+
+生成 `services/<svc>/api.go`（每次覆盖）：
+
+```go
+func (a *API) CheckOTA(ctx context.Context, req *pb.CheckOTAReq) (*pb.CheckOTAAns, error) {
+    return a.h.CheckOTA(reqctx.NewBackground(ctx, a.h.Store), req)
+}
+```
+
+其他服务或自起子服务直接调用：
+
+```go
+ans, err := p.Srv.CheckOTA(ctx, &pb.CheckOTAReq{Version: "1.0.0"})
+```
+
+跨服务调用没有入站连接：`ClientID` 为空、`Conn` 为 nil，不要在其中做定向推送。
+
+## 自起子服务（handler/internal）
+
+```
+handler/internal/
+├── sender.go            最小出站接口 Sender（Send / Call）
+├── example/example.go   骨架：New(sender) / Start(ctx) / Stop()
+└── .gitkeep
+```
+
+在 `on_login.go` 里接线（模板自带注释）：
+
+```go
+func (h *Handler) OnLogin(ctx context.Context, clientID string, out Outbound) {
+    if h.example == nil {
+        h.example = example.New(out)   // out 满足 internal.Sender
+    }
+    h.example.Start(ctx)
+}
 ```
 
 ## 业务里能拿到什么
