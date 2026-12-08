@@ -208,7 +208,7 @@ func (e SkeletonEmitter) emitLogic(p *ir.Project, svc ir.Service) ([]byte, error
 		g.L("// %s 处理 %s。", r.Name, r.Req)
 		g.L("func (l *Logic) %s(ctx context.Context, req *%s.%s) (*%s.%s, error) {", r.Name, pb, r.Req, pb, r.Resp)
 		g.L("\t_ = req")
-		g.L("\tout := &%s.%s{}", pb, r.Resp)
+		g.L("\tout := &%s.%s{}", pb, ir.GoIdent(r.Resp))
 		g.L("\treturn out, nil")
 		g.L("}")
 		g.L("")

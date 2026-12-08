@@ -263,13 +263,13 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 		for _, r := range incoming {
 			g.L("\t\t{")
 			g.L("\t\t\tCmd: %s.Cmd%s,", pb, ir.GoIdent(r.Name))
-			g.L("\t\t\tNew: func() proto.Message { return &%s.%s{} },", pb, r.Req)
+			g.L("\t\t\tNew: func() proto.Message { return &%s.%s{} },", pb, ir.GoIdent(r.Req))
 			g.L("\t\t\tHandle: func(c *%s.Context, m proto.Message) error {", inter)
 			g.L("\t\t\t\tctx := %s.New(c, h.Store, %s.To(h.lookup))", q, q)
 			if r.Unary() {
-				g.L("\t\t\t\treturn h.%s(ctx, m.(*%s.%s))", r.Name, pb, r.Req)
+				g.L("\t\t\t\treturn h.%s(ctx, m.(*%s.%s))", r.Name, pb, ir.GoIdent(r.Req))
 			} else {
-				g.L("\t\t\t\tres, err := h.%s(ctx, m.(*%s.%s))", r.Name, pb, r.Req)
+				g.L("\t\t\t\tres, err := h.%s(ctx, m.(*%s.%s))", r.Name, pb, ir.GoIdent(r.Req))
 				g.L("\t\t\t\tc.Resp = res")
 				g.L("\t\t\t\treturn err")
 			}
@@ -370,14 +370,14 @@ func handlerMethods(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc, routes
 	for _, r := range routes {
 		if r.Model(svc.Role) == ir.ModelRecvOnly {
 			fmt.Fprintf(&b, "// %s 处理 %s（骨架：在此写业务）。\n", r.Name, r.Req)
-			fmt.Fprintf(&b, "func (h *Handler) %s(ctx *reqctx.ReqCtx, req *pb.%s) error {\n", r.Name, r.Req)
+			fmt.Fprintf(&b, "func (h *Handler) %s(ctx *reqctx.ReqCtx, req *pb.%s) error {\n", r.Name, ir.GoIdent(r.Req))
 			fmt.Fprintf(&b, "\t_ = ctx\n\t_ = req\n\treturn nil\n}\n\n")
 			continue
 		}
 		fmt.Fprintf(&b, "// %s 处理 %s（骨架：在此写业务，数据访问用 ctx.Store）。\n", r.Name, r.Req)
-		fmt.Fprintf(&b, "func (h *Handler) %s(ctx *reqctx.ReqCtx, req *pb.%s) (*pb.%s, error) {\n", r.Name, r.Req, r.Resp)
+		fmt.Fprintf(&b, "func (h *Handler) %s(ctx *reqctx.ReqCtx, req *pb.%s) (*pb.%s, error) {\n", r.Name, ir.GoIdent(r.Req), ir.GoIdent(r.Resp))
 		fmt.Fprintf(&b, "\t_ = ctx\n\t_ = req\n")
-		fmt.Fprintf(&b, "\tout := &pb.%s{}\n", r.Resp)
+		fmt.Fprintf(&b, "\tout := &pb.%s{}\n", ir.GoIdent(r.Resp))
 		fmt.Fprintf(&b, "\treturn out, nil\n}\n\n")
 	}
 	return b.String()

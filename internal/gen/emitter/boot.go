@@ -62,7 +62,7 @@ func (e BootEmitter) emitService(p *ir.Project, svc ir.Service) ([]Artifact, err
 
 	// ② bind.go：登录绑定（仅声明了 bind 的服务）。
 	if svc.HasBind() {
-		bindFile, err := emitBind(p, svc)
+		bindFile, err := emitBind(p, svc, e.descFor(svc))
 		if err != nil {
 			return nil, err
 		}
@@ -128,12 +128,12 @@ func (e BootEmitter) emitCodecFile(p *ir.Project, svc ir.Service) ([]byte, error
 		if r.HasCmd && !seenMsg[fmt.Sprintf("0x%02X", r.Cmd)] {
 			seenMsg[fmt.Sprintf("0x%02X", r.Cmd)] = true
 			g.L("\tcase 0x%02X:", r.Cmd)
-			g.L("\t\treturn &%s.%s{}", pb, r.Req)
+			g.L("\t\treturn &%s.%s{}", pb, ir.GoIdent(r.Req))
 		}
 		if r.HasResp && !seenMsg[fmt.Sprintf("0x%02X", r.RespCmd)] {
 			seenMsg[fmt.Sprintf("0x%02X", r.RespCmd)] = true
 			g.L("\tcase 0x%02X:", r.RespCmd)
-			g.L("\t\treturn &%s.%s{}", pb, r.Resp)
+			g.L("\t\treturn &%s.%s{}", pb, ir.GoIdent(r.Resp))
 		}
 	}
 	g.L("\t}")
@@ -164,8 +164,16 @@ func (e BootEmitter) emitCodecFile(p *ir.Project, svc ir.Service) ([]byte, error
 }
 
 // emitBind 生成 bind.go：登录身份提取。
-func emitBind(p *ir.Project, svc ir.Service) ([]byte, error) {
-	r, _ := svc.BindRoute()
+func emitBind(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc) ([]byte, error) {
+	r, ok := svc.BindRoute()
+	if !ok {
+		return nil, fmt.Errorf("[bind] %s: 未声明 bind 路由", svc.Name)
+	}
+	// 生成前必须确认 bind 字段存在且为 string：否则会产出
+	// req.GetXxx() 无法编译的代码，报错也要等到 go build 才暴露。
+	if err := checkBindField(desc, svc, r); err != nil {
+		return nil, err
+	}
 	g := goFile("boot")
 	pb := g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
 	g.Use("google.golang.org/protobuf/proto")
@@ -175,7 +183,7 @@ func emitBind(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("")
 	g.L("// LoginKey 从登录请求 %s 中提取连接身份（字段 %s）。", r.Req, r.Bind)
 	g.L("func LoginKey(m proto.Message) string {")
-	g.L("\treq, ok := m.(*%s.%s)", pb, r.Req)
+	g.L("\treq, ok := m.(*%s.%s)", pb, ir.GoIdent(r.Req))
 	g.L("\tif !ok {")
 	g.L("\t\treturn \"\"")
 	g.L("\t}")
@@ -183,6 +191,27 @@ func emitBind(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("}")
 
 	return g.Bytes()
+}
+
+// checkBindField 校验 bind 指向的字段存在且为 string。
+func checkBindField(desc *codec.ProtoDesc, svc ir.Service, r ir.Route) error {
+	if desc == nil {
+		return nil // 无描述符时跳过（由 codec 层另行校验）
+	}
+	m, ok := desc.Messages[r.Req]
+	if !ok {
+		return fmt.Errorf("[bind] 登录消息 %q 不存在 -> Hint: 检查 [[route]] req", r.Req)
+	}
+	f, ok := m.Field(r.Bind)
+	if !ok {
+		return fmt.Errorf("[bind] 登录消息 %s 没有字段 %q -> Hint: bind 必须指向 %s 里的字段",
+			r.Req, r.Bind, r.Req)
+	}
+	if !strings.EqualFold(f.Type, "string") {
+		return fmt.Errorf("[bind] bind 字段 %s.%s 的类型是 %s，必须是 string -> Hint: 身份要能当 ClientID",
+			r.Req, r.Bind, strings.ToLower(f.Type))
+	}
+	return nil
 }
 
 // emitRun 生成 run.go：装配与启停。
@@ -290,7 +319,7 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 			g.L("\t\t{")
 			g.L("\t\t\tLabel: %s, Cmd: %s.Cmd%s, Every: %d,", quote(r.Name), pb, ir.GoIdent(r.Name), int64(r.Interval))
 			g.L("\t\t\tBuild: func() proto.Message {")
-			g.L("\t\t\t\treq := &%s.%s{", pb, r.Req)
+			g.L("\t\t\t\treq := &%s.%s{", pb, ir.GoIdent(r.Req))
 			for _, f := range stringFields(e.descFor(svc), r.Req) {
 				if r.Bind != "" && strings.EqualFold(f, r.Bind) {
 					// 身份来自运行时（可用 SetClientID 改），不写死进契约。
@@ -306,7 +335,7 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 			g.L("\t\t\t\treturn req")
 			g.L("\t\t\t},")
 			if !r.Unary() {
-				g.L("\t\t\tNewResp: func() proto.Message { return &%s.%s{} },", pb, r.Resp)
+				g.L("\t\t\tNewResp: func() proto.Message { return &%s.%s{} },", pb, ir.GoIdent(r.Resp))
 			}
 			g.L("\t\t},")
 		}
@@ -527,17 +556,17 @@ func (e BootEmitter) emitEnvelope(p *ir.Project, svc ir.Service) ([]byte, bool, 
 	g.L("")
 	g.L("// Decode 把整帧解成 Envelope。")
 	g.L("func (envelopeCodec) Decode(frame []byte) (%s.Envelope, error) {", sess)
-	g.L("\tpkt := &%s.%s{}", pb, msg)
+	g.L("\tpkt := &%s.%s{}", pb, ir.GoIdent(msg))
 	g.L("\tif err := proto.Unmarshal(frame, pkt); err != nil {")
 	g.L("\t\treturn %s.Envelope{}, err", sess)
 	g.L("\t}")
 	g.L("\tenv := %s.Envelope{ReqID: uint32(pkt.GetSeq()), Raw: pkt}", sess)
 	g.L("\tswitch body := pkt.Body.(type) {")
 	for _, b := range branches {
-		g.L("\tcase *%s.%s_%s:", pb, msg, ir.GoIdent(b.msg))
+		g.L("\tcase *%s.%s_%s:", pb, ir.GoIdent(msg), ir.GoIdent(b.field))
 		g.L("\t\tenv.Cmd = 0x%02X", b.number)
-		g.L("\t\tenv.Body.Msg = body.%s", ir.GoIdent(b.msg))
-		g.L("\t\tif raw, err := proto.Marshal(body.%s); err == nil {", ir.GoIdent(b.msg))
+		g.L("\t\tenv.Body.Msg = body.%s", ir.GoIdent(b.field))
+		g.L("\t\tif raw, err := proto.Marshal(body.%s); err == nil {", ir.GoIdent(b.field))
 		g.L("\t\t\tenv.Body.Raw = raw")
 		g.L("\t\t}")
 		if reply[b.msg] {
@@ -552,15 +581,15 @@ func (e BootEmitter) emitEnvelope(p *ir.Project, svc ir.Service) ([]byte, bool, 
 	g.L("")
 	g.L("// Encode 把 Envelope 编回整帧。")
 	g.L("func (envelopeCodec) Encode(env %s.Envelope) ([]byte, error) {", sess)
-	g.L("\tpkt := &%s.%s{Seq: uint64(env.ReqID)}", pb, msg)
+	g.L("\tpkt := &%s.%s{Seq: uint64(env.ReqID)}", pb, ir.GoIdent(msg))
 	g.L("\tmsg := envelopeMessage(env)")
 	g.L("\tif msg == nil {")
 	g.L("\t\treturn nil, fmt.Errorf(\"envelope: unknown cmd 0x%%02X\", env.Cmd)")
 	g.L("\t}")
 	g.L("\tswitch m := msg.(type) {")
 	for _, b := range branches {
-		g.L("\tcase *%s.%s:", pb, b.msg)
-		g.L("\t\tpkt.Body = &%s.%s_%s{%s: m}", pb, msg, ir.GoIdent(b.msg), ir.GoIdent(b.msg))
+		g.L("\tcase *%s.%s:", pb, ir.GoIdent(b.msg))
+		g.L("\t\tpkt.Body = &%s.%s_%s{%s: m}", pb, ir.GoIdent(msg), ir.GoIdent(b.field), ir.GoIdent(b.field))
 	}
 	g.L("\tdefault:")
 	g.L("\t\treturn nil, fmt.Errorf(\"envelope: 无法编码 %%T\", msg)")
