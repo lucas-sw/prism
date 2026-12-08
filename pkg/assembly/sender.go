@@ -3,6 +3,7 @@ package assembly
 import (
 	"context"
 
+	"github.com/lucas-sw/prism/pkg/interaction"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -12,14 +13,9 @@ import (
 // 关心命令号与消息：internal/ 下的自研模块因此不必持有 *assembly.Runtime，
 // 也不会因为拿不到 Conn 而写出 nil 判断。
 //
-// 客户端用自身连接；服务端应改用 PeerConn + Egress（按设备定向），
-// 这里的 Sender 面向「单连接」的客户端场景。
-type Sender interface {
-	// Send 发一条单向帧，不等应答。
-	Send(ctx context.Context, cmd uint32, req proto.Message) error
-	// Call 发一条请求并等待应答写入 resp。
-	Call(ctx context.Context, cmd uint32, req, resp proto.Message) error
-}
+// 客户端用自身连接；服务端请改用 Router()（按设备定向或广播），
+// 这里的 Sender 面向「单连接」的客户端场景——服务端调用会一直返回 ErrOffline。
+type Sender = interaction.Sender
 
 // Sender 返回绑定本端连接的发送器，进程内创建一次即可长期复用。
 //

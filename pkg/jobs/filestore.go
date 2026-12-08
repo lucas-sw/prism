@@ -39,29 +39,40 @@ func NewFileStore(dir string) (*FileStore, error) {
 
 // Load 实现 interaction.JobStore。
 func (s *FileStore) Load(ctx context.Context) ([]interaction.Job, error) {
-	entries, err := os.ReadDir(s.dir)
-	if err != nil {
-		return nil, err
+	jobs, _, err := s.LoadWithStats(ctx)
+	return jobs, err
+}
+
+// LoadWithStats 在 Load 的基础上返回被跳过的文件数。
+//
+// 跳过的含义：读取失败或 JSON 损坏。这类文件不能阻塞其它任务，
+// 但完全静默会掩盖磁盘问题，因此单独暴露计数供调用方记日志。
+func (s *FileStore) LoadWithStats(ctx context.Context) (jobs []interaction.Job, skipped int, err error) {
+	entries, derr := os.ReadDir(s.dir)
+	if derr != nil {
+		return nil, 0, derr
 	}
-	out := make([]interaction.Job, 0, len(entries))
+	jobs = make([]interaction.Job, 0, len(entries))
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
-		if err := ctx.Err(); err != nil {
-			return out, err
+		if cerr := ctx.Err(); cerr != nil {
+			return jobs, skipped, cerr
 		}
 		raw, rerr := os.ReadFile(filepath.Join(s.dir, e.Name()))
 		if rerr != nil {
-			continue // 文件被并发删除：跳过
+			skipped++
+			continue // 文件被并发删除
 		}
 		var j interaction.Job
 		if uerr := json.Unmarshal(raw, &j); uerr != nil {
+			skipped++
 			continue // 损坏文件不阻塞其它任务
 		}
-		out = append(out, j)
+		jobs = append(jobs, j)
 	}
-	return out, nil
+	return jobs, skipped, nil
 }
 
 // Save 实现 interaction.JobStore：先写 .tmp 再 rename，保证原子。
@@ -75,12 +86,16 @@ func (s *FileStore) Save(_ context.Context, j interaction.Job) error {
 	}
 	final := s.path(j.ID)
 	tmp := final + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+	if err := writeFileSync(tmp, raw); err != nil {
 		return fmt.Errorf("[jobs:file] 写临时文件失败: %w", err)
 	}
 	if err := os.Rename(tmp, final); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("[jobs:file] 落盘任务 %s 失败: %w", j.ID, err)
+	}
+	// rename 是原子的，但目录项本身也要落盘，否则掉电后可能看不到新文件。
+	if err := syncDir(s.dir); err != nil {
+		return fmt.Errorf("[jobs:file] 同步目录失败: %w", err)
 	}
 	return nil
 }
@@ -92,6 +107,33 @@ func (s *FileStore) Delete(_ context.Context, id string) error {
 		return err
 	}
 	return nil
+}
+
+// writeFileSync 写文件并 fsync，保证内容是落盘的。
+func writeFileSync(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// syncDir 同步目录项（rename 之后调用）。
+func syncDir(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
 }
 
 // path 把任务 ID 映射成文件名（ID 里可能有 / 等字符）。

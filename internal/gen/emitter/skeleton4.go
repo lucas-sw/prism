@@ -196,8 +196,10 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 	hf := goFile("handler")
 	storePkg := hf.Use(svc.Pkg(p.Module) + "/store")
 	hinter := hf.Use("github.com/lucas-sw/prism/pkg/interaction")
-	hf.Use("context")
-	hf.Use("google.golang.org/protobuf/proto")
+	if svc.Role != ir.RoleServer {
+		hf.Use("context")
+		hf.Use("google.golang.org/protobuf/proto")
+	}
 
 	hf.L("// Handler 承载本服务的全部业务方法（一个报文一个文件）。")
 	hf.L("//")
@@ -214,12 +216,19 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 	hf.L("//")
 	hf.L("// 只有本服务能看到它：其他服务要拿就得 import 本包，")
 	hf.L("// 而 services 之间互相 import 是红线。")
-	hf.L("type Outbound interface {")
-	hf.L("\t// Send 发一条单向报文。")
-	hf.L("\tSend(ctx context.Context, cmd uint32, req proto.Message) error")
-	hf.L("\t// Call 发一条请求并等待应答写入 resp。")
-	hf.L("\tCall(ctx context.Context, cmd uint32, req, resp proto.Message) error")
-	hf.L("}")
+	if svc.Role == ir.RoleServer {
+		hf.L("//")
+		hf.L("// 服务端面对 N 台设备，必须显式选择目标，因此是 Router 而不是 Sender。")
+		hf.L("// 形状直接复用 interaction.Router，保证与 assembly.Router() 可赋值。")
+		hf.L("type Outbound = %s.Router", hinter)
+	} else {
+		hf.L("type Outbound interface {")
+		hf.L("\t// Send 发一条单向报文。")
+		hf.L("\tSend(ctx context.Context, cmd uint32, req proto.Message) error")
+		hf.L("\t// Call 发一条请求并等待应答写入 resp。")
+		hf.L("\tCall(ctx context.Context, cmd uint32, req, resp proto.Message) error")
+		hf.L("}")
+	}
 	hf.L("")
 	hf.L("// New 构造入站层并装配依赖。")
 	hf.L("func New() *Handler {")
@@ -329,10 +338,15 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 			b.L("//")
 			b.L("// 接法（internal/example 是现成骨架）：")
 			b.L("//")
-			b.L("//\tif h.example == nil {")
-			b.L("//\t\th.example = example.New(out)")
-			b.L("//\t}")
-			b.L("//\th.example.Start(ctx)")
+			if svc.Role == ir.RoleServer {
+				b.L("//\t// 服务端 out 是 Router：先选定设备再取 Sender。")
+				b.L("//\tout.To(clientID)")
+			} else {
+				b.L("//\tif h.example == nil {")
+				b.L("//\t\th.example = example.New(out)")
+				b.L("//\t}")
+				b.L("//\th.example.Start(ctx)")
+			}
 			b.L("func (h *Handler) OnLogin(ctx context.Context, clientID string, out Outbound) {}")
 		}},
 		{"on_offline.go", func(b *goFileBuilder) {

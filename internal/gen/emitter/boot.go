@@ -279,9 +279,15 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("\t}")
 	// 登录成功统一走 OnLogin：客户端（收到 LoginAns）与服务端（设备 bind）都触发。
 	g.L("\t// 登录成功后把出站能力交给业务；子服务在这里启动。")
-	g.L("\tbp.OnOnline = func(clientID string) {")
-	g.L("\t\timpl.OnLogin(ctx, clientID, rt.Sender())")
-	g.L("\t}")
+	if svc.Role == ir.RoleServer {
+		g.L("\tbp.OnOnline = func(clientID string) {")
+		g.L("\t\timpl.OnLogin(ctx, clientID, rt.Router())")
+		g.L("\t}")
+	} else {
+		g.L("\tbp.OnOnline = func(clientID string) {")
+		g.L("\t\timpl.OnLogin(ctx, clientID, rt.Sender())")
+		g.L("\t}")
+	}
 	g.L("\tbp.OnOffline = func(clientID string) {")
 	g.L("\t\timpl.OnOffline(clientID)")
 	g.L("\t}")

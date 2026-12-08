@@ -292,3 +292,31 @@ func TestLayerOrderIsStrictlyBottomUp(t *testing.T) {
 		}
 	}
 }
+
+// TestJobsIsIsolated 红线：pkg/jobs 是任务持久化实现，只允许依赖 pkg/interaction。
+func TestJobsIsIsolated(t *testing.T) {
+	forbidden := []string{
+		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
+		mod + "/pkg/assembly", mod + "/cmd/", mod + "/archtest",
+	}
+	deps := depsOf(t, mod+"/pkg/jobs")
+	for _, bad := range forbidden {
+		for dep := range deps {
+			if dep == bad || strings.HasPrefix(dep, bad) {
+				t.Fatalf("pkg/jobs 依赖了 %s", dep)
+			}
+		}
+	}
+}
+
+// TestFrameworkDoesNotDependOnJobs 红线：任务持久化是可选组件，框架层不得反向依赖。
+func TestFrameworkDoesNotDependOnJobs(t *testing.T) {
+	for _, pkg := range []string{
+		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
+		mod + "/pkg/interaction", mod + "/pkg/assembly", mod + "/cmd/prism",
+	} {
+		if depsOf(t, pkg)[mod+"/pkg/jobs"] {
+			t.Fatalf("%s 反向依赖了 pkg/jobs", pkg)
+		}
+	}
+}

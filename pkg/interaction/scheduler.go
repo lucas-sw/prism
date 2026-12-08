@@ -173,15 +173,16 @@ func (s *Scheduler) Resume() {
 	s.paused = false
 	for _, e := range s.entries {
 		e.loginAt = now
-		// 重新登录也是登录：声明了 login_after 的任务重新等待延迟。
+		// 只有声明了 login_after 的任务才需要「重新等待」：
+		// 纯周期任务的重登不应该打乱它的相位。
 		if loginDelayOf(e.task) > 0 {
 			e.fired = false
-		}
-		// 打断在途计时，让本轮重新按「登录时刻」评估，
-		// 否则重新登录后要等完上一个 interval 才响应。
-		select {
-		case e.reset <- struct{}{}:
-		default:
+			// 打断在途计时，让本轮重新按登录时刻评估，
+			// 否则重登后要等完上一个 interval 才响应。
+			select {
+			case e.reset <- struct{}{}:
+			default:
+			}
 		}
 	}
 	s.mu.Unlock()

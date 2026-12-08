@@ -2,6 +2,7 @@ package assembly
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -510,13 +511,30 @@ func (r *Runtime) Start(ctx context.Context) error {
 }
 
 func (r *Runtime) onLogin(p *session.Peer, device string) {
-	r.sched.Resume()
+	// 调度器的恢复语义按角色区分：
+	//   - 客户端：每次登录/重连都是新的调度起点（login_after 依赖它）；
+	//   - 服务端：只有第一次设备登录负责解除暂停；后续设备登录不能再
+	//     Resume，否则会不断重置服务端自己的周期任务计时，设备一多就永不触发。
+	if r.cfg.Service.Role == "client" {
+		r.sched.Resume()
+	} else if r.sched.Paused() {
+		r.sched.Resume()
+	}
 	r.log.Info("online", "client_id", device)
 	if r.bp.OnOnline != nil {
 		r.bp.OnOnline(device)
 	}
 	// 登录成功后再扫一次：这次带上身份，能激活需要下发的任务。
-	_, _, _ = r.TryResumeJobs(context.Background(), device)
+	//
+	// 必须异步：Load 要读盘，跑在 serve 热路径上会阻塞该连接的消息处理；
+	// 服务端还会按设备逐次触发，同步执行会放大成 I/O 风暴。
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, _, err := r.TryResumeJobs(ctx, device); err != nil && !errors.Is(err, interaction.ErrResumeInFlight) {
+			r.log.Warn("job resume failed", "err", err, "client_id", device)
+		}
+	}()
 }
 
 func (r *Runtime) onDisconnect(p *session.Peer) {

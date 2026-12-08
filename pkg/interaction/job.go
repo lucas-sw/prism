@@ -80,12 +80,17 @@ func NewJobRunner(store JobStore, handlers ...JobHandler) (*JobRunner, error) {
 	return r, nil
 }
 
+// ErrResumeInFlight 表示上一次扫描还没结束。
+//
+// 调用方应把它当成「本次跳过」而不是「没有任务」，最好记一条日志。
+var ErrResumeInFlight = fmt.Errorf("[job] 上一次任务扫描尚未结束 -> Hint: 稍后重试，或等待其完成")
+
 // TryResume 扫描一次持久化任务并逐条尝试激活。
 //
 // 调用时机由框架决定：进程启动后一次、登录/重连成功后一次。
 // 返回已结束与仍在进行的条数，便于日志与验收。
 //
-// 并发安全：重复调用会被合并（上一次还没扫完时直接返回）。
+// 并发安全：上一次还没扫完时返回 ErrResumeInFlight，不静默丢弃。
 func (r *JobRunner) TryResume(ctx context.Context, owner string) (done, pending int, err error) {
 	if r == nil {
 		return 0, 0, nil
@@ -93,7 +98,7 @@ func (r *JobRunner) TryResume(ctx context.Context, owner string) (done, pending 
 	r.mu.Lock()
 	if r.resuming {
 		r.mu.Unlock()
-		return 0, 0, nil
+		return 0, 0, ErrResumeInFlight
 	}
 	r.resuming = true
 	r.mu.Unlock()
