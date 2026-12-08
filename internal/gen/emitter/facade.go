@@ -58,9 +58,10 @@ func emitPGlobal(p *ir.Project) ([]byte, error) {
 	g.L("// 本包严禁 import services/* 或 gen/boot：实现由各服务 run.go 注入。")
 	g.L("")
 
-	// 方法签名来自 api.go 的 AST 扫描，可能引用 context / pb，
-	// 这里按需补上 import，避免生成出「undefined: context」。
-	needCtx, needPB := false, false
+	// 方法签名来自 api.go 的 AST 扫描，可能引用 context / pb。
+	// 一个工程可以有多个协议分组，所以 pb 必须按门面所属服务分别起别名。
+	needCtx := false
+	pbAlias := map[string]string{} // facade service → 别名
 	for _, f := range p.Facades {
 		if len(f.Methods) == 0 {
 			continue
@@ -69,20 +70,19 @@ func emitPGlobal(p *ir.Project) ([]byte, error) {
 			if strings.Contains(m.Params, "context.") || strings.Contains(m.Results, "context.") {
 				needCtx = true
 			}
-			if strings.Contains(m.Params, "pb.") || strings.Contains(m.Results, "pb.") {
-				needPB = true
-			}
+		}
+		if !facadeUsesPB(f) {
+			continue
+		}
+		if svc, ok := serviceByName(p, f.Service); ok {
+			group := protoGroup(svc.Proto)
+			alias := "pb" + ir.GoIdent(group)
+			pbAlias[f.Service] = alias
+			g.UseAs(ProtoPkgModule(p, svc.Proto), alias)
 		}
 	}
 	if needCtx {
 		g.Use("context")
-	}
-	if needPB {
-		// 门面方法的 pb 别名固定为 pb：协议分组不同则无法共用一个 import。
-		for _, svc := range sortedService(p) {
-			g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
-			break
-		}
 	}
 
 	g.L("var (")
@@ -103,14 +103,19 @@ func emitPGlobal(p *ir.Project) ([]byte, error) {
 		id := ir.GoIdent(f.Service)
 		g.L("// %sAPI 是服务 %s 的对外接口。", id, f.Service)
 		g.L("type %sAPI interface {", id)
+		alias := pbAlias[f.Service]
 		for _, m := range f.Methods {
+			params, results := m.Params, m.Results
+			if alias != "" && alias != "pb" {
+				params = strings.ReplaceAll(params, "pb.", alias+".")
+				results = strings.ReplaceAll(results, "pb.", alias+".")
+			}
 			// 多返回值必须加括号：renderFields 产出 "string, bool"，
 			// 直接拼进接口会变成 "M() string, bool" 而语法非法。
-			res := m.Results
-			if strings.Contains(res, ",") {
-				res = "(" + res + ")"
+			if strings.Contains(results, ",") {
+				results = "(" + results + ")"
 			}
-			g.L("\t%s(%s) %s", m.Name, m.Params, res)
+			g.L("\t%s(%s) %s", m.Name, params, results)
 		}
 		g.L("}")
 		g.L("")
@@ -127,4 +132,24 @@ var _ = strings.TrimSpace
 func protoGroup(protoPath string) string {
 	stem := strings.TrimSuffix(filepath.Base(protoPath), filepath.Ext(protoPath))
 	return stem
+}
+
+// serviceByName 按名字查服务。
+func serviceByName(p *ir.Project, name string) (ir.Service, bool) {
+	for _, svc := range p.Services {
+		if svc.Name == name {
+			return svc, true
+		}
+	}
+	return ir.Service{}, false
+}
+
+// facadeUsesPB 报告门面方法是否引用 pb 类型。
+func facadeUsesPB(f ir.Facade) bool {
+	for _, m := range f.Methods {
+		if strings.Contains(m.Params, "pb.") || strings.Contains(m.Results, "pb.") {
+			return true
+		}
+	}
+	return false
 }

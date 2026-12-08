@@ -257,11 +257,3 @@ interval    = "10s"              # 之后每 10 秒一次
 
 同一份 `.proto`，两端各写一份 TOML。**两端的命令号必须自己对齐**：框架按各自
 TOML 生成各自的命令号表，不做跨服务交叉校验，写错了要到运行时才会暴露。
-
-## 9. `prism.toml`（运行时配置，V1 已不需要）
-
-框架里还留着 `pkg/assembly` 的 `prism.toml` 运行时配置（`[service]` / `[protocol]` /
-`[log]` / `[ui]` / `[cache]` / `[db]`），但 **V1 生成的工程不再读取它**：
-`gen/boot/<name>/run.go` 直接在 Go 代码里构造 `assembly.Config`。
-
-只有手工用 `assembly.Build` 装配、不跑 `prism gen` 的场景才需要它。新工程请忽略这一节。

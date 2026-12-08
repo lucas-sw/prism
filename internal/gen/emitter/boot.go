@@ -313,6 +313,7 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 			g.L("\t\tif cmd == %s.Cmd%s && err == nil {", pb, ir.GoIdent(bind.Name))
 			g.L("\t\t\trt.Scheduler().Resume() // 登录成功，定时任务从这里开始计时")
 			g.L("\t\t\timpl.OnLogin(ctx, rt.ClientID(), rt.Sender())")
+			g.L("\t\t\tgo func() { _, _, _ = rt.TryResumeJobs(ctx, rt.ClientID()) }()")
 			g.L("\t\t}")
 		}
 		g.L("\t\timpl.OnReply(cmd, resp, err)")

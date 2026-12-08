@@ -511,16 +511,21 @@ func (r *Runtime) Start(ctx context.Context) error {
 }
 
 func (r *Runtime) onLogin(p *session.Peer, device string) {
-	// 调度器的恢复语义按角色区分：
-	//   - 客户端：每次登录/重连都是新的调度起点（login_after 依赖它）；
-	//   - 服务端：只有第一次设备登录负责解除暂停；后续设备登录不能再
-	//     Resume，否则会不断重置服务端自己的周期任务计时，设备一多就永不触发。
+	r.log.Info("online", "client_id", device)
+
 	if r.cfg.Service.Role == "client" {
-		r.sched.Resume()
-	} else if r.sched.Paused() {
+		// 客户端「连接建立」不等于「登录成功」：
+		// 有登录路由时，真正的身份确立发生在收到 LoginAns，
+		// 由生成的 onReply 里 Resume + OnLogin（避免重复触发与提前计时）。
+		// 没有登录路由的客户端，生成器在 Start 之后自己触发一次。
+		return
+	}
+
+	// 服务端：首次设备登录解除调度暂停；后续设备登录不能再 Resume，
+	// 否则会不断重置服务端自己的周期任务计时，设备一多就永不触发。
+	if r.sched.Paused() {
 		r.sched.Resume()
 	}
-	r.log.Info("online", "client_id", device)
 	if r.bp.OnOnline != nil {
 		r.bp.OnOnline(device)
 	}

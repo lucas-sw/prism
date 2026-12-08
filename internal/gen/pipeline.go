@@ -110,6 +110,17 @@ func (p *Pipeline) emitOne(proj *ir.Project, e emitter.Emitter) ([]emitter.Artif
 
 // resolveCmds 让驱动回填命令号。
 func (p *Pipeline) resolveCmds(proj *ir.Project) error {
+	// 命令号常量按「协议分组」生成：同一份 .proto 下的服务必须共用一种 codec，
+	// 否则同一个消息会推导出两个命令号，后写的会静默覆盖前面的常量。
+	groupCodec := map[string]string{}
+	for _, svc := range proj.Services {
+		g := stem(svc.Proto)
+		if prev, ok := groupCodec[g]; ok && prev != svc.Codec.Type {
+			return fmt.Errorf("[codec] 协议分组 %q 同时被 %s 与 %s 以不同线格式使用 -> Hint: 把两种线格式拆成两个 .proto 分组",
+				g, prev, svc.Codec.Type)
+		}
+		groupCodec[g] = svc.Codec.Type
+	}
 	for i := range proj.Services {
 		svc := &proj.Services[i]
 		d, err := codec.Lookup(svc.Codec.Type)

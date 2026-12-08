@@ -372,7 +372,7 @@ func TestPublicAPI(t *testing.T) {
 		{Name: "Ping", Params: "ctx context.Context, req *pb.PingReq", Results: "*pb.PingAns, error"},
 	}}}
 	pg := emit(t, emitter.FacadeEmitter{}, p)
-	if !strings.Contains(pg["gen/p/global.go"], "Ping(ctx context.Context, req *pb.PingReq) (*pb.PingAns, error)") {
+	if !strings.Contains(pg["gen/p/global.go"], "Ping(ctx context.Context, req *pbEcho.PingReq) (*pbEcho.PingAns, error)") {
 		t.Fatalf("gen/p 应暴露 public 方法:\n%s", pg["gen/p/global.go"])
 	}
 }
