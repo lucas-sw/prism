@@ -178,6 +178,38 @@ func TestDBIsIsolated(t *testing.T) {
 	}
 }
 
+// TestFileProxyIsIsolated 红线：pkg/fileproxy 是纯基础设施，只依赖标准库。
+func TestFileProxyIsIsolated(t *testing.T) {
+	forbidden := []string{
+		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
+		mod + "/pkg/interaction", mod + "/pkg/assembly",
+		mod + "/pkg/cache", mod + "/pkg/db",
+		mod + "/cmd/", mod + "/archtest",
+		"google.golang.org/protobuf",
+	}
+	deps := depsOf(t, mod+"/pkg/fileproxy")
+	for _, bad := range forbidden {
+		for dep := range deps {
+			if dep == bad || strings.HasPrefix(dep, bad) {
+				t.Fatalf("pkg/fileproxy 依赖了 %s", dep)
+			}
+		}
+	}
+}
+
+// TestFrameworkDoesNotDependOnFileProxy 红线：文件代理是可选组件，框架层不得反向依赖。
+func TestFrameworkDoesNotDependOnFileProxy(t *testing.T) {
+	for _, pkg := range []string{
+		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
+		mod + "/pkg/interaction", mod + "/pkg/assembly", mod + "/cmd/prism",
+	} {
+		deps := depsOf(t, pkg)
+		if deps[mod+"/pkg/fileproxy"] {
+			t.Fatalf("%s 反向依赖了 pkg/fileproxy", pkg)
+		}
+	}
+}
+
 // TestFrameworkDoesNotDependOnDB 红线：数据层是可选组件，框架层不得反向依赖。
 func TestFrameworkDoesNotDependOnDB(t *testing.T) {
 	for _, pkg := range []string{
@@ -197,6 +229,7 @@ func TestCoreStackDoesNotImportOptionalOrAssembly(t *testing.T) {
 	forbidden := []string{
 		mod + "/pkg/cache",
 		mod + "/pkg/db",
+		mod + "/pkg/fileproxy",
 		mod + "/pkg/assembly",
 		mod + "/cmd/prism",
 	}
@@ -223,7 +256,7 @@ func TestOptionalInfraHasNoReverseCoupling(t *testing.T) {
 		mod + "/pkg/interaction", mod + "/pkg/assembly",
 		mod + "/cmd/prism", mod + "/internal/gen",
 	}
-	for _, infra := range []string{mod + "/pkg/cache", mod + "/pkg/db"} {
+	for _, infra := range []string{mod + "/pkg/cache", mod + "/pkg/db", mod + "/pkg/fileproxy"} {
 		deps := depsOf(t, infra)
 		for _, bad := range core {
 			if deps[bad] {
