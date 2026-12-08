@@ -3,6 +3,58 @@
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 模块路径 `github.com/lucas-sw/prism`，托管于 GitHub。
 
+## [Unreleased]
+
+### 破坏性变更：契约简化
+
+- 删除路由键 `name`：方法名固定为 `req` 去掉 `Req` 后缀（`CheckOTAReq` → `CheckOTA`），与报文 1:1
+- 删除路由键 `handler`，统一为 `group`：方法落 `handler/<group>/<msg>.go`；不写则平铺
+- 删除路由级 `interval`，改为 `[route.trigger]` 子表：
+  `login_after`（登录后延迟首包）+ `interval`（周期），两者可叠加；删除 `delay`
+- `trigger` 只能挂在发起端；接收端声明直接报错
+- 新增路由键 `public`：生成 `api.go`，其他服务经 `p.<Svc>` 调用；只能标在接收端
+
+### 生成物：一函数一文件
+
+```
+services/<svc>/
+├── api.go                    public 路由生成（否则手写）
+├── reqctx/reqctx.go          生成，覆盖
+├── store/store.go            首次生成
+└── handler/
+    ├── handler.go            结构体 + New + Outbound（首次生成）
+    ├── z_handler.go          注册表（覆盖）
+    ├── wire.go               NewWith 接缝
+    ├── on_start.go … on_reply.go   生命周期钩子，一函数一文件
+    ├── login.go              未分组报文：方法在 Handler 上
+    ├── <group>/<msg>.go      分组报文：子包 Service
+    └── internal/             自起子服务（sender.go + example/ + .gitkeep）
+```
+
+`lifecycle.go` 取消；方法名与文件名均由报文名推导。
+
+### 运行时
+
+- `OnLogin(ctx, clientID, out)` 统一两端钩子，每次登录/重连各一次
+- `out` 按角色分化：客户端是 `interaction.Sender`，服务端是 `interaction.Router`（`To` / `Broadcast`）
+  ——服务端此前注入的 `rt.Sender()` 恒返 `ErrOffline`
+- 客户端不再把「连接建立」当「登录成功」：有登录路由时在收到 `LoginAns` 后
+  `Resume` + `OnLogin`，`login_after` 从此刻计时
+- 服务端每台设备登录不再重置全局调度计时（`Resume` 只在仍暂停时调用一次）
+
+### 可持久化任务
+
+- `pkg/interaction`：`Job` / `JobStore` / `JobHandler` / `JobRunner.TryResume`
+- `pkg/jobs`：文件实现（`.tmp + rename`，补 fsync 与目录同步；损坏文件计数）
+- 框架在「启动完成」与「登录成功」各扫一次；`ErrResumeInFlight` 不再静默丢弃
+
+### 校验
+
+- 同一协议分组混用不同 `codec` 时生成期报错（否则命令号常量互相覆盖）
+- `gen/p` 支持多协议分组（门面按服务所属分组起 pb 别名）
+- `bind` 指向不存在/非 string 字段时生成期报错
+- `archtest` 新增 `pkg/jobs` 双向隔离红线
+
 ## [v0.2.2] - 2026-12-08
 
 装配层解耦：出站能力不再是「先 Build 再打补丁」。

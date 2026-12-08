@@ -30,15 +30,24 @@ demo/
 │   ├── <group>.client.toml    dial   → 客户端
 │   └── <group>.spec.toml      可选：纯契约，供上面两份 use 复用
 ├── gen/                       ⚙️ 全自动生成，可随时删除重建
-│   ├── pb/                    .pb.go + 命令号常量 + NewMessage
-│   ├── p/                     门面：p.Log / p.Cache / p.DB / p.<Service>
-│   └── boot/<service>/        codec.go / bind.go / task.go / envelope.go / run.go
-├── services/<service>/        ★ 你维护：handler.go / api.go / logic.go / store.go
-├── main.go                    入口：注入组件并拉起全部服务
+│   ├── pb/<group>/            .pb.go + 命令号常量
+│   ├── p/                     跨服务门面：p.Log / p.<Service>
+│   └── boot/<service>/        codec.go / bind.go / envelope.go / run.go
+├── services/<service>/        ★ 你维护：业务实现
+│   ├── api.go                 public 路由生成；否则手写对外门面
+│   ├── reqctx/reqctx.go       请求上下文（生成，覆盖）
+│   ├── store/store.go         cache / db（首次生成）
+│   └── handler/
+│       ├── handler.go         结构体 + New + Outbound（首次生成）
+│       ├── z_handler.go       注册表（生成，覆盖）
+│       ├── on_*.go            生命周期钩子（首次生成）
+│       ├── <group>/<msg>.go   业务方法（一报文一文件）
+│       └── internal/          自起子服务
+├── main.go                    入口：调用 boot.MustRun(ctx)
 └── go.mod
 ```
 
-**所有权**：`gen/` 下全部会被重写；`services/` 与 `proto/` 只在缺失时创建，**永不覆盖**。
+**所有权**：`gen/` 下全部会被重写；`services/` 与 `proto/` 只在缺失时创建，**永不覆盖**（`reqctx`、`z_handler` 例外，它们随契约覆盖）。
 
 ## 3. 契约关键字
 
@@ -104,9 +113,12 @@ interval    = "10s"        # 之后每 10s 一次
 
 默认骨架是**空实现**：契约写完、`gen` 完就能跑通收发，先让链路通，再填业务。
 
+方法名固定为报文名去掉 `Req`（`PingReq` → `Ping`），一报文一个文件：
+
 ```go
-// services/echo_server/logic.go —— 生成的默认实现
-func (l *Logic) Ping(ctx context.Context, req *pb.PingReq) (*pb.PingAns, error) {
+// services/echo_server/handler/ping.go —— 生成的骨架
+func (h *Handler) Ping(ctx *reqctx.ReqCtx, req *pb.PingReq) (*pb.PingAns, error) {
+    _ = ctx
     _ = req
     out := &pb.PingAns{}
     return out, nil
@@ -116,16 +128,23 @@ func (l *Logic) Ping(ctx context.Context, req *pb.PingReq) (*pb.PingAns, error) 
 填业务时只改方法体：
 
 ```go
-func (l *Logic) Ping(ctx context.Context, req *pb.PingReq) (*pb.PingAns, error) {
+func (h *Handler) Ping(ctx *reqctx.ReqCtx, req *pb.PingReq) (*pb.PingAns, error) {
     out := &pb.PingAns{Seq: req.GetSeq(), Msg: "echo: " + req.GetMsg()}
     return out, nil
 }
 ```
 
-- `handler.go` — 协议接入（`interaction.Handler`），已生成，一般不动
-- `logic.go` — 业务实现
-- `api.go` — 对外门面，其他服务通过 `p.<Service>` 调用它的导出方法
-- `store.go` — 数据访问
+各文件职责：
+
+| 文件 | 职责 | 谁维护 |
+|---|---|---|
+`handler/handler.go` | Handler 结构体、`New()`、`Outbound` 接口 | 你（可加字段） |
+`handler/z_handler.go` | 命令号注册表、`SetTo` / `SetLookup` | 生成（覆盖） |
+`handler/on_login.go` 等 | 生命周期：启动、登录、断线、应答 | 你 |
+`handler/<group>/<msg>.go` | 业务方法，`group` 决定目录 | 你 |
+`handler/internal/` | 自起子服务（sender.go + example/） | 你 |
+`reqctx/reqctx.go` | 请求上下文 + 身份方法 `ToXxx()` | 生成（覆盖） |
+`api.go` | 对外门面；有 `public` 路由时由生成器产出 | 生成或你 |
 
 ## 5. 跨服务调用
 

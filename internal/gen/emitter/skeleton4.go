@@ -9,17 +9,20 @@ import (
 	"github.com/lucas-sw/prism/internal/gen/ir"
 )
 
-// 本文件生成 V1 的四层服务骨架：
+// 本文件生成服务的四层骨架：
 //
 //	services/<svc>/
-//	├── api.go              package <svc>   对外契约（其他服务经 p.<Service> 调用）
-//	├── reqctx/reqctx.go    package reqctx  请求上下文：内嵌 interaction.Context + Store
-//	├── store/store.go      package store   服务独占的 cache / db
-//	├── service/service.go  package service 业务层（普通参数，不碰 proto）
-//	└── handler/handler.go  package handler 协议入站层（按契约 file 键拆文件）
+//	├── api.go                    package <svc>    对外契约（public 路由生成，经 p.<Service> 调用）
+//	├── reqctx/reqctx.go          package reqctx   请求上下文：interaction.Context + Store + To + 身份方法
+//	├── store/store.go            package store    服务独占的 cache / db
+//	└── handler/                  package handler  协议入站层
+//	    ├── handler.go            结构体 + New + Outbound（手写）
+//	    ├── z_handler.go          注册表 + 定向查找（每次覆盖）
+//	    ├── on_*.go               生命周期钩子（一函数一文件）
+//	    ├── <group>/<msg>.go      业务方法（一报文一文件，group 建子包）
+//	    └── internal/             自起子服务
 //
-// 依赖方向：store ← service ← handler；reqctx 依赖 store；
-// api 依赖 service。没有反向依赖，也没有环。
+// 依赖方向：store ← handler ← internal；reqctx 依赖 store；api 依赖 handler。没有环。
 
 // emitStorePkg 生成 services/<svc>/store/store.go。
 func (e SkeletonEmitter) emitStorePkg(p *ir.Project, svc ir.Service) ([]byte, error) {
