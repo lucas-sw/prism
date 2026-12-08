@@ -15,7 +15,7 @@ import (
 )
 
 // 文档由 github.com/lucas-sw/prism/docs 包嵌入二进制：
-// prism doc web 不依赖源码目录，内网离线可用。
+// prism doc web 不依赖源码目录，无网络也可用。
 var docsFS = docs.FS
 
 // defaultDocAddr 是 prism doc web 的默认监听地址。
@@ -150,10 +150,11 @@ func cmdDocExport(dir string) int {
 //
 // 顺序即导航顺序：先上手，再概念，最后参考。
 func docPages() []docPage {
-	// V1 文档收敛为一篇主手册：关键字、目录、线格式与常见问题都在其中，
-	// 避免多篇文档互相漂移。
+	// V1 文档收敛为三篇：上手 → 能力 → 关键字参考。
+	// 参考篇单独放，避免 USAGE 越写越像字典。
 	return []docPage{
 		{"USAGE.md", "使用手册"},
+		{"TOML.md", "TOML 关键字参考"},
 		{"CAPABILITIES.md", "能力梳理"},
 	}
 }

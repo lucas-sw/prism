@@ -1,0 +1,52 @@
+name: Docs
+
+# 把 docs/*.md 渲染成静态站点并发布到 GitHub Pages。
+#
+# 站点内容与 `prism doc web` 完全同源：都走 cmd/prism 的内置渲染器，
+# 因此本地看到的排版/导航与线上一致，不需要额外的前端构建链。
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Pages 发布需要的最小权限：读仓库、写 Pages、拿 OIDC token。
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# 同一时刻只允许一个发布任务，避免并发部署互相覆盖。
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+          cache: true
+
+      # doc export 只依赖内置渲染器，不需要 protoc / protoc-gen-go。
+      - name: Export static docs
+        run: |
+          go build -o .bin/prism ./cmd/prism
+          ./.bin/prism doc export _site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

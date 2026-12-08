@@ -9,7 +9,7 @@
 [![Go](https://img.shields.io/badge/go-1.21%2B-00ADD8)](https://go.dev)
 [![License](https://img.shields.io/github/license/lucas-sw/prism)](LICENSE)
 
-[使用手册](docs/USAGE.md) · [能力梳理](docs/CAPABILITIES.md)
+[使用手册](docs/USAGE.md) · [TOML 关键字](docs/TOML.md) · [能力梳理](docs/CAPABILITIES.md) · [在线文档](https://lucas-sw.github.io/prism/)
 
 </div>
 
@@ -73,6 +73,8 @@ name     = "Login"
 bind     = "mac"                 # 身份字段；reqctx 生成 ToMac()
 interval = "2s"                  # 周期发送（仅发起端）
 ```
+
+每个键的类型、默认值、校验规则和对应产物，见 [TOML 关键字参考](docs/TOML.md)。
 
 ## 工程结构
 
