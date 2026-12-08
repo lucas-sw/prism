@@ -205,9 +205,17 @@ func hasOut(s string, want ...string) bool {
 //
 // 默认骨架是空实现（保证链路通），因此需要验证「载荷往返」或
 // 「多方法并存」的用例必须自带一份 handler 实现。
-func writeHandler(t *testing.T, root, module, svc, methods string) {
+// writeMethods 用一个文件承载测试要覆盖的业务方法。
+//
+// 生成器是「一个报文一个文件」，这里统一写进 _test_impl.go：
+// 先把生成出来的骨架文件删掉，避免同名方法重复声明。
+func writeMethods(t *testing.T, root, module, svc, file string, methods string) {
 	t.Helper()
-	writeFile(t, filepath.Join(root, "services", svc, "handler", "default.go"), `package handler
+	dir := filepath.Join(root, "services", svc, "handler")
+	for _, name := range []string{"login.go", "ping.go", "kick.go", "notify.go"} {
+		_ = os.Remove(filepath.Join(dir, name))
+	}
+	writeFile(t, filepath.Join(dir, file), `package handler
 
 import (
 	"fmt"
@@ -261,7 +269,6 @@ resp     = "LoginAns"
 req_cmd  = 0x01
 resp_cmd = 0x81
 bind     = "device_id"
-name     = "Login"
 
 [[route]]
 from    = "client"
@@ -269,7 +276,6 @@ req     = "PingReq"
 resp    = "PingAns"
 req_cmd = 0x10
 resp_cmd = 0x90
-name    = "Ping"
 `,
 		"proto/echo/echo.client.toml": `
 name = "echo_client"
@@ -282,12 +288,13 @@ req     = "PingReq"
 resp    = "PingAns"
 req_cmd = 0x10
 resp_cmd = 0x90
-name    = "Ping"
+
+[route.trigger]
 interval = "500ms"
 `,
 	}))
 	prepare(t, root, "example.com/c2c16")
-	writeHandler(t, root, "example.com/c2c16", "echo_server", loginEmptyMethod+pingEchoMethod)
+	writeMethods(t, root, "example.com/c2c16", "echo_server", "impl_biz.go", loginEmptyMethod+pingEchoMethod)
 
 	// R5 运行时守卫：interval=500ms，必须真的调度多次。
 	// 只断言「有一次应答」会放过「任务注册了但从不调度」。
@@ -318,7 +325,6 @@ req  = "PingReq"
 resp = "PingAns"
 req_cmd  = 0x0101
 resp_cmd = 0x0181
-name = "Ping"
 `,
 		"proto/echo/echo.client.toml": `
 name  = "echo_client"
@@ -332,12 +338,13 @@ req  = "PingReq"
 resp = "PingAns"
 req_cmd  = 0x0101
 resp_cmd = 0x0181
-name = "Ping"
+
+[route.trigger]
 interval = "1s"
 `,
 	}))
 	prepare(t, root, "example.com/c2c32")
-	writeHandler(t, root, "example.com/c2c32", "echo_server", pingEchoMethod)
+	writeMethods(t, root, "example.com/c2c32", "echo_server", "impl_biz.go", pingEchoMethod)
 	runUntil(t, root, 20*time.Second, "cmd32 双端收发跑通", func(out string) bool {
 		return hasOut(out, "echo: ping@")
 	})
@@ -374,7 +381,6 @@ msg  = "Packet"
 from = "client"
 req  = "PingReq"
 resp = "PingAns"
-name = "Ping"
 `,
 		"proto/echo/echo.client.toml": `
 name  = "echo_client"
@@ -389,12 +395,13 @@ msg  = "Packet"
 from = "client"
 req  = "PingReq"
 resp = "PingAns"
-name = "Ping"
+
+[route.trigger]
 interval = "1s"
 `,
 	}))
 	prepare(t, root, "example.com/c2cenv")
-	writeHandler(t, root, "example.com/c2cenv", "echo_server", pingEchoMethod)
+	writeMethods(t, root, "example.com/c2cenv", "echo_server", "impl_biz.go", pingEchoMethod)
 	runUntil(t, root, 20*time.Second, "envelope 双端收发跑通", func(out string) bool {
 		return hasOut(out, "echo: ping@")
 	})
@@ -421,7 +428,6 @@ req  = "PingReq"
 resp = "PingAns"
 req_cmd  = 0x01
 resp_cmd = 0x81
-name = "Ping"
 `,
 		"proto/echo/echo.client.toml": `
 name = "echo_client"
@@ -434,7 +440,8 @@ req  = "PingReq"
 resp = "PingAns"
 req_cmd  = 0x01
 resp_cmd = 0x81
-name = "Ping"
+
+[route.trigger]
 interval = "1s"
 `,
 		// server 暴露带返回值与无返回值两种方法。
@@ -591,7 +598,6 @@ req      = "PingReq"
 resp     = "Pong"
 req_cmd  = 0x01
 resp_cmd = 0x81
-name     = "Ping"
 `,
 		"proto/echo/echo.client.toml": `
 name = "echo_client"
@@ -604,14 +610,16 @@ req  = "PingReq"
 resp = "Pong"
 req_cmd  = 0x01
 resp_cmd = 0x81
-name = "Ping"
+
+[route.trigger]
 interval = "1s"
 `,
 	}))
 	prepare(t, root, "example.com/c2cbool")
 
 	// 业务返回「带失败标记的应答 + 错误」：ok=false 编码为 0 字节。
-	writeFile(t, filepath.Join(root, "services/echo_server/handler/default.go"), `package handler
+	_ = os.Remove(filepath.Join(root, "services/echo_server/handler/ping.go"))
+	writeFile(t, filepath.Join(root, "services/echo_server/handler/ping_impl.go"), `package handler
 
 import (
 	"errors"
@@ -658,7 +666,6 @@ req      = "PingReq"
 resp     = "PingAns"
 req_cmd  = 0x01
 resp_cmd = 0x81
-name     = "Ping"
 `,
 		"proto/echo/echo.client.toml": `
 name = "echo_client"
@@ -671,7 +678,8 @@ req  = "PingReq"
 resp = "PingAns"
 req_cmd  = 0x01
 resp_cmd = 0x81
-name = "Ping"
+
+[route.trigger]
 interval = "500ms"
 `,
 	}))

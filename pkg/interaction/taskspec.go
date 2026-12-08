@@ -15,8 +15,10 @@ type TaskSpec struct {
 	Label string
 	// Cmd 是这条任务的命令号。
 	Cmd uint32
-	// Every 是发送间隔。
+	// Every 是发送间隔；0 表示只发一次。
 	Every int64
+	// LoginAfter 是登录成功后延迟多久首次发送（纳秒）；0 表示不等登录。
+	LoginAfter int64
 	// Build 构造本轮请求。
 	Build func() proto.Message
 	// NewResp 构造应答容器；nil 表示只发不收（send-only）。
@@ -38,10 +40,11 @@ func NewTasks(specs []TaskSpec, send SendFunc, onReply ReplyFunc) []Task {
 	for _, s := range specs {
 		s := s
 		out = append(out, &FuncTask{
-			Label:   s.Label,
-			Every:   time.Duration(s.Every),
-			Build:   s.Build,
-			NewResp: s.NewResp,
+			Label:      s.Label,
+			Every:      time.Duration(s.Every),
+			LoginAfter: time.Duration(s.LoginAfter),
+			Build:      s.Build,
+			NewResp:    s.NewResp,
 			Send: func(c *Context, req, resp proto.Message) error {
 				return send(c, s.Cmd, req, resp)
 			},

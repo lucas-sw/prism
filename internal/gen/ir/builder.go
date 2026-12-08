@@ -194,22 +194,15 @@ func normalizeRoute(path string, i int, raw RawRoute) (Route, error) {
 	}
 
 	r := Route{
-		Name:       raw.Name,
 		From:       from,
 		Req:        raw.Req,
 		Resp:       raw.Resp,
 		Bind:       raw.Bind,
 		BindMethod: raw.BindMethod,
-		Handler:    raw.Handler,
+		Group:      strings.TrimSuffix(strings.TrimSpace(raw.Group), "/"),
 	}
-	if r.Name == "" {
-		r.Name = strings.TrimSuffix(raw.Req, "Req")
-	}
-	// handler 决定入站方法的落文件；不写则归入 default。
-	r.Handler = strings.TrimSpace(raw.Handler)
-	if r.Handler == "" {
-		r.Handler = "default"
-	}
+	// 方法名与报文名严格 1:1：LoginReq → Login，不接受自定义。
+	r.Name = methodName(raw.Req)
 	if raw.Cmd != nil {
 		n, ok := toUint(raw.Cmd)
 		if !ok {
@@ -227,12 +220,23 @@ func normalizeRoute(path string, i int, raw RawRoute) (Route, error) {
 	if r.Unary() && raw.RespCmd != nil {
 		return Route{}, fmt.Errorf("[ir:route] %s: 第 %d 条声明了 resp_cmd 但省略了 resp -> Hint: 单向通知不写 resp_cmd", rel(path), i+1)
 	}
-	if raw.Interval != "" {
-		d, err := time.ParseDuration(raw.Interval)
-		if err != nil || d <= 0 {
-			return Route{}, fmt.Errorf("[ir:route] %s: 第 %d 条 interval = %q 非法 -> Hint: 如 \"10s\"", rel(path), i+1, raw.Interval)
+	if raw.Trigger != nil {
+		if raw.Trigger.LoginAfter != "" {
+			d, err := time.ParseDuration(raw.Trigger.LoginAfter)
+			if err != nil || d <= 0 {
+				return Route{}, fmt.Errorf("[ir:route] %s: 第 %d 条 trigger.login_after = %q 非法 -> Hint: 如 \"5s\"",
+					rel(path), i+1, raw.Trigger.LoginAfter)
+			}
+			r.Trigger.LoginAfter = d
 		}
-		r.Interval = d
+		if raw.Trigger.Interval != "" {
+			d, err := time.ParseDuration(raw.Trigger.Interval)
+			if err != nil || d <= 0 {
+				return Route{}, fmt.Errorf("[ir:route] %s: 第 %d 条 trigger.interval = %q 非法 -> Hint: 如 \"10s\"",
+					rel(path), i+1, raw.Trigger.Interval)
+			}
+			r.Trigger.Interval = d
+		}
 	}
 	if r.Bind != "" && from != RoleClient {
 		return Route{}, fmt.Errorf("[ir:route] %s: 第 %d 条声明了 bind 但 from = %q -> Hint: 登录绑定只能由 client 发起", rel(path), i+1, raw.From)
@@ -287,31 +291,38 @@ func checkRoutes(path string, svc Service) error {
 //
 // 业务模型由「谁发起」× 「要不要回」决定，属性可用性如下：
 //
-//	模型         req  req_cmd  resp  resp_cmd  interval  bind
-//	send-recv     ✓     ✓       ✓      ✓          ✓       ✓
-//	send-only     ✓     ✓       ✗      ✗          ✓       ✓
-//	recv-send     ✓     ✓       ✓      ✓          ✗       ✓
-//	recv-only     ✓     ✓       ✗      ✗          ✗       ✓
+//	模型         req  req_cmd  resp  resp_cmd  trigger  bind
+//	send-recv     ✓     ✓       ✓      ✓          ✓      ✓
+//	send-only     ✓     ✓       ✗      ✗          ✓      ✓
+//	recv-send     ✓     ✓       ✓      ✓          ✗      ✓
+//	recv-only     ✓     ✓       ✗      ✗          ✗      ✓
 //
 // 说明：
-//   - interval 只对「本端发起」有意义，接收端挂它永远不会触发；
+//   - trigger（login_after / interval）只对「本端发起」有意义，接收端挂了永远不会触发；
 //   - bind 两端都用（发送端据此把运行时身份写进该字段、接收端按它登记）。
 func checkModelOptions(path string, i int, r Route, role Role) error {
 	m := r.Model(role)
 	where := fmt.Sprintf("[ir:route] %s: 第 %d 条(%s) 是 %s", rel(path), i+1, r.Name, m)
 
-	if r.Interval > 0 && m != ModelSendRecv && m != ModelSendOnly {
-		return fmt.Errorf("%s，但 interval 只能挂在发起端（send-recv / send-only）"+
-			" -> Hint: 接收端挂 interval 永远不会触发；要周期拉取请写在发起端的契约里", where)
+	if r.Trigger.Enabled() && m != ModelSendRecv && m != ModelSendOnly {
+		return fmt.Errorf("%s，但 trigger 只能挂在发起端（send-recv / send-only）"+
+			" -> Hint: 接收端不会主动发送；发送时机请写在发起端的契约里", where)
 	}
-	if r.Interval > 0 && r.From != role {
-		return fmt.Errorf("%s，由 %s 发起而本端角色是 %s -> Hint: interval 必须写在本端发起的路由上",
+	if r.Trigger.Enabled() && r.From != role {
+		return fmt.Errorf("%s，由 %s 发起而本端角色是 %s -> Hint: trigger 必须写在本端发起的路由上",
 			where, r.From, role)
 	}
 	if r.Resp == "" && r.HasResp {
 		return fmt.Errorf("%s，声明了 resp_cmd 却没有 resp -> Hint: 单向通知不放回包", where)
 	}
 	return nil
+}
+
+// methodName 由报文名推导方法名：去掉 Req 后缀，其余原样。
+//
+// 这是「方法名与报文名 1:1」的唯一实现，不允许契约覆盖。
+func methodName(req string) string {
+	return strings.TrimSuffix(req, "Req")
 }
 
 // checkConflicts 校验工程级冲突：同 scheme + 同地址只能有一个 server。

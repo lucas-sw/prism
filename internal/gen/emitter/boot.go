@@ -221,7 +221,7 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	pb := ""
 	// 只有「本端就是发起端」时才真的会生成周期任务，否则 pb 无人使用，
 	// 导入会变成 unused（envelope 模式下 server 端曾因此编译失败）。
-	if len(svc.IntervalRoutes()) > 0 {
+	if len(svc.TriggerRoutes()) > 0 {
 		pb = g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
 	}
 	g.Use("github.com/lucas-sw/prism/pkg/assembly")
@@ -246,6 +246,7 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("")
 	g.L("\tvar impl *%s.Handler", svcPkg)
 	g.L("")
+	g.L("\tvar rt *assembly.Runtime")
 	g.L("\tbp := assembly.Blueprint{")
 	g.L("\t\tProtocol:  Protocol{},")
 	g.L("\t\tLogger:    logger,")
@@ -276,23 +277,35 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	}
 	g.L("\t\treturn impl.Handlers(), nil")
 	g.L("\t}")
-	if svc.Role == ir.RoleServer {
-		g.L("\tif impl.OnOnline != nil {")
-		g.L("\t\tbp.OnOnline = impl.OnOnline")
-		g.L("\t}")
-		g.L("\tif impl.OnOffline != nil {")
-		g.L("\t\tbp.OnOffline = impl.OnOffline")
-		g.L("\t}")
-	}
+	// 登录成功统一走 OnLogin：客户端（收到 LoginAns）与服务端（设备 bind）都触发。
+	g.L("\t// 登录成功后把出站能力交给业务；子服务在这里启动。")
+	g.L("\tbp.OnOnline = func(clientID string) {")
+	g.L("\t\timpl.OnLogin(ctx, clientID, rt.Sender())")
+	g.L("\t}")
+	g.L("\tbp.OnOffline = func(clientID string) {")
+	g.L("\t\timpl.OnOffline(clientID)")
+	g.L("\t}")
 	g.L("")
 	g.L("\trt, err := assembly.Build(cfg, bp)")
 	g.L("\tif err != nil {")
 	g.L("\t\treturn fmt.Errorf(%s, err)", quote("build "+svc.Name+": %w"))
 	g.L("\t}")
 	// 周期任务：生成物只声明数据，装配交给 interaction.NewTasks。
-	if routes := svc.IntervalRoutes(); len(routes) > 0 {
+	if routes := svc.TriggerRoutes(); len(routes) > 0 {
 		inter := interpkg
 		g.Use("google.golang.org/protobuf/proto")
+		g.L("\t// onReply 是统一应答回调；客户端把 LoginAns 当作「登录成功」。")
+		g.L("\t// 服务端由 bind 触发，见 bp.OnOnline。")
+		g.L("\tonReply := func(cmd uint32, resp proto.Message, err error) {")
+		if bind, ok := svc.BindRoute(); ok && svc.Role == ir.RoleClient {
+			g.L("\t\tif cmd == %s.Cmd%s && err == nil {", pb, ir.GoIdent(bind.Name))
+			g.L("\t\t\trt.Scheduler().Resume() // 登录成功，定时任务从这里开始计时")
+			g.L("\t\t\timpl.OnLogin(ctx, rt.ClientID(), rt.Sender())")
+			g.L("\t\t}")
+		}
+		g.L("\t\timpl.OnReply(cmd, resp, err)")
+		g.L("\t}")
+		g.L("")
 		g.L("\t// 周期任务：命令号、间隔、构造与应答容器，装配由运行时完成。")
 		// send：客户端走自身连接，服务端逐连接广播。
 		if svc.Role == ir.RoleServer {
@@ -317,7 +330,8 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 		g.L("\tif err := rt.RegisterTasks(%s.NewTasks([]%s.TaskSpec{", inter, inter)
 		for _, r := range routes {
 			g.L("\t\t{")
-			g.L("\t\t\tLabel: %s, Cmd: %s.Cmd%s, Every: %d,", quote(r.Name), pb, ir.GoIdent(r.Name), int64(r.Interval))
+			g.L("\t\t\tLabel: %s, Cmd: %s.Cmd%s, Every: %d, LoginAfter: %d,",
+				quote(r.Name), pb, ir.GoIdent(r.Name), int64(r.Trigger.Interval), int64(r.Trigger.LoginAfter))
 			g.L("\t\t\tBuild: func() proto.Message {")
 			g.L("\t\t\t\treq := &%s.%s{", pb, ir.GoIdent(r.Req))
 			for _, f := range stringFields(e.descFor(svc), r.Req) {
@@ -339,7 +353,7 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 			}
 			g.L("\t\t},")
 		}
-		g.L("\t}, send, impl.OnReply)...); err != nil {")
+		g.L("\t}, send, onReply)...); err != nil {")
 		g.L("\t\treturn err")
 		g.L("\t}")
 		g.L("")
@@ -359,8 +373,10 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("\tif err := rt.Start(ctx); err != nil {")
 	g.L("\t\treturn fmt.Errorf(%s, err)", quote("start "+svc.Name+": %w"))
 	g.L("\t}")
-	if len(svc.IntervalRoutes()) > 0 {
-		g.L("\trt.Scheduler().Resume() // 登录/拨号完成后开启周期任务")
+	if _, hasBind := svc.BindRoute(); len(svc.TriggerRoutes()) > 0 && !(svc.Role == ir.RoleClient && hasBind) {
+		// 没有登录流程的客户端：连上就开始计时；
+		// 有登录流程的客户端等 LoginAns，由 onReply 触发 Resume。
+		g.L("\trt.Scheduler().Resume()")
 	}
 	g.L("\tdefer func() {")
 	g.L("\t\ts, cancel := context.WithTimeout(context.Background(), 3*time.Second)")

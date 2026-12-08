@@ -73,6 +73,14 @@ const (
 	RoleClient Role = "client"
 )
 
+// Pkg 返回本服务的 Go 内部包前缀，例如 example.com/app/services/srv。
+func (s Service) Pkg(module string) string {
+	return module + "/services/" + s.Name
+}
+
+// Dir 返回本服务的源码目录（相对工程根）。
+func (s Service) Dir() string { return "services/" + s.Name }
+
 // Incoming 返回本端接收请求的对端角色。
 func (s Service) Incoming() Role {
 	if s.Role == RoleClient {
@@ -101,23 +109,14 @@ func (s Service) BindRoute() (Route, bool) {
 	return Route{}, false
 }
 
-// IntervalRoute 返回第一条周期发送路由（保留兼容）。
-func (s Service) IntervalRoute() (Route, bool) {
-	rs := s.IntervalRoutes()
-	if len(rs) == 0 {
-		return Route{}, false
-	}
-	return rs[0], true
-}
-
-// IntervalRoutes 返回本端发起的全部周期路由。
+// TriggerRoutes 返回本端发起的全部定时路由。
 //
-// 一个服务可以声明任意多条 interval：每条都会生成独立的任务，
-// 由调度器各自计时（任务名取 route name，必须唯一）。
-func (s Service) IntervalRoutes() []Route {
+// 每条都会生成独立任务，由调度器各自计时；
+// login_after 与 interval 可叠加，见 Trigger。
+func (s Service) TriggerRoutes() []Route {
 	var out []Route
 	for _, r := range s.Routes {
-		if r.Interval > 0 && r.From == s.Role {
+		if r.From == s.Role && r.Trigger.Enabled() {
 			out = append(out, r)
 		}
 	}
@@ -154,9 +153,23 @@ type CodecSpec struct {
 	Options map[string]any
 }
 
+// Trigger 是一条路由的发送时机（登录后延迟 + 周期）。
+//
+// 两个属性可叠加：login_after 决定「登录后多久发第一包」，
+// interval 决定「之后每多久发一次」。
+type Trigger struct {
+	// LoginAfter 是登录成功后延迟多久首次发送；0 表示不等登录。
+	LoginAfter time.Duration
+	// Interval 是周期间隔；0 表示只发一次。
+	Interval time.Duration
+}
+
+// Enabled 报告是否声明了任何触发条件。
+func (t Trigger) Enabled() bool { return t.LoginAfter > 0 || t.Interval > 0 }
+
 // Route 是一条已归一化的路由。
 type Route struct {
-	// Name 是生成的 Go 方法名（已从 req 推导）。
+	// Name 是生成的 Go 方法名，固定为 req 去掉 Req 后缀（与报文 1:1）。
 	Name string
 	// From 是发起方。
 	From Role
@@ -172,10 +185,10 @@ type Route struct {
 	Bind string
 	// BindMethod 覆盖 reqctx 上身份方法的名称；空则由字段名推导。
 	BindMethod string
-	// Interval 是周期发送间隔；0 表示非周期。
-	Interval time.Duration
-	// Handler 是该路由归属的 handler 文件名（来自契约 handler 键）。
-	Handler string
+	// Group 是业务分组，决定方法落在 handler/<group>/ 目录下；空表示平铺。
+	Group string
+	// Trigger 是发送时机，仅发起端有意义。
+	Trigger Trigger
 }
 
 // Model 是一条路由的收发模型。
@@ -243,6 +256,36 @@ type Method struct {
 	Name    string
 	Params  string
 	Results string
+}
+
+// Snake 把 CamelCase / kebab-case 转成 snake_case（用于文件名与目录名）。
+func Snake(s string) string {
+	var b []byte
+	rs := []rune(s)
+	for i, r := range rs {
+		if r == '-' || r == ' ' {
+			r = '_'
+		}
+		if r >= 'A' && r <= 'Z' {
+			if i > 0 && (!(rs[i-1] >= 'A' && rs[i-1] <= 'Z') || (i+1 < len(rs) && !(rs[i+1] >= 'A' && rs[i+1] <= 'Z'))) {
+				b = append(b, '_')
+			}
+			r += 'a' - 'A'
+		}
+		b = append(b, byte(r))
+	}
+	return string(b)
+}
+
+// FileName 是方法对应的文件名（不含扩展名）：小写蛇形。
+func (r Route) FileName() string { return Snake(r.Name) }
+
+// Dir 返回该方法相对 handler/ 的路径（含 group 子目录）。
+func (r Route) Dir() string {
+	if r.Group == "" || r.Group == "." {
+		return ""
+	}
+	return Snake(r.Group)
 }
 
 // GoIdent 把 snake_case / kebab-case 转 PascalCase。

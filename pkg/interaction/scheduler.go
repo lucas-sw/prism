@@ -30,6 +30,10 @@ type entry struct {
 	override bool
 	enabled  bool
 	reset    chan struct{} // 非阻塞信号：丢弃当前计时重新开始
+	// loginAt 是最近一次 Resume（登录成功）的时刻；login_after 以此为准。
+	loginAt time.Time
+	// fired 记录任务是否已成功发送过一轮（配合「只发一次」）。
+	fired bool
 }
 
 // Scheduler 是动态定时任务管理器。
@@ -159,9 +163,17 @@ func (s *Scheduler) Pause() {
 }
 
 // Resume 恢复执行。
+// Resume 恢复全部任务执行，并以当前时刻作为「登录成功」的基准。
+//
+// login_after 的延迟从这一刻算起：登录成功才 Resume，所以
+// login_after = "5s" 就是「登录成功后 5 秒发第一包」。
 func (s *Scheduler) Resume() {
+	now := time.Now()
 	s.mu.Lock()
 	s.paused = false
+	for _, e := range s.entries {
+		e.loginAt = now
+	}
 	s.mu.Unlock()
 }
 
@@ -195,19 +207,44 @@ func (s *Scheduler) loop(name string, stop <-chan struct{}) {
 	for {
 		s.mu.Lock()
 		e := s.entries[name]
-		d := e.task.Interval()
+		if e == nil {
+			s.mu.Unlock()
+			return
+		}
+		every := e.task.Interval()
 		if e.override {
-			d = e.interval
+			every = e.interval
 		}
 		enabled := e.enabled && !s.paused
+		loginAt := e.loginAt
+		fired := e.fired
 		s.mu.Unlock()
 
-		if d <= 0 {
-			d = time.Second
+		// 只发一次的任务发过就退出。
+		if fired && every <= 0 {
+			return
 		}
-		// 停用任务用短周期轮询，便于快速恢复
-		if !enabled && d > 200*time.Millisecond {
-			d = 200 * time.Millisecond
+
+		// 等待窗口：未登录 / login_after 未到 → 短轮询；
+		// 到点后立刻发（不再等一个 interval），保证「登录后 N 秒」精确。
+		wait := loginDelayOf(e.task)
+		blocked := false
+		var d time.Duration
+		switch {
+		case wait > 0 && !fired:
+			if loginAt.IsZero() {
+				blocked, d = true, 100*time.Millisecond
+			} else if rem := wait - time.Since(loginAt); rem > 0 {
+				blocked, d = true, min(rem, 100*time.Millisecond)
+			} else {
+				d = 0 // 到点：立即发送
+			}
+		case every <= 0:
+			d = 100 * time.Millisecond // 一次性任务：轮询到能发
+		case !enabled && every > 200*time.Millisecond:
+			d = 200 * time.Millisecond // 停用任务短轮询，便于快速恢复
+		default:
+			d = every
 		}
 
 		timer := time.NewTimer(d)
@@ -219,17 +256,32 @@ func (s *Scheduler) loop(name string, stop <-chan struct{}) {
 			timer.Stop()
 			return
 		case <-sig:
-			// 计时被重置：丢弃本轮，重新开始
 			timer.Stop()
-			continue
+			continue // 计时被重置：丢弃本轮
 		case <-timer.C:
 			if !enabled {
 				continue
 			}
+			if blocked {
+				continue // 还没到该发的时刻
+			}
 			c := NewContext(context.Background(), nil, "", 0, 0, nil)
-			_ = s.runTask(e.task, c) // 错误只记日志，不中断循环
+			_ = s.runTask(e.task, c)
+			s.mu.Lock()
+			if e2 := s.entries[name]; e2 != nil {
+				e2.fired = true
+			}
+			s.mu.Unlock()
 		}
 	}
+}
+
+// loginDelayOf 返回任务的登录后延迟；不支持该能力时返回 0。
+func loginDelayOf(t Task) time.Duration {
+	if v, ok := t.(interface{ LoginDelay() time.Duration }); ok {
+		return v.LoginDelay()
+	}
+	return 0
 }
 
 // Stop 停止全部任务并等待退出。

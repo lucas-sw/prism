@@ -14,8 +14,10 @@ import (
 type FuncTask struct {
 	// Label 是任务名（默认取请求消息名）。
 	Label string
-	// Every 是发送间隔。
+	// Every 是发送间隔；0 表示只发一次。
 	Every time.Duration
+	// LoginAfter 是登录成功后延迟多久首次发送；0 表示不等登录、立即开始计时。
+	LoginAfter time.Duration
 	// Build 构造本轮请求。
 	Build func() proto.Message
 	// OnReply 处理应答（可为 nil）。
@@ -31,6 +33,12 @@ func (t *FuncTask) Name() string { return t.Label }
 
 // Interval 实现 Task。
 func (t *FuncTask) Interval() time.Duration { return t.Every }
+
+// LoginDelay 实现可选接口：登录后需要等待多久才首次发送。
+func (t *FuncTask) LoginDelay() time.Duration { return t.LoginAfter }
+
+// Once 实现可选接口：只发一次的任务。
+func (t *FuncTask) Once() bool { return t.Every == 0 }
 
 // Run 实现 Task：发一轮请求。
 func (t *FuncTask) Run(c *Context) error {

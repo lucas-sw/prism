@@ -45,15 +45,22 @@ type RawSpec struct {
 // RawRoute 是一条原始路由（命令号可为 int 或 string）。
 type RawRoute struct {
 	From       string
-	Name       string
 	Cmd        any
 	RespCmd    any
 	Req        string
 	Resp       string
 	Bind       string
 	BindMethod string
-	Interval   string
-	Handler    string
+	// Group 决定方法落在 handler/<group>/ 目录下。
+	Group string
+	// Trigger 是发送时机；写 [route.trigger] 子表或内联表。
+	Trigger *triggerRaw
+}
+
+// triggerRaw 是 [route.trigger] 的 TOML 形态。
+type triggerRaw struct {
+	LoginAfter string `toml:"login_after"`
+	Interval   string `toml:"interval"`
 }
 
 // cacheRaw 是 [cache] 的 TOML 形态（服务级）。
@@ -76,16 +83,15 @@ type dbRaw struct {
 
 // routeRaw 是 [[route]] 的 TOML 形态。
 type routeRaw struct {
-	From       string `toml:"from"`
-	Name       string `toml:"name"`
-	Req        string `toml:"req"`
-	Resp       string `toml:"resp"`
-	Cmd        any    `toml:"req_cmd"`
-	RespCmd    any    `toml:"resp_cmd"`
-	Bind       string `toml:"bind"`
-	BindMethod string `toml:"bind_method"`
-	Interval   string `toml:"interval"`
-	Handler    string `toml:"handler"`
+	From       string      `toml:"from"`
+	Req        string      `toml:"req"`
+	Resp       string      `toml:"resp"`
+	Cmd        any         `toml:"req_cmd"`
+	RespCmd    any         `toml:"resp_cmd"`
+	Bind       string      `toml:"bind"`
+	BindMethod string      `toml:"bind_method"`
+	Group      string      `toml:"group"`
+	Trigger    *triggerRaw `toml:"trigger"`
 }
 
 // fileRaw 是一份 TOML 的解析形态。
@@ -251,10 +257,11 @@ func parseCodec(path string, v any) (string, map[string]any) {
 // toRawRoute 转换单条路由（只做形态转换，不做语义校验）。
 func toRawRoute(path string, i int, raw routeRaw) RawRoute {
 	return RawRoute{
-		From: raw.From, Name: raw.Name,
-		Cmd: raw.Cmd, RespCmd: raw.RespCmd,
+		From: raw.From,
+		Cmd:  raw.Cmd, RespCmd: raw.RespCmd,
 		Req: raw.Req, Resp: raw.Resp,
-		Bind: raw.Bind, BindMethod: raw.BindMethod, Interval: raw.Interval, Handler: raw.Handler,
+		Bind: raw.Bind, BindMethod: raw.BindMethod,
+		Group: raw.Group, Trigger: raw.Trigger,
 	}
 }
 

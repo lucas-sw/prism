@@ -245,6 +245,7 @@ req  = "PingReq"
 resp = "PingAns"
 req_cmd = 0x01
 resp_cmd = 0x81
+[route.trigger]
 interval = "3s"
 `,
 	})
@@ -252,8 +253,8 @@ interval = "3s"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Services[0].Routes[0].Interval != 3*time.Second {
-		t.Fatalf("interval 解析错误: %v", p.Services[0].Routes[0].Interval)
+	if p.Services[0].Routes[0].Trigger.Interval != 3*time.Second {
+		t.Fatalf("interval 解析错误: %v", p.Services[0].Routes[0].Trigger.Interval)
 	}
 }
 
@@ -344,12 +345,13 @@ listen = "tcp://127.0.0.1:1"
 from     = "client"
 req      = "PingReq"
 req_cmd  = 0x01
+[route.trigger]
 interval = "1s"
 `,
 	})
 	_, err := ir.Build(root)
-	if err == nil || !strings.Contains(err.Error(), "interval") {
-		t.Fatalf("接收端 interval 应报错，得到 %v", err)
+	if err == nil || !strings.Contains(err.Error(), "trigger") {
+		t.Fatalf("接收端 trigger 应报错，得到 %v", err)
 	}
 }
 
@@ -365,11 +367,13 @@ req      = "PingReq"
 resp     = "PingAns"
 req_cmd  = 0x01
 resp_cmd = 0x81
+[route.trigger]
 interval = "1s"
 [[route]]
 from     = "client"
 req      = "PingAns"
 req_cmd  = 0x02
+[route.trigger]
 interval = "2s"
 `,
 	})
@@ -377,7 +381,7 @@ interval = "2s"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := len(p.Services[0].IntervalRoutes()); n != 2 {
+	if n := len(p.Services[0].TriggerRoutes()); n != 2 {
 		t.Fatalf("两条周期路由都应保留，得到 %d", n)
 	}
 }

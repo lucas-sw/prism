@@ -2,10 +2,10 @@ package emitter
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/lucas-sw/prism/internal/gen/codec"
+	"github.com/lucas-sw/prism/internal/gen/codegen"
 	"github.com/lucas-sw/prism/internal/gen/ir"
 )
 
@@ -20,24 +20,6 @@ import (
 //
 // 依赖方向：store ← service ← handler；reqctx 依赖 store；
 // api 依赖 service。没有反向依赖，也没有环。
-
-// groupByFile 按契约 file 键把入站路由分组（顺序稳定）。
-func groupByFile(routes []ir.Route) ([]string, map[string][]ir.Route) {
-	byFile := map[string][]ir.Route{}
-	var order []string
-	for _, r := range routes {
-		f := r.Handler
-		if f == "" {
-			f = "default"
-		}
-		if _, ok := byFile[f]; !ok {
-			order = append(order, f)
-		}
-		byFile[f] = append(byFile[f], r)
-	}
-	sort.Strings(order)
-	return order, byFile
-}
 
 // emitStorePkg 生成 services/<svc>/store/store.go。
 func (e SkeletonEmitter) emitStorePkg(p *ir.Project, svc ir.Service) ([]byte, error) {
@@ -188,24 +170,28 @@ func emitReqCtx(p *ir.Project, svc ir.Service) ([]byte, error) {
 	return g.Bytes()
 }
 
-// emitHandlerPkg 生成 services/<svc>/handler：协议入站层 + 统一注册实现。
+// emitHandlerPkg 生成 services/<svc>/handler 与 services/<svc>/handler/internal。
 //
-// 契约 file 键决定方法落在哪个文件；不写则归入 handler.go，
-// 与统一实现（结构体 + Handlers 注册）同文件，天然不冲突。
+// 规则：
+//   - 一个函数一个文件：每条入站路由一个文件，生命周期钩子各一个文件；
+//   - 只有 handler.go（结构体 + 构造器 + Outbound）与 z_handler.go（注册胶水）例外；
+//   - group 决定子目录；不写 group 平铺在 handler/ 下；
+//   - internal/ 是自起子服务的落点，生成 .gitkeep 保证空目录入库。
 func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifact, error) {
 	dir := "services/" + svc.Name + "/handler"
 	incoming := svc.IncomingRoutes()
-	order, byFile := groupByFile(incoming)
 	desc := e.descFor(svc)
 
-	// 结构体与构造器放到 handler.go（CreateIfMissing，归业务维护）：
-	// 业务往往要往 Handler 上加自己的字段（如 ota 运行时），放在每次覆盖的
-	// z_handler.go 里会被下一次 prism gen 抹掉。
-	hf := goFile("handler")
-	storePkg := hf.Use(p.Module + "/services/" + svc.Name + "/store")
-	hinter := hf.Use("github.com/lucas-sw/prism/pkg/interaction")
+	out := []Artifact{}
 
-	hf.L("// Handler 承载本服务的全部入站处理（按契约 file 键分文件）。")
+	// ① handler.go：结构体 + 构造器 + 出站能力接口。业务可自由加字段。
+	hf := goFile("handler")
+	storePkg := hf.Use(svc.Pkg(p.Module) + "/store")
+	hinter := hf.Use("github.com/lucas-sw/prism/pkg/interaction")
+	hf.Use("context")
+	hf.Use("google.golang.org/protobuf/proto")
+
+	hf.L("// Handler 承载本服务的全部业务方法（一个报文一个文件）。")
 	hf.L("//")
 	hf.L("// 这个类型归业务所有：prism gen 只在文件缺失时生成，之后可以自由加字段。")
 	hf.L("type Handler struct {")
@@ -216,49 +202,55 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 	hf.L("\tLookup func(clientID string) %s.Conn", hinter)
 	hf.L("}")
 	hf.L("")
+	hf.L("// Outbound 是本服务的出站能力（登录后注入）。")
+	hf.L("//")
+	hf.L("// 只有本服务能看到它：其他服务要拿就得 import 本包，")
+	hf.L("// 而 services 之间互相 import 是红线。")
+	hf.L("type Outbound interface {")
+	hf.L("\t// Send 发一条单向报文。")
+	hf.L("\tSend(ctx context.Context, cmd uint32, req proto.Message) error")
+	hf.L("\t// Call 发一条请求并等待应答写入 resp。")
+	hf.L("\tCall(ctx context.Context, cmd uint32, req, resp proto.Message) error")
+	hf.L("}")
+	hf.L("")
 	hf.L("// New 构造入站层并装配依赖。")
 	hf.L("func New() *Handler {")
 	hf.L("\treturn &Handler{Store: %s.New()}", storePkg)
 	hf.L("}")
-	hf.L("")
-	hf.L("// SetTo 由 gen/boot 在 Setup 阶段注入（定向推送能力）。")
-	hf.L("func (h *Handler) SetTo(to func(clientID string) %s.Conn) { h.To = to }", hinter)
-	hf.L("")
-	hf.L("// SetLookup 替换「按业务标识找连接」的方法。")
-	hf.L("//")
-	hf.L("// 默认按 bind 字段的取值精确匹配；需要前缀/大小写/别名等规则时，")
-	hf.L("// 在 OnStart 里注册自己的实现即可，例如：")
-	hf.L("//")
-	hf.L("//\th.SetLookup(func(id string) interaction.Conn { return h.To(strings.ToUpper(id)) })")
-	hf.L("func (h *Handler) SetLookup(fn func(clientID string) %s.Conn) { h.Lookup = fn }", hinter)
-	hf.L("")
-	hf.L("// lookup 优先用业务注册的 Lookup，否则精确匹配。")
-	hf.L("func (h *Handler) lookup(clientID string) %s.Conn {", hinter)
-	hf.L("\tif h.Lookup != nil {")
-	hf.L("\t\treturn h.Lookup(clientID)")
-	hf.L("\t}")
-	hf.L("\tif h.To != nil {")
-	hf.L("\t\treturn h.To(clientID)")
-	hf.L("\t}")
-	hf.L("\treturn nil")
-	hf.L("}")
+	hs, err := hf.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, Artifact{Path: dir + "/handler.go", Content: hs, Policy: CreateIfMissing})
 
+	// ② z_handler.go：纯生成胶水（分发 + 定向查找），每次覆盖。
 	g := goFile("handler")
 	inter := g.Use("github.com/lucas-sw/prism/pkg/interaction")
-
 	var pb, q string
 	if len(incoming) > 0 {
 		pb = g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
-		q = g.Use(p.Module + "/services/" + svc.Name + "/reqctx")
+		q = g.Use(svc.Pkg(p.Module) + "/reqctx")
 		g.Use("google.golang.org/protobuf/proto")
 	}
-
 	g.L("// Handlers 是命令号分发表：类型校验与错误语义由 interaction.NewHandlers 统一处理。")
 	g.L("func (h *Handler) Handlers() map[uint32]%s.Handler {", inter)
 	if len(incoming) == 0 {
-		// 没有入站路由的服务也要有这张空表：Setup 统一返回 impl.Handlers()。
 		g.L("\treturn map[uint32]%s.Handler{}", inter)
 	} else {
+		// 分组实例在 Setup 时构造一次，由闭包持有。
+		seen := map[string]bool{}
+		for _, r := range incoming {
+			d := r.Dir()
+			if d == "" || seen[d] {
+				continue
+			}
+			seen[d] = true
+			alias := g.Use(svc.Pkg(p.Module) + "/handler/" + d)
+			g.L("\t%sSvc := %s.New(h.Store)", alias, alias)
+		}
+		if len(seen) > 0 {
+			g.L("")
+		}
 		g.L("\treturn %s.NewHandlers([]%s.HandlerSpec{", inter, inter)
 		for _, r := range incoming {
 			g.L("\t\t{")
@@ -266,10 +258,14 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 			g.L("\t\t\tNew: func() proto.Message { return &%s.%s{} },", pb, ir.GoIdent(r.Req))
 			g.L("\t\t\tHandle: func(c *%s.Context, m proto.Message) error {", inter)
 			g.L("\t\t\t\tctx := %s.New(c, h.Store, %s.To(h.lookup))", q, q)
+			recv := "h"
+			if r.Dir() != "" {
+				recv = ir.Snake(r.Group) + "Svc"
+			}
 			if r.Unary() {
-				g.L("\t\t\t\treturn h.%s(ctx, m.(*%s.%s))", r.Name, pb, ir.GoIdent(r.Req))
+				g.L("\t\t\t\treturn %s.%s(ctx, m.(*%s.%s))", recv, r.Name, pb, ir.GoIdent(r.Req))
 			} else {
-				g.L("\t\t\t\tres, err := h.%s(ctx, m.(*%s.%s))", r.Name, pb, ir.GoIdent(r.Req))
+				g.L("\t\t\t\tres, err := %s.%s(ctx, m.(*%s.%s))", recv, r.Name, pb, ir.GoIdent(r.Req))
 				g.L("\t\t\t\tc.Resp = res")
 				g.L("\t\t\t\treturn err")
 			}
@@ -279,64 +275,136 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 		g.L("\t})")
 	}
 	g.L("}")
+	g.L("")
+	g.L("// SetTo 由 gen/boot 在 Setup 阶段注入（定向推送能力）。")
+	g.L("func (h *Handler) SetTo(to func(clientID string) %s.Conn) { h.To = to }", inter)
+	g.L("")
+	g.L("// SetLookup 替换「按业务标识找连接」的方法。")
+	g.L("func (h *Handler) SetLookup(fn func(clientID string) %s.Conn) { h.Lookup = fn }", inter)
+	g.L("")
+	g.L("// lookup 优先用业务注册的 Lookup，否则精确匹配。")
+	g.L("func (h *Handler) lookup(clientID string) %s.Conn {", inter)
+	g.L("\tif h.Lookup != nil {")
+	g.L("\t\treturn h.Lookup(clientID)")
+	g.L("\t}")
+	g.L("\tif h.To != nil {")
+	g.L("\t\treturn h.To(clientID)")
+	g.L("\t}")
+	g.L("\treturn nil")
+	g.L("}")
 	src, err := g.Bytes()
 	if err != nil {
 		return nil, err
 	}
-	// handler.go 是纯生成物：路由变了注册表必须跟着变，因此每次覆盖。
-	// handler.go 是结构体与构造器：业务可自由加字段，只在首次生成。
-	hs, err := hf.Bytes()
-	if err != nil {
-		return nil, err
+	out = append(out, Artifact{Path: dir + "/z_handler.go", Content: src, Policy: Overwrite})
+
+	// ③ 生命周期钩子：一个函数一个文件。
+	hooks := []struct {
+		file  string
+		build func(*goFileBuilder)
+	}{
+		{"on_start.go", func(b *goFileBuilder) {
+			b.Use("context")
+			b.L("// OnStart 在运行时启动前回调。")
+			b.L("func (h *Handler) OnStart(ctx context.Context) error { return nil }")
+		}},
+		{"on_stop.go", func(b *goFileBuilder) {
+			b.Use("context")
+			b.L("// OnStop 在运行时停止后回调。")
+			b.L("func (h *Handler) OnStop(ctx context.Context) error { return nil }")
+		}},
+		{"on_login.go", func(b *goFileBuilder) {
+			b.Use("context")
+			b.L("// OnLogin 在本端身份确立后回调，每次登录/重连各一次。")
+			b.L("//")
+			b.L("// 自起子服务在这里启动，保证「登录后」才开始发送；断线在 OnOffline 收尾。")
+			b.L("func (h *Handler) OnLogin(ctx context.Context, clientID string, out Outbound) {}")
+		}},
+		{"on_offline.go", func(b *goFileBuilder) {
+			b.L("// OnOffline 在连接断开后回调。")
+			b.L("func (h *Handler) OnOffline(clientID string) {}")
+		}},
+		{"on_reply.go", func(b *goFileBuilder) {
+			b.L("// OnReply 在本端发出的请求收到应答（或失败）后回调。")
+			b.L("func (h *Handler) OnReply(cmd uint32, resp proto.Message, err error) {}")
+			b.Use("google.golang.org/protobuf/proto")
+		}},
 	}
-	out := []Artifact{
-		{Path: dir + "/handler.go", Content: hs, Policy: CreateIfMissing},
-		{Path: dir + "/z_handler.go", Content: src, Policy: Overwrite},
+	for _, h := range hooks {
+		hg := goFile("handler")
+		b := &goFileBuilder{g: hg}
+		h.build(b)
+		content, err := hg.Bytes()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Artifact{Path: dir + "/" + h.file, Content: content, Policy: CreateIfMissing})
 	}
 
-	// 生命周期与业务方法都是手写物：仅首次生成。
-	life := goFile("handler")
-	life.Use("context")
-	if svc.Role == ir.RoleServer {
-		life.L("// OnOnline 在设备完成登录绑定时回调（可选）。")
-		life.L("func (h *Handler) OnOnline(clientID string) {}")
-		life.L("")
-		life.L("// OnOffline 在设备断连时回调（可选）。")
-		life.L("func (h *Handler) OnOffline(clientID string) {}")
-		life.L("")
+	// ④ 业务方法：一个报文一个文件。
+	//
+	// 分组（group）会生成独立子包：Go 不允许跨目录给同一类型加方法，
+	// 所以子包有自己的 Service 类型，注册表转发调用。
+	for _, r := range incoming {
+		fg := goFile("handler")
+		fg.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
+		fg.Use(svc.Pkg(p.Module) + "/reqctx")
+		recv := "h"
+		if r.Dir() != "" {
+			recv = "s"
+		}
+		fg.Raw(handlerMethods(recv, svc, desc, []ir.Route{r}))
+		fsrc, err := fg.Bytes()
+		if err != nil {
+			return nil, err
+		}
+		rel := r.FileName() + ".go"
+		pkg := "handler"
+		if d := r.Dir(); d != "" {
+			rel = d + "/" + rel
+			pkg = ir.Snake(r.Group)
+		}
+		fsrc = setPackage(fsrc, pkg)
+		out = append(out, Artifact{Path: dir + "/" + rel, Content: fsrc, Policy: CreateIfMissing})
+		// 分组的 Service 类型与构造器写成 packet.go（子包内一个报文一个文件之外的类型文件）。
+		if r.Dir() != "" {
+			continue
+		}
 	}
-	life.L("// OnStart 在运行时启动前回调。")
-	life.L("func (h *Handler) OnStart(ctx context.Context) error { return nil }")
-	life.L("")
-	life.L("// OnStop 在运行时停止后回调。")
-	life.L("func (h *Handler) OnStop(ctx context.Context) error { return nil }")
-	life.L("")
-	life.L("// OnReply 在本端发出的请求收到应答（或失败）后回调。")
-	life.L("//")
-	life.L("// 周期任务与单发都不会进 handler，业务要感知结果就写在这里。")
-	life.L("func (h *Handler) OnReply(cmd uint32, resp proto.Message, err error) {}")
-	life.Use("google.golang.org/protobuf/proto")
-	lsrc, err := life.Bytes()
-	if err != nil {
-		return nil, err
-	}
-	out = append(out, Artifact{Path: dir + "/lifecycle.go", Content: lsrc, Policy: CreateIfMissing})
 
-	// wire.go 是「构造期注入」的接缝：gen/boot 在 assembly.Build 内回调它，
-	// 此时运行时核心（Egress/ClientConn/Sender）已就绪但尚未收包。
-	// 只首次生成，之后由业务改写，取代「先 New 再 SetXxx」的补丁式注入。
+	// ④b 每个分组的类型文件：Service + New（子包内只生成一次）。
+	groups := map[string]bool{}
+	for _, r := range incoming {
+		g := r.Dir()
+		if g == "" || groups[g] {
+			continue
+		}
+		groups[g] = true
+		gg := goFile(ir.Snake(r.Group))
+		gg.Use(svc.Pkg(p.Module) + "/store")
+		gg.L("// Package %s 是 %s 的业务分组。", ir.Snake(r.Group), r.Group)
+		gg.L("//")
+		gg.L("// 每个报文一个文件，方法挂在本类型的 Service 上。")
+		gg.L("type Service struct {")
+		gg.L("\tStore *store.Store")
+		gg.L("}")
+		gg.L("")
+		gg.L("// New 构造分组服务。")
+		gg.L("func New(st *store.Store) *Service { return &Service{Store: st} }")
+		gsrc, err := gg.Bytes()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Artifact{Path: dir + "/" + g + "/" + g + ".go", Content: gsrc, Policy: CreateIfMissing})
+	}
+
+	// ⑤ wire.go：构造期接缝（仅首次生成，业务可改）。
 	wire := goFile("handler")
 	wire.Use("github.com/lucas-sw/prism/pkg/assembly")
-	wire.L("// NewWith 由 gen/boot 在 assembly.Build 内回调：此刻运行时核心已就绪")
-	wire.L("// （Egress / ClientConn / Sender 可用），但还没开始收包。")
+	wire.L("// NewWith 由 gen/boot 在 assembly.Build 内回调：运行时核心已就绪、尚未收包。")
 	wire.L("//")
-	wire.L("// 需要出站能力的业务模块在这里注入，例如：")
-	wire.L("//")
-	wire.L("//\tfunc NewWith(rt *assembly.Runtime) *Handler {")
-	wire.L("//\t\th := New()")
-	wire.L("//\t\th.ota.notifier = rt.Sender()")
-	wire.L("//\t\treturn h")
-	wire.L("//\t}")
+	wire.L("// 需要构造期依赖（如配置、外部客户端）在这里注入；")
+	wire.L("// 出站能力请等 OnLogin(ctx, clientID, out) 拿到。")
 	wire.L("func NewWith(_ *assembly.Runtime) *Handler {")
 	wire.L("\treturn New()")
 	wire.L("}")
@@ -346,41 +414,49 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 	}
 	out = append(out, Artifact{Path: dir + "/wire.go", Content: wsrc, Policy: CreateIfMissing})
 
-	for _, file := range order {
-		routes, ok := byFile[file]
-		if !ok {
-			continue
-		}
-		fg := goFile("handler")
-		fg.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
-		fg.Use(p.Module + "/services/" + svc.Name + "/reqctx")
-		fg.Raw(handlerMethods(p, svc, desc, routes))
-		fsrc, err := fg.Bytes()
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, Artifact{Path: dir + "/" + file + ".go", Content: fsrc, Policy: CreateIfMissing})
-	}
+	// ⑥ internal/：自起子服务的落点，空目录也要入库。
+	out = append(out, Artifact{Path: dir + "/internal/.gitkeep", Content: []byte(""), Policy: CreateIfMissing})
+
 	return out, nil
 }
 
+// goFileBuilder 是生命周期钩子模板的轻量包装（避免重复写 goFile 调用）。
+type goFileBuilder struct {
+	g *codegen.GoFile
+}
+
+// Use 声明依赖并返回别名。
+func (b *goFileBuilder) Use(pkg string) string { return b.g.Use(pkg) }
+
+// L 追加一行代码。
+func (b *goFileBuilder) L(format string, args ...any) { b.g.L(format, args...) }
+
 // handlerMethods 生成一组入站方法（handler 侧：校验 + 转换 + 调 service）。
-func handlerMethods(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc, routes []ir.Route) string {
+func handlerMethods(recv string, svc ir.Service, desc *codec.ProtoDesc, routes []ir.Route) string {
+	typ := "Handler"
+	if recv == "s" {
+		typ = "Service"
+	}
 	var b strings.Builder
 	for _, r := range routes {
 		if r.Model(svc.Role) == ir.ModelRecvOnly {
 			fmt.Fprintf(&b, "// %s 处理 %s（骨架：在此写业务）。\n", r.Name, r.Req)
-			fmt.Fprintf(&b, "func (h *Handler) %s(ctx *reqctx.ReqCtx, req *pb.%s) error {\n", r.Name, ir.GoIdent(r.Req))
+			fmt.Fprintf(&b, "func (%s *%s) %s(ctx *reqctx.ReqCtx, req *pb.%s) error {\n", recv, typ, r.Name, ir.GoIdent(r.Req))
 			fmt.Fprintf(&b, "\t_ = ctx\n\t_ = req\n\treturn nil\n}\n\n")
 			continue
 		}
 		fmt.Fprintf(&b, "// %s 处理 %s（骨架：在此写业务，数据访问用 ctx.Store）。\n", r.Name, r.Req)
-		fmt.Fprintf(&b, "func (h *Handler) %s(ctx *reqctx.ReqCtx, req *pb.%s) (*pb.%s, error) {\n", r.Name, ir.GoIdent(r.Req), ir.GoIdent(r.Resp))
+		fmt.Fprintf(&b, "func (%s *%s) %s(ctx *reqctx.ReqCtx, req *pb.%s) (*pb.%s, error) {\n", recv, typ, r.Name, ir.GoIdent(r.Req), ir.GoIdent(r.Resp))
 		fmt.Fprintf(&b, "\t_ = ctx\n\t_ = req\n")
 		fmt.Fprintf(&b, "\tout := &pb.%s{}\n", ir.GoIdent(r.Resp))
 		fmt.Fprintf(&b, "\treturn out, nil\n}\n\n")
 	}
 	return b.String()
+}
+
+// setPackage 把生成文件的包名改成子包名。
+func setPackage(src []byte, pkg string) []byte {
+	return []byte(strings.Replace(string(src), "package handler", "package "+pkg, 1))
 }
 
 // emitAPI 生成 services/<svc>/api.go：对外契约。

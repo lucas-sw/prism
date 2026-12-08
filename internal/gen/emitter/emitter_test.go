@@ -130,15 +130,10 @@ func TestUnarySignature(t *testing.T) {
 		t.Fatal("单向不应出现应答类型")
 	}
 
-	h := skel["services/echo_server/handler/default.go"]
-	assertParses(t, "default.go", h)
+	h := skel["services/echo_server/handler/kick.go"]
+	assertParses(t, "kick.go", h)
 	if !strings.Contains(h, "func (h *Handler) Kick(ctx *reqctx.ReqCtx, req *pb.KickReq) error") {
 		t.Fatalf("handler 单向签名错误:\n%s", h)
-	}
-	// service 层拿不到 proto 类型：只收普通参数。
-	sb := skel["services/echo_server/service/default.go"]
-	if strings.Contains(sb, "pb.") {
-		t.Fatalf("service 层不得出现 proto 类型:\n%s", sb)
 	}
 }
 
@@ -197,7 +192,7 @@ func TestBindGlue(t *testing.T) {
 func TestIntervalOnlyOnInitiator(t *testing.T) {
 	cli := svc(ir.RoleClient, "cmd16")
 	r := route("Ping", ir.RoleClient, false, 0x01, 0x81)
-	r.Interval = 2 * time.Second
+	r.Trigger.Interval = 2 * time.Second
 	cli.Routes = []ir.Route{r}
 
 	srv := svc(ir.RoleServer, "cmd16")
@@ -275,11 +270,9 @@ func TestCreateIfMissingPolicy(t *testing.T) {
 		t.Fatal("应产出骨架文件")
 	}
 	for _, f := range files {
-		// 注册表/结构体是纯生成物（每次覆盖），业务方法首次生成后不覆盖。
-		// 纯生成物（无用户内容）：每次覆盖。
-		// reqctx 是纯生成类型，改名/改签名必须能推给已有工程。
+		// 纯生成物（无用户内容）：每次覆盖，保证路由/身份方法能推给已有工程。
+		// handler.go 例外：它是业务自己的类型，可以加字段，只首次生成。
 		generated := strings.HasSuffix(f.Path, "/handler/z_handler.go") ||
-			strings.HasSuffix(f.Path, "/service/service.go") ||
 			strings.HasSuffix(f.Path, "/reqctx/reqctx.go")
 		if generated {
 			if f.Policy != emitter.Overwrite {
