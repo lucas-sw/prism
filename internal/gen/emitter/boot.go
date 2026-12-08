@@ -349,6 +349,13 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("\t\t\treturn err")
 	g.L("\t\t}")
 	g.L("\t}")
+	// 可持久化任务：业务实现了 Jobs() 才接线，老工程无需改动。
+	g.L("\t// 可持久化任务：实现了 Jobs() 才接线（启动与登录各扫一次）。")
+	g.L("\tif j, ok := any(impl).(interface{ Jobs() *%s.JobRunner }); ok {", interpkg)
+	g.L("\t\tif runner := j.Jobs(); runner != nil {")
+	g.L("\t\t\trt.SetJobs(runner)")
+	g.L("\t\t}")
+	g.L("\t}")
 	g.L("\tif err := rt.Start(ctx); err != nil {")
 	g.L("\t\treturn fmt.Errorf(%s, err)", quote("start "+svc.Name+": %w"))
 	g.L("\t}")

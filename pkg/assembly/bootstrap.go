@@ -98,6 +98,10 @@ type Runtime struct {
 	reg *session.PeerRegistry
 	srv *session.Server
 
+	// jobs 是可持久化任务的运行器（可选）。
+	// 框架在「启动完成」与「登录成功」各扫一次，把任务交回业务。
+	jobs *interaction.JobRunner
+
 	mu   sync.RWMutex
 	peer *session.Peer
 
@@ -500,6 +504,8 @@ func (r *Runtime) Start(ctx context.Context) error {
 			return err
 		}
 	}
+	// 进程重启后先扫一次：此时可能还没连上，业务可以只恢复本地状态。
+	_, _, _ = r.TryResumeJobs(ctx, "")
 	return nil
 }
 
@@ -509,6 +515,8 @@ func (r *Runtime) onLogin(p *session.Peer, device string) {
 	if r.bp.OnOnline != nil {
 		r.bp.OnOnline(device)
 	}
+	// 登录成功后再扫一次：这次带上身份，能激活需要下发的任务。
+	_, _, _ = r.TryResumeJobs(context.Background(), device)
 }
 
 func (r *Runtime) onDisconnect(p *session.Peer) {
@@ -551,6 +559,39 @@ func (r *Runtime) Shutdown(ctx context.Context) error {
 		return hookErr
 	}
 	return hookErr
+}
+
+// SetJobs 注册可持久化任务运行器。
+//
+// 注册后框架会自动在两个时机各扫一次：
+//   - Start 完成后（进程重启场景）；
+//   - 登录/重连成功（onLogin）后（断线恢复场景）。
+func (r *Runtime) SetJobs(runner *interaction.JobRunner) {
+	r.mu.Lock()
+	r.jobs = runner
+	r.mu.Unlock()
+}
+
+// TryResumeJobs 立即扫描一次持久化任务。
+//
+// 一般不需要手动调用：框架已在启动与登录时各扫一次。
+// 业务在主动推进后想立即重试剩余任务时可以调。
+func (r *Runtime) TryResumeJobs(ctx context.Context, owner string) (done, pending int, err error) {
+	r.mu.RLock()
+	runner := r.jobs
+	r.mu.RUnlock()
+	if runner == nil {
+		return 0, 0, nil
+	}
+	done, pending, err = runner.TryResume(ctx, owner)
+	if err != nil {
+		r.log.Warn("job resume failed", "err", err)
+		return
+	}
+	if done+pending > 0 {
+		r.log.Info("job resume", "done", done, "pending", pending)
+	}
+	return
 }
 
 // ClientID 返回本端当前使用的客户端身份；服务端没有这个概念，返回空串。
