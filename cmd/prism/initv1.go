@@ -139,6 +139,12 @@ func sortedKeysV1(m map[string]string) []string {
 }
 
 // goModV1 生成 go.mod。
+//
+// 两条分支的版本写法不同，别把两者混用：
+//   - 本地构建（moduleDir 非空）：require 写占位版本 v0.0.0，真正来源是下面的
+//     replace。这个 v0.0.0 永远不会被下载，只在本机成立。
+//   - 发布版：require 必须写真实存在的 tag（depVersion），否则别的机器
+//     go mod tidy 会报 "unknown revision"，整个工程无法编译。
 func goModV1(module string) string {
 	const req = "github.com/lucas-sw/prism"
 	if moduleDir != "" {
@@ -147,11 +153,13 @@ func goModV1(module string) string {
 			"\tgithub.com/BurntSushi/toml v1.5.0\n" +
 			"\t" + req + " v0.0.0\n" +
 			"\tgoogle.golang.org/protobuf v1.31.0\n)\n\n" +
+			"// 下面这行指向构建机的源码目录，只在本机有效。\n" +
+			"// 换机器 / 进 CI 时删掉它，并把上面的 v0.0.0 改成真实版本（如 " + depVersion + "）。\n" +
 			"replace " + req + " => " + moduleDir + "\n"
 	}
 	return "module " + module + "\n\ngo 1.21\n\nrequire (\n" +
 		"\tgithub.com/BurntSushi/toml v1.5.0\n" +
-		"\t" + req + " v0.1.1\n" +
+		"\t" + req + " " + depVersion + "\n" +
 		"\tgoogle.golang.org/protobuf v1.31.0\n)\n"
 
 }

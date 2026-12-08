@@ -3,6 +3,22 @@
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 模块路径 `github.com/lucas-sw/prism`，托管于内网 GitLab。
 
+## [v0.2.1] - 2026-12-08
+
+修复 `prism init` 生成的 go.mod 版本号，解决下游服务拉不到依赖的问题。
+
+### 修复
+
+- **发布版写真实 tag**：`goModV1` 不再把 `v0.0.0` 当成可分发版本。`v0.0.0` 是
+  本地 `replace` 的占位版本，从未发布过，别的机器 `go mod tidy` 会直接报
+  `reading github.com/lucas-sw/prism/go.mod at revision v0.0.0: unknown revision`。
+  现在发布版写 `depVersion`（`make cli` 用最近的 tag 注入，缺省 v0.2.1）。
+- **去掉过期硬编码**：原先固定写 `v0.1.1`，已落后于 v0.2.0。
+- **本地构建分支加注释**：生成的 go.mod 里明确标注 `replace` 只在本机有效，
+  换机器/进 CI 要删掉它并改成真实版本。
+- **版本回退值**：`prism version` 的兜底值由 `0.0.5` 更正为 `0.2.1`
+  （`go install` 等不传 ldflags 的场景会用到）。
+
 ## [v0.2.0] - 2026-12-08
 
 V1 架构重写：从「模板渲染 + 目录约定」改为**编译器式管线**，并把契约收敛成
