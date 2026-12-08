@@ -50,7 +50,7 @@
 
 ```toml
 name use listen dial reconnect timeout proto codec cache db route   # 顶层
-from req resp req_cmd resp_cmd name bind bind_method interval handler  # [[route]]
+from req resp req_cmd resp_cmd bind bind_method group public trigger  # [[route]]
 ```
 
 | 键 | 作用 | 备注 |
@@ -62,15 +62,16 @@ from req resp req_cmd resp_cmd name bind bind_method interval handler  # [[route
 `[db]` | 服务级数据库 | `enabled/dsn/log_sql/slow_threshold/busy_timeout/max_read_conns` |
 `bind` | 身份字段（key） | 值取运行时 `ClientID`；`reqctx` 生成 `ToXxx()` |
 `bind_method` | 覆盖身份方法名 | 连写字段用（`devicemac` → `ToDeviceMac`） |
-`interval` | 周期发送 | 只挂发起端；一个服务可挂多条 |
-`handler` | 归属文件 | `handler/session.go`；不写归 `default.go` |
+`group` | 业务分组 | 落 `handler/<group>/<msg>.go`；不写则平铺 |
+`public` | 暴露给其他服务 | 生成 `api.go`，经 `p.<Svc>` 调用 |
+`trigger` | 发送时机 | 子表：`login_after` + `interval`，可叠加 |
 
 严格解析：未知键、递归 `use`、端口冲突、重复命令号、模型与属性不匹配，
 全部在 `prism gen/check` 阶段报错并给 Hint。
 
 ## 三、四种业务模型
 
-模型 = 谁发起 × 要不要回；`interval` 与模型正交。
+模型 = 谁发起 × 要不要回；`trigger` 与模型正交。
 
 | 模型 | 何时产生 | handler 签名 | interval |
 |---|---|---|---|
@@ -105,7 +106,9 @@ from req resp req_cmd resp_cmd name bind bind_method interval handler  # [[route
 `gen/boot/<svc>/run.go` | 装配：Config / 任务表 / 启停 | 覆盖 |
 `services/<svc>/reqctx/reqctx.go` | `ReqCtx` + `To` + `ToXxx()` | 覆盖 |
 `services/<svc>/handler/z_handler.go` | 统一注册表 `Handlers()` | 覆盖 |
-`services/<svc>/handler/<file>.go` | 业务方法 | 首次生成 |
+`services/<svc>/handler/<msg>.go` | 业务方法（一报文一文件，`group/` 归组） | 首次生成
+`services/<svc>/handler/on_*.go` | 生命周期钩子（一函数一文件） | 首次生成
+`services/<svc>/handler/internal/` | 自起子服务：sender.go + example/ | 首次生成 |
 `services/<svc>/store/store.go` | cache / db 封装 | 首次生成 |
 `services/<svc>/api.go` | 对外契约 | 首次生成 |
 

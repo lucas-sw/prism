@@ -96,29 +96,41 @@ msg  = "Packet"          # envelope 必填：带 oneof 的信封消息名
 | `resp` | string | 空 | 应答消息名；省略即单向通知 |
 | `req_cmd` | int | 由 codec 决定 | 请求命令号，如 `0x01` |
 | `resp_cmd` | int | 由 codec 决定 | 应答命令号；**无 `resp` 时禁止写** |
-| `name` | string | `req` 去掉 `Req` | 生成的 Go 方法名 |
 | `bind` | string | 空 | 登录绑定的身份字段，**只能 `from = "client"`** |
 | `bind_method` | string | `To` + 字段名 | 覆盖 reqctx 上的身份方法名 |
-| `interval` | duration | 空（不周期） | 周期发送间隔，**只能挂在发起端** |
-| `handler` | string | `default` | 该方法落在 `services/<name>/handler/<handler>.go` |
+| `group` | string | 空 | 业务分组：方法落在 `handler/<group>/<方法名>.go`；不写则平铺 |
+| `public` | bool | `false` | 生成对外 API，其他服务经 `p.<Svc>` 调用；**只能标在接收端** |
+| `trigger` | table | 空 | 发送时机，仅发起端可用，见下 |
 
 细节：
 
-- **`name` 的作用**：生成的方法名，同时是周期任务名，一个服务内必须唯一。
-  `PingReq` → `Ping`；想拆开两个同前缀的请求就显式写 `name`。
+- **方法名固定**：`req` 去掉 `Req` 后缀（`CheckOTAReq` → `CheckOTA`），
+  与报文严格 1:1，**不再有 `name` 键**。
 - **`bind`**：收到该请求时，把消息里的这个字段当作连接身份注册进去。
   `bind = "device_mac"` → 生成 `ctx.ToDeviceMac()`；服务端用
   `ctx.To("dev-1").Send(...)` 定向推送。
 - **`bind_method`**：只想改方法名、不改绑定字段时用，例如
   `bind = "devicemac"` + `bind_method = "ToDeviceMac"`。
-- **`interval`**：一个服务可以挂任意多条，各自独立计时。写在接收端永远不会触发，
-  所以生成期就报错。`interval` 与是否要回包正交，四种模型都能挂。
+- **`trigger`**：子表，两个键可叠加——
+
+  | 键 | 含义 |
+  |---|---|
+  | `login_after` | 登录成功后延迟多久发第一包；**每次登录/重连都重新计时** |
+  | `interval` | 之后每多久发一次；不写表示只发一次 |
+
+  ```toml
+  [route.trigger]
+  login_after = "5s"
+  interval    = "30s"
+  ```
+
+  写在接收端永远不会触发，生成期直接报错。
 
 ## 6. 四种业务模型 × 可用键
 
 模型由「谁发起」×「要不要回」决定：
 
-| 模型 | 触发条件（本端视角） | `resp` | `interval` | handler 签名 |
+| 模型 | 触发条件（本端视角） | `resp` | `trigger` | handler 签名 |
 |---|---|---|---|---|
 | `send-recv` | `from` = 本端 + 有 `resp` | 有 | ✓ | 无（结果走 `OnReply`） |
 | `send-only` | `from` = 本端 + 无 `resp` | 无 | ✓ | 无（结果走 `OnReply`） |
@@ -142,7 +154,7 @@ msg  = "Packet"          # envelope 必填：带 oneof 的信封消息名
 | `第 N 条缺少 req` | 没写 `req` |
 | `请求消息重复` / `方法名重复` / `命令号重复` | 同一服务内冲突 |
 | `声明了 resp_cmd 但省略了 resp` | 单向通知写了回包命令号 |
-| `interval 只能挂在发起端` | 周期路由写在了接收端 |
+| `trigger 只能挂在发起端` | 定时路由写在了接收端 |
 | `声明了 bind 但 from = ...` | 绑定路由不是客户端发起 |
 | `未知编解码器` | `codec` 不是 cmd16 / cmd32 / envelope |
 | `超出 2 字节上限` | `cmd32` 下命令号 > `0xFFFF` |
@@ -192,8 +204,8 @@ req      = "LoginReq"
 resp     = "LoginAns"
 req_cmd  = 0x01
 resp_cmd = 0x81
-name     = "Login"
 bind     = "device_mac"          # 生成 ctx.ToDeviceMac()
+group    = "session"             # → handler/session/login.go
 
 [[route]]
 from     = "client"
@@ -201,12 +213,15 @@ req      = "ReportReq"
 resp     = "ReportAns"
 req_cmd  = 0x02
 resp_cmd = 0x82
+public   = true                  # 生成 api.go，其他服务可经 p.DeviceServer.Report 调用
 
 [[route]]
 from     = "server"
 req      = "PushNotify"          # 本端发起、不回：send-only
 req_cmd  = 0x03
-interval = "30s"                 # 每 30 秒推一次
+
+[route.trigger]
+interval    = "30s"              # 每 30 秒推一次
 ```
 
 `proto/device/device.client.toml`：
@@ -225,8 +240,8 @@ req      = "LoginReq"
 resp     = "LoginAns"
 req_cmd  = 0x01
 resp_cmd = 0x81
-name     = "Login"
 bind     = "device_mac"
+group    = "session"             # → handler/session/login.go
 
 [[route]]
 from     = "client"
@@ -234,7 +249,10 @@ req      = "ReportReq"
 resp     = "ReportAns"
 req_cmd  = 0x02
 resp_cmd = 0x82
-interval = "10s"                 # 每 10 秒上报一次
+
+[route.trigger]
+login_after = "5s"               # 登录后 5s 首包
+interval    = "10s"              # 之后每 10 秒一次
 ```
 
 同一份 `.proto`，两端各写一份 TOML。**两端的命令号必须自己对齐**：框架按各自

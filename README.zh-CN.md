@@ -42,7 +42,10 @@ prism gen && go mod tidy && go run .
 | **三种线格式** | `cmd16` / `cmd32` / `envelope(Packet+oneof)`，改一行 `codec` 即可切换 |
 | **两种传输** | `tcp://` 与 `udp://`，业务代码完全无感（UDP 一报文一帧，不加长度前缀） |
 | **报文按分组装配** | 一个 `.proto` 一个包：`gen/pb/<group>/`，同名消息跨组不冲突 |
-| **三种收发模式** | 请求-应答、单向通知（单发不回）、服务端周期推送（只收不发） |
+| **四种业务模型** | 收发 / 只发不收 / 收进来再回 / 只收不发，由「谁发起 × 要不要回」决定 |
+| **发送时机可叠加** | `trigger.login_after` 管首包、`trigger.interval` 管节奏，可同时写 |
+| **一报文一文件** | 每条路由一个文件，文件名 = 方法名；`group` 建目录归组 |
+| **public 暴露业务** | 标了 `public` 的路由自动生成 `api.go`，其他服务经 `p.<Svc>` 调用 |
 | **服务级资源** | `[cache]` / `[db]` 按服务装配，每服务一份实例，经 `reqctx` 注入 handler |
 | **身份在运行时** | 契约只说「哪个字段是身份」，值取运行时 `ClientID`，可用 `SetClientID` 换 |
 | **零循环依赖** | `services/A` 禁止 import `services/B`，跨服务只经 `gen/p` 的 `p.<Service>` |
@@ -75,6 +78,35 @@ interval   = "2s"                 # 周期发送（仅发起端）
 ```
 
 每个键的类型、默认值、校验规则和对应产物，见 [TOML 关键字参考](docs/TOML.md)。
+
+## 关键字速查
+
+顶层：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+`name` | 文件名推导 | 服务名 = 目录名 = 包名 |
+`listen` / `dial` | — | 端点与角色，二选一 |
+`proto` | 同目录 `.proto` | 协议文件 |
+`codec` | `cmd16` | `cmd16` / `cmd32` / `envelope` |
+`use` | — | 复用 `*.spec.toml`（仅 1 层） |
+`reconnect` / `timeout` | `2s` / `5s` | 重拨间隔 / 请求超时 |
+`cache` / `db` | 关闭 | 服务级缓存与数据库 |
+
+`[[route]]`：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+`from` | 必填 | `client` / `server`，谁发起 |
+`req` / `resp` | — | 消息名；省略 `resp` 即单向通知 |
+`req_cmd` / `resp_cmd` | — | 命令号；`envelope` 可省略（取 oneof 字段号） |
+`bind` | — | 身份字段；`reqctx` 生成 `ToXxx()` |
+`bind_method` | `To`+字段 | 覆盖身份方法名 |
+`group` | — | 业务分组 → `handler/<group>/<msg>.go` |
+`public` | `false` | 生成 `api.go`，其他服务经 `p.<Svc>` 调用 |
+`trigger` | — | 子表：`login_after`（登录后首包）、`interval`（周期） |
+
+方法名固定为报文名去掉 `Req` 后缀（`CheckOTAReq` → `CheckOTA`），不能自定义。
 
 ## 工程结构
 
@@ -162,7 +194,14 @@ handler/internal/
 └── .gitkeep
 ```
 
-在 `on_login.go` 里接线（模板自带注释）：
+`Outbound` 按角色不同（生成时自动选择）：
+
+| 角色 | `OnLogin` 的 `out` | 用法 |
+|---|---|---|
+客户端 | `interaction.Sender` | `out.Send(ctx, cmd, req)` —— 就是自己那条连接 |
+服务端 | `interaction.Router` | `out.To(clientID).Send(...)` 定向 / `out.Broadcast().Send(...)` 广播 |
+
+客户端接线：
 
 ```go
 func (h *Handler) OnLogin(ctx context.Context, clientID string, out Outbound) {
@@ -172,6 +211,20 @@ func (h *Handler) OnLogin(ctx context.Context, clientID string, out Outbound) {
     h.example.Start(ctx)
 }
 ```
+
+服务端接线（先选定设备，再取 Sender）：
+
+```go
+func (h *Handler) OnLogin(ctx context.Context, clientID string, out Outbound) {
+    // 定向推给刚登录的设备
+    _ = out.To(clientID).Send(ctx, pb.CmdGreetNotify, &pb.GreetNotify{Text: "hello"})
+    // 或广播给全部在线设备
+    _ = out.Broadcast().Send(ctx, pb.CmdGreetNotify, &pb.GreetNotify{Text: "broadcast"})
+}
+```
+
+> 服务端调 `rt.Sender()` 没有意义（它指向客户端连接，恒返回离线错误），
+> 所以生成器在服务端注入的是 `Router`。
 
 ## 业务里能拿到什么
 

@@ -75,13 +75,17 @@ msg  = "Packet"   # oneof 信封只填 msg
 ```toml
 [[route]]
 from     = "client"        # client | server（发起方）
-req      = "LoginReq"      # 必填
+req      = "LoginReq"      # 必填；方法名固定为 Login（与报文 1:1）
 resp     = "LoginAns"      # 省略即单向通知
 req_cmd  = 0x01
 resp_cmd = 0x81
-name     = "Login"         # Go 方法名，默认由 req 去掉 Req 推导
 bind     = "device_id"     # 收到后自动绑定连接身份
-interval = "10s"           # 周期发送（仅发起端生效）
+group    = "session"       # 业务分组 → handler/session/login.go
+public   = true            # 生成 api.go，其他服务经 p.<Svc> 调用
+
+[route.trigger]            # 发送时机（仅发起端），两键可叠加
+login_after = "5s"         # 登录成功后 5s 首包
+interval    = "10s"        # 之后每 10s 一次
 ```
 
 ### 三种线格式
