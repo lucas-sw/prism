@@ -245,10 +245,13 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 	g.L("\treturn nil")
 	g.L("}")
 
-	if len(incoming) > 0 {
-		g.L("")
-		g.L("// Handlers 是命令号分发表：类型校验与错误语义由 interaction.NewHandlers 统一处理。")
-		g.L("func (h *Handler) Handlers() map[uint32]%s.Handler {", inter)
+	g.L("")
+	g.L("// Handlers 是命令号分发表：类型校验与错误语义由 interaction.NewHandlers 统一处理。")
+	g.L("func (h *Handler) Handlers() map[uint32]%s.Handler {", inter)
+	if len(incoming) == 0 {
+		// 没有入站路由的服务也要有这张空表：Setup 统一返回 impl.Handlers()。
+		g.L("\treturn map[uint32]%s.Handler{}", inter)
+	} else {
 		g.L("\treturn %s.NewHandlers([]%s.HandlerSpec{", inter, inter)
 		for _, r := range incoming {
 			g.L("\t\t{")
@@ -267,8 +270,8 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 			g.L("\t\t},")
 		}
 		g.L("\t})")
-		g.L("}")
 	}
+	g.L("}")
 	src, err := g.Bytes()
 	if err != nil {
 		return nil, err
@@ -303,6 +306,30 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 		return nil, err
 	}
 	out = append(out, Artifact{Path: dir + "/lifecycle.go", Content: lsrc, Policy: CreateIfMissing})
+
+	// wire.go 是「构造期注入」的接缝：gen/boot 在 assembly.Build 内回调它，
+	// 此时运行时核心（Egress/ClientConn/Sender）已就绪但尚未收包。
+	// 只首次生成，之后由业务改写，取代「先 New 再 SetXxx」的补丁式注入。
+	wire := goFile("handler")
+	wire.Use("github.com/lucas-sw/prism/pkg/assembly")
+	wire.L("// NewWith 由 gen/boot 在 assembly.Build 内回调：此刻运行时核心已就绪")
+	wire.L("// （Egress / ClientConn / Sender 可用），但还没开始收包。")
+	wire.L("//")
+	wire.L("// 需要出站能力的业务模块在这里注入，例如：")
+	wire.L("//")
+	wire.L("//\tfunc NewWith(rt *assembly.Runtime) *Handler {")
+	wire.L("//\t\th := New()")
+	wire.L("//\t\th.ota.notifier = rt.Sender()")
+	wire.L("//\t\treturn h")
+	wire.L("//\t}")
+	wire.L("func NewWith(_ *assembly.Runtime) *Handler {")
+	wire.L("\treturn New()")
+	wire.L("}")
+	wsrc, err := wire.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, Artifact{Path: dir + "/wire.go", Content: wsrc, Policy: CreateIfMissing})
 
 	for _, file := range order {
 		routes, ok := byFile[file]

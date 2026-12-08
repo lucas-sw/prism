@@ -24,8 +24,16 @@ type Protocol interface {
 
 // Blueprint 是装配输入：全部来自生成物与业务实现。
 type Blueprint struct {
-	Protocol  Protocol
-	Handlers  map[uint32]interaction.Handler
+	Protocol Protocol
+	Handlers map[uint32]interaction.Handler
+	// Setup 在「运行时核心已就绪、尚未开始收包」的时机回调：
+	// rt.Egress()、rt.ClientConn()、rt.Sender() 都已可用，业务可以据此构造
+	// 自己的 handler，并在构造时直接注入出站能力，而不是先 New 再 SetXXX 打补丁。
+	//
+	// 返回值与 Handlers 语义完全一致，会被挂载为入站分发表。
+	// 与 Handlers 互斥（同时设置直接报错），避免静默覆盖。
+	// 返回 error 时 Build 会执行已注册的 OnClose 钩子再返回错误。
+	Setup     func(rt *Runtime) (map[uint32]interaction.Handler, error)
 	Tasks     []interaction.Task
 	Transport pnet.Transport
 	Logger    *slog.Logger
@@ -92,6 +100,13 @@ type Runtime struct {
 
 	mu   sync.RWMutex
 	peer *session.Peer
+
+	// 关闭钩子：Setup 里创建的后台任务靠它随运行时一起优雅退出。
+	// 按注册的逆序执行，且只执行一次（Shutdown 幂等）。
+	closeMu   sync.Mutex
+	closeFns  []func() error
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // Build 装配实例，不产生网络副作用。
@@ -102,6 +117,10 @@ func Build(cfg Config, bp Blueprint) (*Runtime, error) {
 	}
 	if bp.Protocol == nil {
 		return nil, fmt.Errorf("step validate: protocol is required")
+	}
+	// 两种装配方式只能选一种：否则 Setup 的返回值会悄悄覆盖 Handlers，难以排查。
+	if bp.Handlers != nil && bp.Setup != nil {
+		return nil, fmt.Errorf("step validate: Blueprint.Handlers 与 Blueprint.Setup 互斥 -> Hint: 需要 rt（Egress/ClientConn）时只写 Setup，其余只写 Handlers")
 	}
 
 	logger := bp.Logger
@@ -160,13 +179,7 @@ func Build(cfg Config, bp Blueprint) (*Runtime, error) {
 		}
 	}
 
-	// ③ build-pipeline
-	pipes := make(map[uint32]*interaction.Pipeline, len(bp.Handlers))
-	for cmd, h := range bp.Handlers {
-		pipes[cmd] = interaction.NewPipeline(bp.Protocol, h, bp.Middleware, hook)
-	}
-
-	// ④ build-scheduler
+	// ③ build-scheduler（入站分发在 Runtime 就绪后再挂：Setup 需要 rt）
 	sched := interaction.NewScheduler()
 	for _, t := range bp.Tasks {
 		if err := sched.Add(t); err != nil {
@@ -185,7 +198,7 @@ func Build(cfg Config, bp Blueprint) (*Runtime, error) {
 		transport: tr,
 		wirer:     w,
 		framer:    f,
-		pipes:     pipes,
+		pipes:     make(map[uint32]*interaction.Pipeline, len(bp.Handlers)),
 		sched:     sched,
 		eg:        interaction.NewEgress(bp.Protocol, time.Duration(cfg.Protocol.Timeout)*time.Second, interaction.RetryPolicy{}, hook),
 		log:       logger,
@@ -205,8 +218,38 @@ func Build(cfg Config, bp Blueprint) (*Runtime, error) {
 		r.feed.add(r.observe)
 	}
 
+	// ④ 入站分发表：先给 rt（Setup 需要 Egress/ClientConn），再挂表。
+	handlers := bp.Handlers
+	if bp.Setup != nil {
+		hs, setupErr := bp.Setup(r)
+		if setupErr != nil {
+			// Setup 可能已经启动了后台任务、打开了资源，交给 OnClose 回收。
+			_ = r.runCloseHooks()
+			return nil, fmt.Errorf("step setup: %w", setupErr)
+		}
+		handlers = hs
+	}
+	if err := r.addHandlers(handlers); err != nil {
+		_ = r.runCloseHooks()
+		return nil, fmt.Errorf("step build-pipeline: %w", err)
+	}
+
 	// ⑤ banner 在 Start 时打印：此时入站处理表已注册完毕，命令数才准确。
 	return r, nil
+}
+
+// addHandlers 把命令号分发表挂到运行时。
+func (r *Runtime) addHandlers(hs map[uint32]interaction.Handler) error {
+	for cmd, h := range hs {
+		if h == nil {
+			return fmt.Errorf("nil handler for 0x%02X", cmd)
+		}
+		if _, dup := r.pipes[cmd]; dup {
+			return fmt.Errorf("duplicate handler for 0x%02X", cmd)
+		}
+		r.pipes[cmd] = interaction.NewPipeline(r.protocol, h, r.bp.Middleware, r.hook)
+	}
+	return nil
 }
 
 // describe 描述运行时的静态状态。
@@ -258,16 +301,41 @@ func (r *Runtime) RegisterTasks(ts ...interaction.Task) error {
 func (r *Runtime) RegisterHandlers(hs map[uint32]interaction.Handler) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for cmd, h := range hs {
-		if h == nil {
-			return fmt.Errorf("step register-handlers: nil handler for 0x%02X", cmd)
-		}
-		if _, dup := r.pipes[cmd]; dup {
-			return fmt.Errorf("step register-handlers: duplicate handler for 0x%02X", cmd)
-		}
-		r.pipes[cmd] = interaction.NewPipeline(r.protocol, h, r.bp.Middleware, r.hook)
+	if err := r.addHandlers(hs); err != nil {
+		return fmt.Errorf("step register-handlers: %w", err)
 	}
 	return nil
+}
+
+// OnClose 注册运行时关闭钩子，Shutdown 时按注册的逆序执行。
+//
+// 典型用法：Setup 里拉起的后台任务（下载器、上报循环、DB）在这里收尾，
+// 不必再让 gen/boot 额外调用 SetStop / Close 之类的方法。
+// 钩子里的错误会被收集，但不会阻断后续钩子与连接关闭。
+func (r *Runtime) OnClose(fn func() error) {
+	if fn == nil {
+		return
+	}
+	r.closeMu.Lock()
+	r.closeFns = append(r.closeFns, fn)
+	r.closeMu.Unlock()
+}
+
+// runCloseHooks 逆序执行关闭钩子；重复调用只执行一次。
+func (r *Runtime) runCloseHooks() error {
+	r.closeOnce.Do(func() {
+		r.closeMu.Lock()
+		fns := make([]func() error, len(r.closeFns))
+		copy(fns, r.closeFns)
+		r.closeMu.Unlock()
+
+		for i := len(fns) - 1; i >= 0; i-- {
+			if err := fns[i](); err != nil && r.closeErr == nil {
+				r.closeErr = err
+			}
+		}
+	})
+	return r.closeErr
 }
 
 // Start 是唯一的网络副作用点。
@@ -454,7 +522,9 @@ func (r *Runtime) onDisconnect(p *session.Peer) {
 	}
 }
 
-// Shutdown 有序关闭：停止接收 → 等待在途 → 停止调度 → 关闭连接。
+// Shutdown 有序关闭：停止接收 → 等待在途 → 停止调度 → 跑关闭钩子 → 关闭连接。
+//
+// 关闭钩子排在连接关闭之前：业务可以趁连接还在，把最后一批通知发出去。
 func (r *Runtime) Shutdown(ctx context.Context) error {
 	if r.observe != nil {
 		r.observe.close(ctx)
@@ -467,13 +537,20 @@ func (r *Runtime) Shutdown(ctx context.Context) error {
 		}
 	}
 	r.sched.Stop()
+	hookErr := r.runCloseHooks()
 	if r.srv != nil {
-		return r.srv.CloseAll()
+		if err := r.srv.CloseAll(); err != nil {
+			return err
+		}
+		return hookErr
 	}
 	if r.peer != nil {
-		return r.peer.Close()
+		if err := r.peer.Close(); err != nil {
+			return err
+		}
+		return hookErr
 	}
-	return nil
+	return hookErr
 }
 
 // ClientID 返回本端当前使用的客户端身份；服务端没有这个概念，返回空串。

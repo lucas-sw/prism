@@ -3,6 +3,30 @@
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 模块路径 `github.com/lucas-sw/prism`，托管于 GitHub。
 
+## [v0.2.2] - 2026-12-08
+
+装配层解耦：出站能力不再是「先 Build 再打补丁」。
+
+### 新增
+
+- `assembly.Blueprint.Setup func(rt *Runtime) (map[uint32]interaction.Handler, error)`：
+  在运行时核心就绪、尚未收包时回调，业务可在构造 handler 时直接注入出站能力。
+  与 `Handlers` 互斥，同时设置立即报错。
+- `Runtime.OnClose(func() error)`：注册关闭钩子，`Shutdown` 时逆序执行且只执行一次；
+  `Setup` 失败时也会执行，用于回收已分配资源。
+- `Runtime.Sender()`：与连接绑定的出站发送器（`Send`/`Call`），
+  业务模块不必再持有 `Conn` 或 `Runtime`。
+- 生成物新增 `services/<svc>/handler/wire.go`（首次生成后归业务维护）：
+  `NewWith(rt)` 是构造期注入的接缝，替代 `SetNotify` 之类的事后补丁。
+
+### 变更
+
+- `gen/boot/<svc>/run.go` 改用 `bp.Setup`：`handler.New()` 在 `Build` 内部、
+  运行时就绪后调用；服务端 `SetTo` 与 `[db]` 的 `Store.Open` 一并移入 Setup，
+  `Store.Close` 走 `OnClose`。
+- `Handler.Handlers()` 现在总是生成（无入站路由时返回空表），
+  让 Setup 的返回形态对所有服务一致。
+
 ## [v0.2.1] - 2026-12-08
 
 修复 `prism init` 生成的 go.mod 版本号，解决下游服务拉不到依赖的问题。

@@ -198,6 +198,7 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.Use("github.com/lucas-sw/prism/pkg/assembly")
 	frame := g.UseAs("github.com/lucas-sw/prism/pkg/frame", "pframe")
 	pnet := g.UseAs("github.com/lucas-sw/prism/pkg/net", "pnet")
+	interpkg := g.Use("github.com/lucas-sw/prism/pkg/interaction")
 	g.Use("context")
 	g.Use("fmt")
 	g.Use("log/slog")
@@ -214,14 +215,7 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("\t\tLog:      assembly.LogConfig{Level: \"info\"},")
 	g.L("\t}")
 	g.L("")
-	g.L("\timpl := %s.New()", svcPkg)
-	if svc.DB.Enabled {
-		// 数据层由契约 [db].enabled 打开；未启用的工程不生成这段，也不 import pkg/db。
-		g.L("\tif err := impl.Store.Open(ctx); err != nil {")
-		g.L("\t\treturn fmt.Errorf(%s, err)", quote("open db "+svc.Name+": %w"))
-		g.L("\t}")
-		g.L("\tdefer func() { _ = impl.Store.Close() }()")
-	}
+	g.L("\tvar impl *%s.Handler", svcPkg)
 	g.L("")
 	g.L("\tbp := assembly.Blueprint{")
 	g.L("\t\tProtocol:  Protocol{},")
@@ -237,9 +231,22 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 		g.L("\t\tLoginKey:  LoginKey,")
 	}
 	g.L("\t}")
-	if len(svc.IncomingRoutes()) > 0 {
-		g.L("\tbp.Handlers = impl.Handlers()")
+	g.L("\t// Setup 在运行时核心就绪后回调：此时 rt.Egress()/ClientConn()/Sender() 都能用，")
+	g.L("\t// 业务构造 handler 时即可注入出站能力，不必再「先 Build 再 SetNotify」打补丁。")
+	g.L("\tbp.Setup = func(rt *assembly.Runtime) (map[uint32]%s.Handler, error) {", interpkg)
+	g.L("\t\timpl = %s.NewWith(rt)", svcPkg)
+	if svc.HasBind() && svc.Role == ir.RoleServer {
+		g.L("\t\timpl.SetTo(func(clientID string) %s.Conn { return rt.PeerConn(clientID) })", interpkg)
 	}
+	if svc.DB.Enabled {
+		// 数据层由契约 [db].enabled 打开；未启用的工程不生成这段，也不 import pkg/db。
+		g.L("\t\tif err := impl.Store.Open(ctx); err != nil {")
+		g.L("\t\t\treturn nil, fmt.Errorf(%s, err)", quote("open db "+svc.Name+": %w"))
+		g.L("\t\t}")
+		g.L("\t\trt.OnClose(func() error { return impl.Store.Close() })")
+	}
+	g.L("\t\treturn impl.Handlers(), nil")
+	g.L("\t}")
 	if svc.Role == ir.RoleServer {
 		g.L("\tif impl.OnOnline != nil {")
 		g.L("\t\tbp.OnOnline = impl.OnOnline")
@@ -253,15 +260,9 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("\tif err != nil {")
 	g.L("\t\treturn fmt.Errorf(%s, err)", quote("build "+svc.Name+": %w"))
 	g.L("\t}")
-	if svc.Role == ir.RoleServer {
-		interpkg := g.Use("github.com/lucas-sw/prism/pkg/interaction")
-		g.L("\t// 服务端定向推送：按设备身份定位连接。")
-		g.L("\timpl.SetTo(func(clientID string) %s.Conn { return rt.PeerConn(clientID) })", interpkg)
-	}
-	g.L("")
 	// 周期任务：生成物只声明数据，装配交给 interaction.NewTasks。
 	if routes := svc.IntervalRoutes(); len(routes) > 0 {
-		inter := g.Use("github.com/lucas-sw/prism/pkg/interaction")
+		inter := interpkg
 		g.Use("google.golang.org/protobuf/proto")
 		g.L("\t// 周期任务：命令号、间隔、构造与应答容器，装配由运行时完成。")
 		// send：客户端走自身连接，服务端逐连接广播。
