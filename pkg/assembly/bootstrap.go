@@ -71,10 +71,16 @@ type Blueprint struct {
 	// 在线状态回调：框架只提供事件，不做持久化补传。
 	OnOnline  func(clientID string)
 	OnOffline func(clientID string)
+
+	// OnListen 在监听端真正开始 accept 之后回调，参数是实际地址（:0 时已解析）。
+	//
+	// 只用于「启动顺序」这类需要等待就绪的场景：app 层据此确认 server 已可连，
+	// 再拉起依赖它的 client。业务不要在这里做耗时操作，它在 Start 的同步路径上。
+	OnListen func(addr string)
 }
 
-// Steps 是精简后的装配步骤（5 步）。
-var Steps = []string{"validate", "build-transport", "build-pipeline", "build-scheduler", "banner"}
+// steps 是装配步骤数（仅用于横幅展示）。
+const steps = 5
 
 // Runtime 是装配结果；Build 结束时不存在任何连接。
 //
@@ -286,7 +292,7 @@ func (r *Runtime) banner() {
 		"client_id", r.cfg.Service.ClientID,
 		"commands", cmds,
 		"hook", "slog",
-		"steps", len(Steps),
+		"steps", steps,
 	)
 }
 
@@ -473,6 +479,9 @@ func (r *Runtime) Start(ctx context.Context) error {
 		r.sched.Start()
 		r.sched.Pause() // 登录成功前不跑定时任务
 		r.log.Info("listen", "addr", srv.Addr(), "role", "server")
+		if r.bp.OnListen != nil {
+			r.bp.OnListen(srv.Addr())
+		}
 	case "client":
 		peer, err := session.Dial(r.transport, r.cfg.Service.Addr, r.wirer, r.framer, r.protocol, r.cfg.Service.ClientID, build)
 		if err != nil {

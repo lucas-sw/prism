@@ -24,6 +24,7 @@ type RawService struct {
 	Dial      string
 	Reconnect string
 	Timeout   string
+	Order     int `toml:"order"`
 	Proto     string
 	CodecName string
 	CodecOpts map[string]any
@@ -105,6 +106,7 @@ type fileRaw struct {
 	Dial      string     `toml:"dial"`
 	Reconnect string     `toml:"reconnect"`
 	Timeout   string     `toml:"timeout"`
+	Order     int        `toml:"order"`
 	Proto     string     `toml:"proto"`
 	Codec     any        `toml:"codec"`
 	Cache     cacheRaw   `toml:"cache"`
@@ -137,6 +139,7 @@ func ParseService(path string) (*RawService, error) {
 		Dial:      raw.Dial,
 		Reconnect: raw.Reconnect,
 		Timeout:   raw.Timeout,
+		Order:     raw.Order,
 		Proto:     raw.Proto,
 		Cache:     raw.Cache,
 		DB:        raw.DB,
@@ -232,7 +235,7 @@ func decodeFile(path string) (*fileRaw, error) {
 	}
 	if len(keys) > 0 {
 		sort.Strings(keys)
-		return nil, fmt.Errorf("[contract:parse] %s: 未知顶层键 %v -> Hint: 可用键为 name/use/listen/dial/reconnect/timeout/proto/codec/route",
+		return nil, fmt.Errorf("[contract:parse] %s: 未知顶层键 %v -> Hint: 可用键为 name/use/listen/dial/reconnect/timeout/order/proto/codec/cache/db/route",
 			rel(path), keys)
 	}
 	return &raw, nil

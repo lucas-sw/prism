@@ -99,6 +99,7 @@ interval    = "30s"              # 之后每 30s 一次
 `codec` | `cmd16` | `cmd16` / `cmd32` / `envelope` |
 `use` | — | 复用 `*.spec.toml`（仅 1 层） |
 `reconnect` / `timeout` | `2s` / `5s` | 重拨间隔 / 请求超时 |
+`order` | unset | Start order, smaller first; default server before client |
 `cache` / `db` | 关闭 | 服务级缓存与数据库 |
 
 `[[route]]`：

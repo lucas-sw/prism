@@ -3,7 +3,6 @@ package emitter
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/lucas-sw/prism/internal/gen/codec"
 	"github.com/lucas-sw/prism/internal/gen/ir"
@@ -293,12 +292,28 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("// Protocol 暴露本服务的协议实现，工具据此编解码。")
 	g.L("var Proto = Protocol{}")
 	g.L("")
+	if svc.Role == ir.RoleServer {
+		g.Use("sync")
+		g.L("// ready 在监听成功后关闭：pkg/app 据此先起 server、再起依赖它的 client。")
+		g.L("var (")
+		g.L("\treadyOnce sync.Once")
+		g.L("\treadyCh   = make(chan struct{})")
+		g.L(")")
+		g.L("")
+		g.L("// Ready 返回就绪信号：监听成功后关闭。")
+		g.L("func Ready() <-chan struct{} { return readyCh }")
+		g.L("")
+	} else {
+		g.L("// Ready 只对监听端有意义；拨号端由重连循环自己兜底。")
+		g.L("func Ready() <-chan struct{} { return nil }")
+		g.L("")
+	}
 	g.L("// Run 启动服务 %s，直到 ctx 取消。", svc.Name)
 	g.L("func Run(ctx context.Context, logger *slog.Logger) error {")
 	g.L("\tcfg := assembly.Config{")
 	g.L("\t\tService: assembly.ServiceConfig{")
 	g.L("\t\t\tName: %s, Role: %s, Addr: %s, ClientID: %s,", quote(svc.Name), quote(string(svc.Role)), quote(svc.Addr), quote(clientID(svc)))
-	g.L("\t\t\tReconnect: %s, ReconnectEvery: %d,", quote(formatDur(svc.Reconnect)), svc.Reconnect)
+	g.L("\t\t\tReconnectEvery: %d,", svc.Reconnect)
 	g.L("\t\t},")
 	g.L("\t\tProtocol: assembly.ProtocolConfig{Framing: %s, Timeout: %d},", quote(svc.Codec.Type), int(svc.Timeout.Seconds()))
 	g.L("\t\tLog:      assembly.LogConfig{Level: \"info\"},")
@@ -319,6 +334,9 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	if svc.HasBind() && svc.Role == ir.RoleServer {
 		g.L("\t\tLoginCmd:  LoginCmd,")
 		g.L("\t\tLoginKey:  LoginKey,")
+	}
+	if svc.Role == ir.RoleServer {
+		g.L("\t\tOnListen: func(string) { readyOnce.Do(func() { close(readyCh) }) },")
 	}
 	g.L("\t}")
 	g.L("\t// Setup 在运行时核心就绪后回调：此时 rt.Egress()/ClientConn()/Sender() 都能用，")
@@ -510,6 +528,7 @@ func emitBootEntry(p *ir.Project) ([]byte, error) {
 	g.Use("context")
 	g.Use("log/slog")
 	g.Use("os")
+	g.UseAs("github.com/lucas-sw/prism/pkg/app", "app")
 	for _, svc := range sortedService(p) {
 		g.UseAs(p.Module+"/gen/boot/"+svc.Name, bootAlias(svc.Name))
 	}
@@ -529,16 +548,11 @@ func emitBootEntry(p *ir.Project) ([]byte, error) {
 		}
 	}
 
-	g.L("// Run 拉起全部服务，直到 ctx 取消或某个服务失败。")
-	g.L("func Run(ctx context.Context, logger *slog.Logger) error {")
-	if len(handFacades) > 0 {
-		g.L("// 手写门面：服务启动前注入，保证 p.<Service> 可解析。")
-		for _, f := range handFacades {
-			g.L("\tp.%s = %s.NewAPI(nil)", ir.GoIdent(f.Service), facadeAlias(f.Service))
-		}
-		g.L("")
-	}
-
+	g.L("// RegisterAll 注入手写门面并注册全部服务。")
+	g.L("//")
+	g.L("// 顺序不在这里决定：pkg/app 按 order → 角色（server 先）→ 名字排序，")
+	g.L("// 并在 server 就绪（Ready 关闭）后才拉起下一个服务。")
+	g.L("func RegisterAll() {")
 	if len(handFacades) > 0 {
 		g.L("\t// 手写门面：服务启动前注入，保证 p.<Service> 可解析。")
 		for _, f := range handFacades {
@@ -546,17 +560,18 @@ func emitBootEntry(p *ir.Project) ([]byte, error) {
 		}
 		g.L("")
 	}
-	g.L("\terrCh := make(chan error, %d)", len(p.Services))
-	g.L("\tgo func() { errCh <- %s.Run(ctx, logger) }()", bootAlias(p.Services[0].Name))
-	for _, svc := range sortedService(p)[1:] {
-		g.L("\tgo func() { errCh <- %s.Run(ctx, logger) }()", bootAlias(svc.Name))
+	for _, svc := range sortedService(p) {
+		g.L("\tapp.Register(app.Spec{")
+		g.L("\t\tName: %s, Role: %s, Order: %d,", quote(svc.Name), quote(string(svc.Role)), svc.Order)
+		g.L("\t\tRun: %s.Run, Ready: %s.Ready(),", bootAlias(svc.Name), bootAlias(svc.Name))
+		g.L("\t})")
 	}
-	g.L("\tselect {")
-	g.L("\tcase err := <-errCh:")
-	g.L("\t\treturn err")
-	g.L("\tcase <-ctx.Done():")
-	g.L("\t\treturn nil")
-	g.L("\t}")
+	g.L("}")
+	g.L("")
+	g.L("// Run 拉起注册的服务：默认全部，可用 -services=a,b 或 PRISM_SERVICES 只起一部分。")
+	g.L("func Run(ctx context.Context, logger *slog.Logger) error {")
+	g.L("\tRegisterAll()")
+	g.L("\treturn app.Run(ctx, logger, app.Only(app.ServicesFromArgs(os.Args[1:])...))")
 	g.L("}")
 	g.L("")
 	g.L("// MustRun 是 main 的极简入口：失败直接退出。")
@@ -578,9 +593,6 @@ func clientID(svc ir.Service) string {
 	}
 	return ""
 }
-
-// formatDur 把时长格式化成 Go 源码里的字符串字面量。
-func formatDur(d time.Duration) string { return d.String() }
 
 // bootAlias 返回 gen/boot/<svc> 的 import 别名。
 func bootAlias(name string) string {

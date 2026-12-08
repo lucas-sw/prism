@@ -14,7 +14,7 @@
 **铁律：1 个含 `listen` 或 `dial` 的 TOML = 1 个服务。**
 不含端点的文件不会被生成任何东西，只能被别的文件 `use`。
 
-## 1. 顶层键（8 个）
+## 1. 顶层键（9 个）
 
 | 键 | 类型 | 默认 | 作用 | 影响产物 |
 |---|---|---|---|---|
@@ -24,6 +24,7 @@
 | `dial` | string | 空 | 同上，本端拨号 | `gen/boot/<name>/run.go` 的 Dial |
 | `reconnect` | duration | `2s` | 客户端断线重拨间隔 | 重拨循环 |
 | `timeout` | duration | `5s` | 发起请求的默认超时 | `assembly.Config.Protocol.Timeout` |
+| `order` | int | `0`（未指定） | 启动次序，越小越先 | `gen/boot/boot.go` 注册的 `app.Spec.Order` |
 | `proto` | string | 同 stem 的 `.proto` | 协议文件（相对当前 TOML） | `gen/pb/<group>/` |
 | `codec` | string 或 table | `cmd16` | 线格式，见 §2 | `gen/boot/<name>/codec.go` |
 
@@ -37,6 +38,9 @@
   想共用一份协议时显式写 `proto = "echo.proto"`（`prism init` 就是这么生成的）。
 - **`use` 的合并顺序**：先套 spec 的 `codec` 与 `[[route]]`，再用本文件的
   `codec` 覆盖；`proto` 以本文件为准。spec 里**禁止**出现 `use` / `listen` / `dial`。
+- **`order` 决定启动顺序**：显式写就按数值升序（必须 ≥ 0）；不写则 server 先于
+  client，同角色按服务名。app 会等 server 真正监听成功（`assembly.OnListen`）
+  再拉起下一个服务，所以 client 不会先拨号告警、再靠重连兜底。
 
 ## 2. `codec`：三种线格式
 

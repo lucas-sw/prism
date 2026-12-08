@@ -12,6 +12,9 @@ go run .
 
 `prism init` 生成一个可直接运行的双端工程：`echo_client` 每 2 秒发一次 `PingReq`，`echo_server` 回 `PingAns`。
 
+只起其中一个：`go run . -services=echo_server`（或 `PRISM_SERVICES=echo_server go run .`）。
+默认顺序是 server 先、client 后；server 监听成功后才会拉起 client。
+
 **应该看到**：
 
 ```json

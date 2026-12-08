@@ -31,6 +31,9 @@ type Service struct {
 	Addr string
 	// Reconnect 是客户端重拨间隔（服务端无意义）。
 	Reconnect time.Duration
+	// Order 是显式启动次序（TOML order = N），0 表示未指定：
+	// 未指定时由 pkg/app 按「server 先、client 后，同角色按名字」排序。
+	Order int
 	// Timeout 是 Call 默认超时。
 	Timeout time.Duration
 	// Proto 是协议文件的绝对路径。

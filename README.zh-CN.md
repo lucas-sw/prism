@@ -91,6 +91,7 @@ interval   = "2s"                 # 周期发送（仅发起端）
 `codec` | `cmd16` | `cmd16` / `cmd32` / `envelope` |
 `use` | — | 复用 `*.spec.toml`（仅 1 层） |
 `reconnect` / `timeout` | `2s` / `5s` | 重拨间隔 / 请求超时 |
+`order` | 未指定 | 启动次序，越小越先；默认 server 先、client 后 |
 `cache` / `db` | 关闭 | 服务级缓存与数据库 |
 
 `[[route]]`：

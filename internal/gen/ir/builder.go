@@ -121,8 +121,13 @@ func normalize(raw *RawService) (Service, error) {
 		codecName = "cmd16"
 	}
 
+	if raw.Order < 0 {
+		return Service{}, fmt.Errorf("[ir:order] %s: order 不能为负数 -> Hint: 越小越先，不写即按 server/client", rel(raw.Source))
+	}
+
 	svc := Service{
 		Name:      name,
+		Order:     raw.Order,
 		Role:      role,
 		Scheme:    scheme,
 		Addr:      addr,
