@@ -93,6 +93,9 @@ jobs:
           cd demo
           "$prism" gen
           "$prism" gen
+          # 新工程还没有 go.sum，默认 -mod=readonly 下 go build 会立刻失败（不联网），
+          # 所以必须先 tidy。这也是 README 里写给用户的顺序。
+          go mod tidy
           go build ./...
           "$prism" check
 
