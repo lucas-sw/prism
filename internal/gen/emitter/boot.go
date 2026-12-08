@@ -159,6 +159,57 @@ func (e BootEmitter) emitCodecFile(p *ir.Project, svc ir.Service) ([]byte, error
 
 	g.L("// Framing 返回线格式名。")
 	g.L("func (Protocol) Framing() string { return %s }", quote(svc.Codec.Type))
+	g.L("")
+
+	// 下面三个导出钩子给观测/调试工具用（如控制台手动发帧）：
+	// 没有它们，工具只能看到命令号，既拿不到消息名，也构造不出消息。
+	g.L("// NewMessage 按命令号构造本协议的消息；未知命令返回 nil。")
+	g.L("func NewMessage(cmd uint32) proto.Message { return newMessage(cmd) }")
+	g.L("")
+	g.L("// MessageName 返回命令号对应的消息名；未知命令返回空串。")
+	g.L("func MessageName(cmd uint32) string {")
+	g.L("\tswitch cmd {")
+	seenName := map[uint32]bool{}
+	for _, r := range svc.Routes {
+		if r.HasCmd && !seenName[r.Cmd] {
+			seenName[r.Cmd] = true
+			g.L("\tcase 0x%02X:", r.Cmd)
+			g.L("\t\treturn %s", quote(r.Req))
+		}
+		if r.HasResp && !seenName[r.RespCmd] {
+			seenName[r.RespCmd] = true
+			g.L("\tcase 0x%02X:", r.RespCmd)
+			g.L("\t\treturn %s", quote(r.Resp))
+		}
+	}
+	g.L("\t}")
+	g.L("\treturn \"\"")
+	g.L("}")
+	g.L("")
+	g.L("// CommandInfo 描述本服务认识的一个命令。")
+	g.L("type CommandInfo struct {")
+	g.L("\tCmd  uint32")
+	g.L("\tName string")
+	g.L("\t// Reply 为 true 表示这是应答命令。")
+	g.L("\tReply bool")
+	g.L("}")
+	g.L("")
+	g.L("// Commands 返回本服务的全部命令（供控制台列下拉框）。")
+	g.L("func Commands() []CommandInfo {")
+	g.L("\treturn []CommandInfo{")
+	seenCmdInfo := map[uint32]bool{}
+	for _, r := range svc.Routes {
+		if r.HasCmd && !seenCmdInfo[r.Cmd] {
+			seenCmdInfo[r.Cmd] = true
+			g.L("\t\t{Cmd: 0x%02X, Name: %s},", r.Cmd, quote(r.Req))
+		}
+		if r.HasResp && !seenCmdInfo[r.RespCmd] {
+			seenCmdInfo[r.RespCmd] = true
+			g.L("\t\t{Cmd: 0x%02X, Name: %s, Reply: true},", r.RespCmd, quote(r.Resp))
+		}
+	}
+	g.L("\t}")
+	g.L("}")
 
 	return g.Bytes()
 }
@@ -233,6 +284,15 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.Use("log/slog")
 	g.Use("time")
 
+	g.L("// Runtime 是 Run 启动后暴露的运行时句柄。")
+	g.L("//")
+	g.L("// 供控制台 / 观测工具（如 prismtt）在 Run 期间订阅帧、手动发帧；")
+	g.L("// 进程退出后置回 nil。业务代码不要依赖它。")
+	g.L("var Runtime *assembly.Runtime")
+	g.L("")
+	g.L("// Protocol 暴露本服务的协议实现，工具据此编解码。")
+	g.L("var Proto = Protocol{}")
+	g.L("")
 	g.L("// Run 启动服务 %s，直到 ctx 取消。", svc.Name)
 	g.L("func Run(ctx context.Context, logger *slog.Logger) error {")
 	g.L("\tcfg := assembly.Config{")
@@ -296,6 +356,8 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("\tif err != nil {")
 	g.L("\t\treturn fmt.Errorf(%s, err)", quote("build "+svc.Name+": %w"))
 	g.L("\t}")
+	g.L("\tRuntime = rt")
+	g.L("\tdefer func() { Runtime = nil }()")
 	// 注入本服务的跨服务门面：public 路由生成的方法在这里生效。
 	if serviceHasPublic(p, svc.Name) {
 		apiPkg := g.Use(svc.Pkg(p.Module))
