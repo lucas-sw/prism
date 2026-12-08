@@ -135,7 +135,42 @@ p.EchoServer.Version()
 
 `gen/p` 只声明纯接口，永不 import `services/*`，因此不存在循环依赖。
 
-## 6. 日常命令
+## 6. 出站：构造期注入（Setup）
+
+业务要主动往外发东西时，**不需要**先造 handler、再等运行时出来打补丁。
+
+`gen/boot` 生成的是这一段：
+
+```go
+bp.Setup = func(rt *assembly.Runtime) (map[uint32]interaction.Handler, error) {
+    impl = handler.NewWith(rt)   // 此刻 Egress / ClientConn / Sender 都可用
+    return impl.Handlers(), nil
+}
+rt, err := assembly.Build(cfg, bp)
+```
+
+`services/<svc>/handler/wire.go` 是留给你的接缝（只首次生成，之后随便改）：
+
+```go
+func NewWith(rt *assembly.Runtime) *Handler {
+    h := New()
+    h.notifier = senderNotifier{rt.Sender()} // 出站能力在构造期注入
+    return h
+}
+```
+
+三个要点：
+
+| 能力 | 用途 |
+|---|---|
+| `bp.Setup(rt)` | 运行时核心就绪、尚未收包时回调；与 `bp.Handlers` 互斥 |
+| `rt.Sender()` | 绑定本端连接的 `Send`/`Call`，业务不用持有 `Conn`/`Runtime` |
+| `rt.OnClose(fn)` | Setup 里拉起的后台任务随 `Shutdown` 逆序关闭；Setup 失败也会执行 |
+
+`Handler` 结构体在 `handler.go`（只首次生成），可以自由加字段；
+`z_handler.go` 才是每次覆盖的注册表。
+
+## 7. 日常命令
 
 ```bash
 prism gen      # 契约 → gen/，并补 services/ 缺失骨架
@@ -144,7 +179,7 @@ prism doctor   # 工具链自检
 prism doc web  # 打开 http://127.0.0.1:8099
 ```
 
-## 7. 常见问题
+## 8. 常见问题
 
 | 现象 | 原因 |
 |---|---|

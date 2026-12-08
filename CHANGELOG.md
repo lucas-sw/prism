@@ -27,6 +27,18 @@
 - `Handler.Handlers()` 现在总是生成（无入站路由时返回空表），
   让 Setup 的返回形态对所有服务一致。
 
+## [v0.2.3] - 2026-12-08
+
+把 `Handler` 结构体从「每次覆盖」的生成物里挪出来，让业务字段能长期存活。
+
+### 变更
+
+- 新增 `services/<svc>/handler/handler.go`（首次生成后归业务维护）：
+  承载 `Handler` 结构体、`New()`、`SetTo`/`SetLookup`/`lookup`。
+  业务想加自己的字段（引擎、队列、通知器）直接加在这里，`prism gen` 不再抹掉。
+- `z_handler.go` 只保留随路由变化的 `Handlers()` 注册表（仍每次覆盖）。
+- `docs/USAGE.md` 增加「出站：构造期注入（Setup）」一节。
+
 ## [v0.2.1] - 2026-12-08
 
 修复 `prism init` 生成的 go.mod 版本号，解决下游服务拉不到依赖的问题。

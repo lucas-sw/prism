@@ -198,8 +198,52 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 	order, byFile := groupByFile(incoming)
 	desc := e.descFor(svc)
 
+	// 结构体与构造器放到 handler.go（CreateIfMissing，归业务维护）：
+	// 业务往往要往 Handler 上加自己的字段（如 ota 运行时），放在每次覆盖的
+	// z_handler.go 里会被下一次 prism gen 抹掉。
+	hf := goFile("handler")
+	storePkg := hf.Use(p.Module + "/services/" + svc.Name + "/store")
+	hinter := hf.Use("github.com/lucas-sw/prism/pkg/interaction")
+
+	hf.L("// Handler 承载本服务的全部入站处理（按契约 file 键分文件）。")
+	hf.L("//")
+	hf.L("// 这个类型归业务所有：prism gen 只在文件缺失时生成，之后可以自由加字段。")
+	hf.L("type Handler struct {")
+	hf.L("\tStore *%s.Store", storePkg)
+	hf.L("\t// To 是运行时注入的默认查找：按 bind 字段的值精确匹配连接。")
+	hf.L("\tTo func(clientID string) %s.Conn", hinter)
+	hf.L("\t// Lookup 可替换「怎么找这个 client」；为 nil 时退回 To。")
+	hf.L("\tLookup func(clientID string) %s.Conn", hinter)
+	hf.L("}")
+	hf.L("")
+	hf.L("// New 构造入站层并装配依赖。")
+	hf.L("func New() *Handler {")
+	hf.L("\treturn &Handler{Store: %s.New()}", storePkg)
+	hf.L("}")
+	hf.L("")
+	hf.L("// SetTo 由 gen/boot 在 Setup 阶段注入（定向推送能力）。")
+	hf.L("func (h *Handler) SetTo(to func(clientID string) %s.Conn) { h.To = to }", hinter)
+	hf.L("")
+	hf.L("// SetLookup 替换「按业务标识找连接」的方法。")
+	hf.L("//")
+	hf.L("// 默认按 bind 字段的取值精确匹配；需要前缀/大小写/别名等规则时，")
+	hf.L("// 在 OnStart 里注册自己的实现即可，例如：")
+	hf.L("//")
+	hf.L("//\th.SetLookup(func(id string) interaction.Conn { return h.To(strings.ToUpper(id)) })")
+	hf.L("func (h *Handler) SetLookup(fn func(clientID string) %s.Conn) { h.Lookup = fn }", hinter)
+	hf.L("")
+	hf.L("// lookup 优先用业务注册的 Lookup，否则精确匹配。")
+	hf.L("func (h *Handler) lookup(clientID string) %s.Conn {", hinter)
+	hf.L("\tif h.Lookup != nil {")
+	hf.L("\t\treturn h.Lookup(clientID)")
+	hf.L("\t}")
+	hf.L("\tif h.To != nil {")
+	hf.L("\t\treturn h.To(clientID)")
+	hf.L("\t}")
+	hf.L("\treturn nil")
+	hf.L("}")
+
 	g := goFile("handler")
-	storePkg := g.Use(p.Module + "/services/" + svc.Name + "/store")
 	inter := g.Use("github.com/lucas-sw/prism/pkg/interaction")
 
 	var pb, q string
@@ -209,43 +253,6 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 		g.Use("google.golang.org/protobuf/proto")
 	}
 
-	g.L("// Handler 承载本服务的全部入站处理（按契约 file 键分文件）。")
-	g.L("type Handler struct {")
-	g.L("\tStore *%s.Store", storePkg)
-	g.L("\t// To 是运行时注入的默认查找：按 bind 字段的值精确匹配连接。")
-	g.L("\tTo func(clientID string) %s.Conn", inter)
-	g.L("\t// Lookup 可替换「怎么找这个 client」；为 nil 时退回 To。")
-	g.L("\tLookup func(clientID string) %s.Conn", inter)
-	g.L("}")
-	g.L("")
-	g.L("// New 构造入站层并装配依赖。")
-	g.L("func New() *Handler {")
-	g.L("\treturn &Handler{Store: %s.New()}", storePkg)
-	g.L("}")
-	g.L("")
-	g.L("// SetTo 由 gen/boot 在运行时构建完成后注入（定向推送能力）。")
-	g.L("func (h *Handler) SetTo(to func(clientID string) %s.Conn) { h.To = to }", inter)
-	g.L("")
-	g.L("// SetLookup 替换「按业务标识找连接」的方法。")
-	g.L("//")
-	g.L("// 默认按 bind 字段的取值精确匹配；需要前缀/大小写/别名等规则时，")
-	g.L("// 在 OnStart 里注册自己的实现即可，例如：")
-	g.L("//")
-	g.L("//\th.SetLookup(func(id string) interaction.Conn { return h.To(strings.ToUpper(id)) })")
-	g.L("func (h *Handler) SetLookup(fn func(clientID string) %s.Conn) { h.Lookup = fn }", inter)
-	g.L("")
-	g.L("// lookup 优先用业务注册的 Lookup，否则精确匹配。")
-	g.L("func (h *Handler) lookup(clientID string) %s.Conn {", inter)
-	g.L("\tif h.Lookup != nil {")
-	g.L("\t\treturn h.Lookup(clientID)")
-	g.L("\t}")
-	g.L("\tif h.To != nil {")
-	g.L("\t\treturn h.To(clientID)")
-	g.L("\t}")
-	g.L("\treturn nil")
-	g.L("}")
-
-	g.L("")
 	g.L("// Handlers 是命令号分发表：类型校验与错误语义由 interaction.NewHandlers 统一处理。")
 	g.L("func (h *Handler) Handlers() map[uint32]%s.Handler {", inter)
 	if len(incoming) == 0 {
@@ -277,7 +284,15 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 		return nil, err
 	}
 	// handler.go 是纯生成物：路由变了注册表必须跟着变，因此每次覆盖。
-	out := []Artifact{{Path: dir + "/z_handler.go", Content: src, Policy: Overwrite}}
+	// handler.go 是结构体与构造器：业务可自由加字段，只在首次生成。
+	hs, err := hf.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	out := []Artifact{
+		{Path: dir + "/handler.go", Content: hs, Policy: CreateIfMissing},
+		{Path: dir + "/z_handler.go", Content: src, Policy: Overwrite},
+	}
 
 	// 生命周期与业务方法都是手写物：仅首次生成。
 	life := goFile("handler")
