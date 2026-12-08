@@ -47,15 +47,16 @@ jobs:
       - name: Architecture assertions
         run: go test ./archtest -v
 
-  example:
+  scaffold:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        # prism init 会把 go.mod 的 require 指向最近一次发布，需要完整 tag 信息。
 
       # 只定义下限：1.21 是最低要求，更高版本同样必须通过。
       - uses: actions/setup-go@v5
         with:
-          go-version: ${{ matrix.go }}
+          go-version: '1.21'
           cache: true
 
       - name: Install protoc
@@ -71,25 +72,32 @@ jobs:
           go build -o .bin/prism ./cmd/prism
           echo "$PWD/.bin" >> "$GITHUB_PATH"
 
-      - name: Single-service example
-        working-directory: example/single-service
+      # 走一遍真实用户路径：init → gen → gen → build。
+      # 之前这里引用 example/ 目录，但示例早在 v0.2.0 就删了（见 CHANGELOG），
+      # 于是 job 一直是红的。改成现场脚手架，覆盖同样的事还多测了 init。
+      - name: Scaffold smoke test
         run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          cd "$work"
+          prism init demo -m example.com/demo
+          cd demo
           prism gen
-          go build ./...
-          prism check
-
-      - name: Multi-service example
-        working-directory: example/multi-service
-        run: |
           prism gen
           go build ./...
           prism check
 
       - name: Verify generation is reproducible
         run: |
-          for ex in example/single-service example/multi-service; do
-            ( cd "$ex" && prism gen >/dev/null )
-          done
+          set -euo pipefail
+          work="$(mktemp -d)"
+          cd "$work"
+          prism init demo -m example.com/demo
+          cd demo
+          prism gen >/dev/null
+          cp -a "$work/demo" "$work/before"
+          prism gen >/dev/null
           # .pb.go 顶部 "// protoc / // protoc-gen-go" banner 随工具链版本变化，
           # 与生成逻辑无关；忽略它，避免因 protoc 版本不同而误报。
-          git diff --exit-code -I'^//[[:space:]]*protoc' -- example/ && echo "generation is idempotent"
+          diff -r -I'^//[[:space:]]*protoc' "$work/before" "$work/demo" \
+            && echo "generation is idempotent"

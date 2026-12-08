@@ -148,8 +148,13 @@ func run(t *testing.T, dir, name string, args ...string) {
 	}
 }
 
-// runOnce 编译并运行工程一段时间，返回 stdout+stderr。
-func runOnce(t *testing.T, root string, d time.Duration) string {
+// runUntil 编译并运行工程，直到 pred 成立或超时，然后杀掉进程返回全部输出。
+//
+// 早期实现在这里 sleep 固定时长再断言。CI 上会偶发失败：客户端首次拨号可能
+// 撞上服务端还没 listen，按 reconnect 退避重拨，等真正连上时窗口已经用完，
+// 断言只能看到重拨日志。改成轮询输出后，成功路径比固定 sleep 更快，失败路径
+// 也能拿到完整日志（固定 sleep 超时只能看到空输出）。
+func runUntil(t *testing.T, root string, timeout time.Duration, desc string, pred func(string) bool) string {
 	t.Helper()
 	bin := filepath.Join(root, "app")
 	run(t, root, "go", "build", "-o", bin, ".")
@@ -162,10 +167,38 @@ func runOnce(t *testing.T, root string, d time.Duration) string {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(d)
-	_ = cmd.Process.Kill()
-	_, _ = cmd.Process.Wait()
-	return buf.String()
+	defer func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	}()
+
+	deadline := time.Now().Add(timeout)
+	for {
+		out := buf.String()
+		if pred(out) {
+			return out
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("%s：%s 内未达成，输出：\n%s", desc, timeout, out)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// outFrame 是本端发出的帧在日志里的标记。
+const outFrame = "\"dir\":\"out\""
+
+// hasOut 判断日志里既出现过本端发出的帧，又包含全部 want。
+func hasOut(s string, want ...string) bool {
+	if !strings.Contains(s, outFrame) {
+		return false
+	}
+	for _, w := range want {
+		if !strings.Contains(s, w) {
+			return false
+		}
+	}
+	return true
 }
 
 // writeHandler 用给定的方法集覆盖服务端 handler/default.go。
@@ -200,16 +233,6 @@ func (h *Handler) Login(ctx *reqctx.ReqCtx, req *pb.LoginReq) (*pb.LoginAns, err
 	return &pb.LoginAns{}, nil
 }
 `
-
-// waitFor 轮询等待日志中出现 want。
-func waitFor(t *testing.T, root string, d time.Duration, want string) string {
-	t.Helper()
-	out := runOnce(t, root, d)
-	if !strings.Contains(out, want) {
-		t.Fatalf("输出中未找到 %q:\n%s", want, out)
-	}
-	return out
-}
 
 // 场景 1：TCP cmd16 双端对打 + bind + 省略 resp 的单向推送。
 func TestC2C_Cmd16_Bind_Unary(t *testing.T) {
@@ -266,15 +289,11 @@ interval = "500ms"
 	prepare(t, root, "example.com/c2c16")
 	writeHandler(t, root, "example.com/c2c16", "echo_server", loginEmptyMethod+pingEchoMethod)
 
-	out := runOnce(t, root, 3*time.Second)
-	// R5 运行时守卫：interval=500ms，3 秒内至少调度两次。
+	// R5 运行时守卫：interval=500ms，必须真的调度多次。
 	// 只断言「有一次应答」会放过「任务注册了但从不调度」。
-	if n := strings.Count(out, `"dir":"out"`); n < 2 {
-		t.Fatalf("周期任务应至少调度 2 次（interval=1s，运行 3s），实际 %d 次:\n%s", n, out)
-	}
-	if !strings.Contains(out, "echo: ping@") {
-		t.Fatalf("应答载荷未回显:\n%s", out)
-	}
+	runUntil(t, root, 20*time.Second, "周期任务至少调度 2 次且回显载荷", func(out string) bool {
+		return strings.Count(out, outFrame) >= 2 && strings.Contains(out, "echo: ping@")
+	})
 }
 
 // 场景 2：TCP cmd32 双端对打。
@@ -319,10 +338,9 @@ interval = "1s"
 	}))
 	prepare(t, root, "example.com/c2c32")
 	writeHandler(t, root, "example.com/c2c32", "echo_server", pingEchoMethod)
-	out := runOnce(t, root, 3*time.Second)
-	if !strings.Contains(out, `"dir":"out"`) || !strings.Contains(out, "echo: ping@") {
-		t.Fatalf("cmd32 未跑通:\n%s", out)
-	}
+	runUntil(t, root, 20*time.Second, "cmd32 双端收发跑通", func(out string) bool {
+		return hasOut(out, "echo: ping@")
+	})
 }
 
 // 场景 3：TCP envelope（oneof）双端对打。
@@ -377,10 +395,9 @@ interval = "1s"
 	}))
 	prepare(t, root, "example.com/c2cenv")
 	writeHandler(t, root, "example.com/c2cenv", "echo_server", pingEchoMethod)
-	out := runOnce(t, root, 3*time.Second)
-	if !strings.Contains(out, `"dir":"out"`) || !strings.Contains(out, "echo: ping@") {
-		t.Fatalf("envelope 未跑通:\n%s", out)
-	}
+	runUntil(t, root, 20*time.Second, "envelope 双端收发跑通", func(out string) bool {
+		return hasOut(out, "echo: ping@")
+	})
 }
 
 // 场景 4：同仓多服务经 p.<Service> 调用（含无返回值方法）+ 并发读写 p.Cache。
@@ -517,10 +534,11 @@ func main() {
 }
 `)
 	prepare(t, root, "example.com/c2cfa")
-	out := runOnce(t, root, 4*time.Second)
-	if !strings.Contains(out, "FACADE version=v1") {
-		t.Fatalf("跨服务门面调用失败:\n%s", out)
-	}
+	// 门面调用出现后仍要多跑一会儿，确保并发写缓存的 goroutine 真的执行过。
+	start := time.Now()
+	out := runUntil(t, root, 20*time.Second, "跨服务门面调用返回 v1", func(out string) bool {
+		return strings.Contains(out, "FACADE version=v1") && time.Since(start) > 3*time.Second
+	})
 	if strings.Contains(out, "concurrent map") || strings.Contains(out, "DATA RACE") {
 		t.Fatalf("并发缓存存在竞态:\n%s", out)
 	}
@@ -608,13 +626,9 @@ func (h *Handler) Ping(ctx *reqctx.ReqCtx, req *pb.PingReq) (*pb.Pong, error) {
 }
 `)
 
-	out := runOnce(t, root, 4*time.Second)
-	if !strings.Contains(out, `"outcome":"biz_err"`) {
-		t.Fatalf("应记为 biz_err:\n%s", out)
-	}
-	if !strings.Contains(out, `"reply_sent":true`) {
-		t.Fatalf("零字节应答也必须回包:\n%s", out)
-	}
+	out := runUntil(t, root, 20*time.Second, "bool-only 失败应答回包", func(out string) bool {
+		return strings.Contains(out, `"outcome":"biz_err"`) && strings.Contains(out, `"reply_sent":true`)
+	})
 	if strings.Contains(out, `"task failed"`) {
 		t.Fatalf("客户端不应超时:\n%s", out)
 	}
@@ -664,16 +678,11 @@ interval = "500ms"
 	// 不覆盖 logic.go：直接用生成的默认空实现。
 	prepare(t, root, "example.com/c2cdef")
 
-	out := runOnce(t, root, 3*time.Second)
-	if !strings.Contains(out, `"outcome":"ok"`) {
-		t.Fatalf("默认实现应正常处理:\n%s", out)
-	}
-	if !strings.Contains(out, `"reply_sent":true`) {
-		t.Fatalf("默认实现必须回包:\n%s", out)
-	}
-	if n := strings.Count(out, `"dir":"out"`); n < 2 {
-		t.Fatalf("客户端应收到至少 2 次应答，实际 %d:\n%s", n, out)
-	}
+	out := runUntil(t, root, 20*time.Second, "默认实现回包至少 2 次", func(out string) bool {
+		return strings.Contains(out, `"outcome":"ok"`) &&
+			strings.Contains(out, `"reply_sent":true`) &&
+			strings.Count(out, outFrame) >= 2
+	})
 	if strings.Contains(out, `"task failed"`) {
 		t.Fatalf("默认实现不应超时:\n%s", out)
 	}
