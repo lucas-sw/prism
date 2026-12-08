@@ -237,3 +237,87 @@ func TestSchedulerAddAfterStartRuns(t *testing.T) {
 		t.Fatal("运行中新增的任务未被调度")
 	}
 }
+
+// TestSchedulerStopCancelsRunningTask：任务阻塞在 c.Ctx().Done() 时，Stop 必须快速返回。
+func TestSchedulerStopCancelsRunningTask(t *testing.T) {
+	started := make(chan struct{})
+	task := &fakeTask{
+		name:     "block",
+		interval: 10 * time.Millisecond,
+		fn: func(c *interaction.Context) error {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-c.Ctx().Done()
+			return nil
+		},
+	}
+	s := interaction.NewScheduler()
+	if err := s.Add(task); err != nil {
+		t.Fatal(err)
+	}
+	s.Start()
+
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("task 未启动")
+	}
+
+	done := make(chan struct{})
+	go func() { s.Stop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Stop 被阻塞任务卡住")
+	}
+}
+
+// TestSchedulerConcurrentStartStop：并发 Start/Stop 不 panic、不残留协程状态。
+func TestSchedulerConcurrentStartStop(t *testing.T) {
+	task := &counterTask{name: "flap", every: 5 * time.Millisecond}
+	s := interaction.NewScheduler()
+	if err := s.Add(task); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 30; j++ {
+				s.Start()
+				time.Sleep(time.Millisecond)
+				s.Stop()
+			}
+		}()
+	}
+	wg.Wait()
+	s.Stop() // 幂等
+}
+
+// TestSchedulerRestartAfterStop：Stop 后可以重新 Start 并继续触发。
+func TestSchedulerRestartAfterStop(t *testing.T) {
+	task := &counterTask{name: "again", every: 5 * time.Millisecond}
+	s := interaction.NewScheduler()
+	if err := s.Add(task); err != nil {
+		t.Fatal(err)
+	}
+
+	s.Start()
+	time.Sleep(30 * time.Millisecond)
+	s.Stop()
+	before := task.n.Load()
+
+	s.Start()
+	deadline := time.Now().Add(time.Second)
+	for task.n.Load() <= before && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	s.Stop()
+	if task.n.Load() <= before {
+		t.Fatal("重启后任务未继续触发")
+	}
+}

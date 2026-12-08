@@ -4,17 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"sync"
 	"time"
 
-	"google.golang.org/protobuf/proto"
-
 	pframe "github.com/lucas-sw/prism/pkg/frame"
 	"github.com/lucas-sw/prism/pkg/interaction"
 	pnet "github.com/lucas-sw/prism/pkg/net"
 	"github.com/lucas-sw/prism/pkg/session"
+	"google.golang.org/protobuf/proto"
 )
 
 // Protocol 是生成的协议表：判应答 + 编解码 + 取 seq。
@@ -136,7 +136,7 @@ func Build(cfg Config, bp Blueprint) (*Runtime, error) {
 
 	logger := bp.Logger
 	if logger == nil {
-		logger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: parseLevel(cfg.Log.Level)}))
+		logger = newDefaultLogger(cfg.Log.Level)
 	}
 	periodic := map[uint32]time.Duration{}
 	if pr, ok := bp.Protocol.(interface {
@@ -717,6 +717,17 @@ func (r *Runtime) Egress() *interaction.Egress { return r.eg }
 // Scheduler 暴露调度器。
 func (r *Runtime) Scheduler() *interaction.Scheduler { return r.sched }
 
+// newDefaultLogger 是 bp.Logger 缺省时的日志：JSON 一行一条，直接进采集链路。
+// 生成工程自己会传 logger，这里只服务程序化装配。
+func newDefaultLogger(level string) *slog.Logger {
+	return newJSONLogger(os.Stdout, level)
+}
+
+// newJSONLogger 是默认日志的实际构造，抽出来便于测试捕获输出。
+func newJSONLogger(w io.Writer, level string) *slog.Logger {
+	return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: parseLevel(level)}))
+}
+
 func parseLevel(s string) slog.Level {
 	switch s {
 	case "debug":
@@ -813,4 +824,179 @@ func (r *Runtime) reconnectLoop(ctx context.Context, build func(*session.Peer) m
 			break
 		}
 	}
+}
+
+// dynConn 是指向「当前活跃连接」的稳定视图。
+//
+// Service 在整个进程生命周期内只创建一次；断线重连后视图自动指向新连接，
+// 调用方无需重建。离线时 Call / Send 返回 session.ErrOffline。
+type dynConn struct {
+	r        *Runtime
+	clientID string // 配置的静态身份，离线时兜底
+}
+
+// Conn 是出站连接的稳定视图，与 interaction.Conn 接口一致。
+type Conn = interaction.Conn
+
+var _ Conn = dynConn{}
+
+// Call 把调用转发给当前活跃连接（关联号由该连接分配）。
+func (d dynConn) Call(ctx context.Context, cmd uint32, payload []byte) ([]byte, error) {
+	p := d.r.currentPeer()
+	if p == nil {
+		return nil, session.ErrOffline
+	}
+	return p.Call(ctx, cmd, payload)
+}
+
+// Send 把单向帧转发给当前活跃连接。
+func (d dynConn) Send(cmd uint32, payload []byte) error {
+	p := d.r.currentPeer()
+	if p == nil {
+		return session.ErrOffline
+	}
+	return p.Send(cmd, payload)
+}
+
+// ClientID 优先返回活跃连接的身份，离线时回退到配置值。
+func (d dynConn) ClientID() string {
+	if p := d.r.currentPeer(); p != nil {
+		if id := p.ClientID(); id != "" {
+			return id
+		}
+	}
+	return d.clientID
+}
+
+// currentPeer 读取当前活跃连接，可能在返回后立即失效，调用方需容忍发送失败。
+func (r *Runtime) currentPeer() *session.Peer {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.peer == nil {
+		return nil
+	}
+	select {
+	case <-r.peer.Done():
+		return nil
+	default:
+	}
+	return r.peer
+}
+
+// ClientConn 返回客户端的动态连接视图，进程内创建一次即可长期复用。
+func (r *Runtime) ClientConn() Conn { return dynConn{r: r, clientID: r.cfg.Service.ClientID} }
+
+// PeerConn 返回服务端到指定设备的动态连接视图；设备离线时返回 ErrOffline。
+func (r *Runtime) PeerConn(clientID string) Conn { return peerConn{r: r, clientID: clientID} }
+
+// peerConn 是按身份定位连接的动态视图。
+type peerConn struct {
+	r        *Runtime
+	clientID string
+}
+
+func (p peerConn) Call(ctx context.Context, cmd uint32, payload []byte) ([]byte, error) {
+	peer, ok := p.r.reg.To(p.clientID)
+	if !ok {
+		return nil, session.ErrOffline
+	}
+	return peer.Call(ctx, cmd, payload)
+}
+
+func (p peerConn) Send(cmd uint32, payload []byte) error {
+	peer, ok := p.r.reg.To(p.clientID)
+	if !ok {
+		return session.ErrOffline
+	}
+	return peer.Send(cmd, payload)
+}
+
+func (p peerConn) ClientID() string { return p.clientID }
+
+// Sender 是与本端连接绑定的出站发送器。
+//
+// 它把「用哪个连接、怎么编码、怎么关联应答」都收在框架里，业务模块只需要
+// 关心命令号与消息：internal/ 下的自研模块因此不必持有 *assembly.Runtime，
+// 也不会因为拿不到 Conn 而写出 nil 判断。
+//
+// 客户端用自身连接；服务端请改用 Router()（按设备定向或广播），
+// 这里的 Sender 面向「单连接」的客户端场景——服务端调用会一直返回 ErrOffline。
+type Sender = interaction.Sender
+
+// Sender 返回绑定本端连接的发送器，进程内创建一次即可长期复用。
+//
+// 断线期间调用返回 session.ErrOffline，重连后自动指回新连接。
+func (r *Runtime) Sender() Sender { return sender{rt: r} }
+
+// sender 是 Sender 的默认实现。
+type sender struct{ rt *Runtime }
+
+// Send 实现 Sender。
+func (s sender) Send(ctx context.Context, cmd uint32, req proto.Message) error {
+	return s.rt.eg.Send(ctx, s.rt.ClientConn(), cmd, req)
+}
+
+// Call 实现 Sender。
+func (s sender) Call(ctx context.Context, cmd uint32, req, resp proto.Message) error {
+	return s.rt.eg.Call(ctx, s.rt.ClientConn(), cmd, req, resp)
+}
+
+// Router 是服务端按设备定位的出站能力。
+//
+// 客户端只有一条连接，用 Sender 就够；服务端面对 N 台设备，
+// 必须显式选择目标，所以单独一个形状，避免把「发给谁」藏进隐式状态。
+type Router = interaction.Router
+
+// Router 返回服务端出站路由器。
+//
+// 仅服务端有意义：客户端请用 Sender()。
+func (r *Runtime) Router() Router { return router{rt: r} }
+
+type router struct{ rt *Runtime }
+
+// To 实现 Router。
+func (rt router) To(clientID string) Sender { return peerSender{rt: rt.rt, clientID: clientID} }
+
+// Broadcast 实现 Router。
+func (rt router) Broadcast() Sender { return broadcastSender{rt: rt.rt} }
+
+// peerSender 把发送定向到一台设备。
+type peerSender struct {
+	rt       *Runtime
+	clientID string
+}
+
+// Send 实现 Sender。
+func (p peerSender) Send(ctx context.Context, cmd uint32, req proto.Message) error {
+	return p.rt.eg.Send(ctx, p.rt.PeerConn(p.clientID), cmd, req)
+}
+
+// Call 实现 Sender。
+func (p peerSender) Call(ctx context.Context, cmd uint32, req, resp proto.Message) error {
+	return p.rt.eg.Call(ctx, p.rt.PeerConn(p.clientID), cmd, req, resp)
+}
+
+// broadcastSender 向全部在线设备发送；单台失败不影响其它设备。
+type broadcastSender struct{ rt *Runtime }
+
+// Send 实现 Sender。
+func (b broadcastSender) Send(ctx context.Context, cmd uint32, req proto.Message) error {
+	var firstErr error
+	for _, peer := range b.rt.Peers() {
+		if err := b.rt.eg.Send(ctx, peer, cmd, req); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+// Call 实现 Sender：广播不等待应答，语义上等同 Send。
+func (b broadcastSender) Call(ctx context.Context, cmd uint32, req, resp proto.Message) error {
+	var firstErr error
+	for _, peer := range b.rt.Peers() {
+		if err := b.rt.eg.Call(ctx, peer, cmd, req, resp); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }

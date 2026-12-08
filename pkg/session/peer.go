@@ -83,6 +83,8 @@ type Peer struct {
 	inflight sync.WaitGroup
 	done     chan struct{}
 	closed   sync.Once
+	// onClose 在连接真正关闭后同步执行一次（服务端用它把 Peer 从注册表摘掉）。
+	onClose func()
 
 	// envelope 非 nil 时改走信封收发：由 HeaderCodec 决定头部布局，
 	// 用 Header.ReqID 代替 Seq 做应答配对。
@@ -165,6 +167,9 @@ func (p *Peer) Close() error {
 	p.closed.Do(func() {
 		close(p.done)
 		err = p.conn.Close()
+		if p.onClose != nil {
+			p.onClose()
+		}
 	})
 	return err
 }

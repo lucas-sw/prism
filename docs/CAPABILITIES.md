@@ -120,7 +120,7 @@ from req resp req_cmd resp_cmd bind bind_method group public trigger  # [[route]
 定向发送 | `handler.To(id)`（由 `Runtime.PeerConn` 注入） |
 可替换查找 | `handler.SetLookup(fn)` |
 周期任务 | `Scheduler`（ticker 驱动，`SetInterval` / `SetEnabled` / 暂停恢复） |
-报文观测 | `Runtime.Subscribe(hook)` / `ToObserve()` 的 `/api/events` |
+报文观测 | `Runtime.Subscribe(hook)`（返回取消函数）/ `ToObserve()` 的 `/api/events` |
 身份设置 | `Runtime.SetClientID` / `Runtime.ClientID` |
 会话作废 | `Runtime.Invalidate`（重连后按序补报） |
 缓存 / 数据库 | `pkg/cache`、`pkg/db`，由 `store` 装配 |

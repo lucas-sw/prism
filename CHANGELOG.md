@@ -5,6 +5,31 @@
 
 ## [Unreleased]
 
+### pkg：并发与网络缺陷修复
+
+- `interaction.Scheduler`：每轮 Start..Stop 使用独立 runState（ctx + WaitGroup）；`Stop` 取消 ctx，阻塞在 `c.Ctx().Done()` 的任务可立即退出；并发 `Start`/`Stop` 不再 WaitGroup 撞车
+- `net.UDP`：改为单读循环 + 按对端分发表，修复多客户端串包与「每个包都被当成新连接」；每连接独立接收队列（满则丢弃，不阻塞主循环）；`Close` 联动关闭全部子连接
+- `session.Server`：`Peer.Close` 时同步从注册表摘除，去掉每条连接一个等 `Done` 的 goroutine；新增 `Server.Close`（停止监听 + 关连接）
+- `interaction.Pipeline`：中间件洋葱链在构造期一次性装配，消除每帧闭包分配
+
+### pkg/assembly：并发修复与目录收敛（破坏性）
+
+- 修复 `frameFeed` 数据竞争：订阅表改为 copy-on-write，读路径取快照遍历、写路径换新切片，不再原地改数组
+- 订阅者改用自增 id 标识：不再对 `interaction.Hook` 做 `==` 比较，含 map/func 字段的实现不会 panic
+- `Runtime.Subscribe(hook)` 改为返回取消函数 `func()`（幂等）；删除 `Runtime.Unsubscribe`
+- 删除 V0 遗留：`assembly.Load` / `assembly.Parse`（运行时不再读 prism.toml）、`CacheConfig` / `DBConfig`
+- 删除未被使用的 `NewLogger` / `LogOptions` / `NewHook` / `Steps`；默认日志收敛为 `newDefaultLogger`（JSON → stdout）
+- 删除未使用的 `ServiceConfig.Reconnect`（字符串形态），只保留 `ReconnectEvery`；旧工程的 `gen/` 需重新生成
+- 文件收敛：源码 9 → 3（config / bootstrap / observe），测试 10 → 3；删除死目录 `cmd/prism/templates/`（12 个文件）
+
+### 启动编排：pkg/app
+
+- 新增 `pkg/app`：服务注册表 + 顺序拉起；生成物只负责 `RegisterAll()`
+- 默认顺序：server 先、client 后，同角色按服务名；server 监听成功（`assembly.OnListen`）后才拉起下一个
+- 新增契约键 `order = N`：显式覆盖默认顺序（越小越先）
+- 选择性启动：`go run . -services=a,b` 或 `PRISM_SERVICES=a,b`；未知服务名报错并列出可用服务
+- `pkg/app.FailFast(false)` 可让单个服务失败不拖垮整体
+
 ### 破坏性变更：契约简化
 
 - 删除路由键 `name`：方法名固定为 `req` 去掉 `Req` 后缀（`CheckOTAReq` → `CheckOTA`），与报文 1:1

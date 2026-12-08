@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"time"
 )
 
@@ -26,7 +27,15 @@ func (UDP) Listen(addr string) (Listener, error) {
 		return nil, fmt.Errorf(
 			"[prism/net:udp] listen %s failed: %w -> Hint: 端口可能被占用，或地址不可用", addr, err)
 	}
-	return &udpListener{pc: pc}, nil
+	l := &udpListener{
+		pc:       pc,
+		acceptCh: make(chan *udpConn, udpAcceptBacklog),
+		peers:    make(map[string]*udpConn),
+		closed:   make(chan struct{}),
+		readDone: make(chan struct{}),
+	}
+	go l.readLoop()
+	return l, nil
 }
 
 // Dial 建立到 addr 的 UDP 连接。
@@ -44,29 +53,109 @@ func (UDP) Dial(addr string) (net.Conn, error) {
 	return conn, nil
 }
 
-// udpListener 用 PacketConn 模拟 Listener：每次 Accept 返回一个「面向单对端」的连接。
+// udpListener 用 PacketConn 模拟 Listener：每个对端对应一条「逻辑连接」。
+//
+// 共享的 PacketConn 只能有一个读者，否则多对端会串包（谁抢到算谁的）。
+// 因此这里由 readLoop 统一收包，再按来源地址分发到各连接的接收队列；
+// Accept 只负责把新对端对应的连接交给上层。
 type udpListener struct {
-	pc net.PacketConn
+	pc       net.PacketConn
+	acceptCh chan *udpConn
+
+	mu     sync.Mutex
+	peers  map[string]*udpConn // 对端地址 → 连接
+	closed chan struct{}
+
+	closeOnce sync.Once
+	readDone  chan struct{}
 }
 
-// Accept 等待一个来自新对端的报文，并返回绑定该对端的连接。
-//
-// 实现方式：先在共享 PacketConn 上读一条报文，记录来源地址，
-// 之后该连接的所有 Read 都只接受来自同一地址的报文。
+// udpAcceptBacklog 是待 Accept 的连接上限；超出后丢弃新对端，避免无界增长。
+const udpAcceptBacklog = 64
+
+// udpRecvBacklog 是单连接待读报文上限；满了直接丢弃（UDP 本就允许丢包）。
+const udpRecvBacklog = 64
+
+// Accept 返回一个新对端的连接。同一对端只会返回一次。
 func (l *udpListener) Accept() (net.Conn, error) {
+	select {
+	case <-l.closed:
+		return nil, ErrListenerClosed
+	default:
+	}
+	select {
+	case c := <-l.acceptCh:
+		return c, nil
+	case <-l.closed:
+		return nil, ErrListenerClosed
+	}
+}
+
+// readLoop 是唯一的收包者：按来源分发，读到错误（含 Close）即退出。
+func (l *udpListener) readLoop() {
+	defer close(l.readDone)
 	buf := make([]byte, udpMaxDatagram)
 	for {
 		n, from, err := l.pc.ReadFrom(buf)
 		if err != nil {
-			return nil, err
+			return
 		}
-		c := &udpConn{pc: l.pc, peer: from, first: append([]byte(nil), buf[:n]...)}
-		return c, nil
+		payload := append([]byte(nil), buf[:n]...)
+		key := from.String()
+
+		l.mu.Lock()
+		if l.peers == nil { // 已 Close
+			l.mu.Unlock()
+			return
+		}
+		c := l.peers[key]
+		isNew := c == nil
+		if isNew {
+			c = newUDPConn(l.pc, from)
+			c.onClose = l.remove
+			l.peers[key] = c
+		}
+		l.mu.Unlock()
+
+		c.enqueue(payload)
+		if !isNew {
+			continue
+		}
+		select {
+		case l.acceptCh <- c:
+		default: // Accept 积压：丢弃这个新对端
+			c.close()
+		}
 	}
 }
 
-// Close 关闭底层监听。
-func (l *udpListener) Close() error { return l.pc.Close() }
+// remove 在连接关闭时把它从分发表摘掉。
+func (l *udpListener) remove(c *udpConn) {
+	l.mu.Lock()
+	if l.peers != nil {
+		if old := l.peers[c.peer.String()]; old == c {
+			delete(l.peers, c.peer.String())
+		}
+	}
+	l.mu.Unlock()
+}
+
+// Close 关闭监听：停读循环、关闭全部子连接。
+func (l *udpListener) Close() error {
+	l.closeOnce.Do(func() {
+		close(l.closed)
+		_ = l.pc.Close() // 让 readLoop 的 ReadFrom 立刻返回
+		l.mu.Lock()
+		peers := l.peers
+		l.peers = nil
+		l.mu.Unlock()
+		for _, c := range peers {
+			c.close()
+		}
+		<-l.readDone
+	})
+	return nil
+}
 
 // Addr 返回监听地址。
 func (l *udpListener) Addr() string { return l.pc.LocalAddr().String() }
@@ -75,51 +164,99 @@ func (l *udpListener) Addr() string { return l.pc.LocalAddr().String() }
 const udpMaxDatagram = 64 * 1024
 
 // udpConn 把一个共享 PacketConn 收敛成「只与某个对端通信」的连接。
+//
+// 报文由 udpListener.readLoop 投递到 recvCh；写仍然直接走共享 PacketConn。
 type udpConn struct {
-	pc    net.PacketConn
-	peer  net.Addr
-	first []byte // Accept 时已读出、尚未交付的报文
+	pc   net.PacketConn
+	peer net.Addr
 
-	writeTimeout time.Duration
-	readTimeout  time.Duration
+	recvCh chan []byte
+	done   chan struct{}
+	once   sync.Once
+
+	mu            sync.Mutex
+	readDeadline  time.Time
+	writeDeadline time.Time
+
+	onClose func(*udpConn)
 }
 
-// Read 读取一个 datagram。
+func newUDPConn(pc net.PacketConn, peer net.Addr) *udpConn {
+	return &udpConn{
+		pc:     pc,
+		peer:   peer,
+		recvCh: make(chan []byte, udpRecvBacklog),
+		done:   make(chan struct{}),
+	}
+}
+
+// enqueue 非阻塞投递；队列满时丢弃该报文，绝不阻塞主读循环。
+func (c *udpConn) enqueue(p []byte) {
+	select {
+	case c.recvCh <- p:
+	default:
+	}
+}
+
+// Read 读取一个 datagram（来自已绑定对端）。
 func (c *udpConn) Read(b []byte) (int, error) {
-	if len(c.first) > 0 {
-		n := copy(b, c.first)
-		c.first = c.first[n:]
-		return n, nil
-	}
-	if c.readTimeout > 0 {
-		_ = c.pc.SetReadDeadline(time.Now().Add(c.readTimeout))
-	}
-	buf := make([]byte, udpMaxDatagram)
-	for {
-		n, from, err := c.pc.ReadFrom(buf)
-		if err != nil {
-			return 0, err
+	c.mu.Lock()
+	deadline := c.readDeadline
+	c.mu.Unlock()
+
+	var timeout <-chan time.Time
+	if !deadline.IsZero() {
+		d := time.Until(deadline)
+		if d <= 0 {
+			return 0, errTimeout{}
 		}
-		// 只接受来自已绑定对端的报文；其他来源丢弃。
-		if from.String() != c.peer.String() {
-			continue
-		}
-		return copy(b, buf[:n]), nil
+		t := time.NewTimer(d)
+		defer t.Stop()
+		timeout = t.C
+	}
+
+	select {
+	case p := <-c.recvCh:
+		return copy(b, p), nil
+	case <-c.done:
+		return 0, net.ErrClosed
+	case <-timeout:
+		return 0, errTimeout{}
 	}
 }
 
 // Write 向绑定对端发送一个 datagram。
 func (c *udpConn) Write(b []byte) (int, error) {
-	if c.writeTimeout > 0 {
-		_ = c.pc.SetWriteDeadline(time.Now().Add(c.writeTimeout))
+	select {
+	case <-c.done:
+		return 0, net.ErrClosed
+	default:
+	}
+	c.mu.Lock()
+	deadline := c.writeDeadline
+	c.mu.Unlock()
+	if !deadline.IsZero() {
+		_ = c.pc.SetWriteDeadline(deadline)
 	}
 	return c.pc.WriteTo(b, c.peer)
 }
 
-// Close 关闭连接。
+// Close 关闭连接：从 Listener 的分发表摘除，并唤醒阻塞中的 Read。
 //
-// 注意：底层 PacketConn 由 Listener 共享，这里不关闭它。
-func (c *udpConn) Close() error { return nil }
+// 底层 PacketConn 由 Listener 共享，这里不关闭它。
+func (c *udpConn) Close() error {
+	c.close()
+	return nil
+}
+
+func (c *udpConn) close() {
+	c.once.Do(func() {
+		close(c.done)
+		if c.onClose != nil {
+			c.onClose(c)
+		}
+	})
+}
 
 // LocalAddr 返回本地地址。
 func (c *udpConn) LocalAddr() net.Addr { return c.pc.LocalAddr() }
@@ -127,24 +264,45 @@ func (c *udpConn) LocalAddr() net.Addr { return c.pc.LocalAddr() }
 // RemoteAddr 返回对端地址。
 func (c *udpConn) RemoteAddr() net.Addr { return c.peer }
 
-// SetDeadline 同时设置读写超时。
+// SetDeadline 同时设置读写超时；零值表示清除。
 func (c *udpConn) SetDeadline(t time.Time) error {
-	c.readTimeout = time.Until(t)
-	c.writeTimeout = c.readTimeout
+	c.mu.Lock()
+	c.readDeadline = deadlineOf(t)
+	c.writeDeadline = c.readDeadline
+	c.mu.Unlock()
 	return nil
 }
 
-// SetReadDeadline 设置读超时。
+// SetReadDeadline 设置读超时；零值表示清除。
 func (c *udpConn) SetReadDeadline(t time.Time) error {
-	c.readTimeout = time.Until(t)
+	c.mu.Lock()
+	c.readDeadline = deadlineOf(t)
+	c.mu.Unlock()
 	return nil
 }
 
-// SetWriteDeadline 设置写超时。
+// SetWriteDeadline 设置写超时；零值表示清除。
 func (c *udpConn) SetWriteDeadline(t time.Time) error {
-	c.writeTimeout = time.Until(t)
+	c.mu.Lock()
+	c.writeDeadline = deadlineOf(t)
+	c.mu.Unlock()
 	return nil
 }
+
+// deadlineOf 把「零值 = 清除」翻译成绝对时间。
+func deadlineOf(t time.Time) time.Time {
+	if t.IsZero() {
+		return time.Time{}
+	}
+	return t
+}
+
+// errTimeout 实现 net.Error，供上层按超时识别。
+type errTimeout struct{}
+
+func (errTimeout) Error() string   { return "prism/net: i/o timeout" }
+func (errTimeout) Timeout() bool   { return true }
+func (errTimeout) Temporary() bool { return true }
 
 // DatagramWirer 用于「一次读写即一个报文」的传输。
 //

@@ -39,19 +39,27 @@ type entry struct {
 // Scheduler 是动态定时任务管理器。
 //
 // 支持运行期 SetInterval / SetEnabled，且每轮重新读取间隔。
+//
+// 一轮 Start..Stop 对应一个 runState：独立的 ctx（任务可感知取消）与 WaitGroup
+// （避免 Stop 的 Wait 与下一次 Start 的 Add 撞车）。
 type Scheduler struct {
 	mu      sync.Mutex
 	entries map[string]*entry
 	order   []string
-	running bool
+	run     *runState // nil 表示未运行
 	paused  bool
-	stop    chan struct{}
-	wg      sync.WaitGroup
+}
+
+// runState 是一轮运行的状态；Stop 后整轮丢弃，重启时新建。
+type runState struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
 }
 
 // NewScheduler 创建调度器。
 func NewScheduler() *Scheduler {
-	return &Scheduler{entries: make(map[string]*entry), stop: make(chan struct{})}
+	return &Scheduler{entries: make(map[string]*entry)}
 }
 
 // Add 注册任务，默认启用且无覆盖间隔。
@@ -68,9 +76,9 @@ func (s *Scheduler) Add(t Task) error {
 	s.entries[t.Name()] = e
 	s.order = append(s.order, t.Name())
 	// 已在运行的调度器要为新任务补起协程，否则后注册的任务永远不会触发。
-	if s.running {
-		s.wg.Add(1)
-		go s.loop(t.Name(), s.stop)
+	if s.run != nil {
+		s.run.wg.Add(1)
+		go s.loop(s.run, t.Name())
 	}
 	return nil
 }
@@ -141,8 +149,19 @@ func (s *Scheduler) Trigger(name string) error {
 	case reset <- struct{}{}:
 	default:
 	}
-	c := NewContext(context.Background(), nil, "", 0, 0, nil)
+	ctx := context.Background()
+	if run := s.state(); run != nil {
+		ctx = run.ctx
+	}
+	c := NewContext(ctx, nil, "", 0, 0, nil)
 	return s.runTask(task, c)
+}
+
+// state 返回当前运行状态（未运行时为 nil）。
+func (s *Scheduler) state() *runState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.run
 }
 
 // runTask 执行一轮任务，把 panic 隔离在调度协程之外。
@@ -198,23 +217,25 @@ func (s *Scheduler) Paused() bool {
 // Start 为每个任务起协程。
 func (s *Scheduler) Start() {
 	s.mu.Lock()
-	if s.running {
+	if s.run != nil {
 		s.mu.Unlock()
 		return
 	}
-	s.running = true
+	ctx, cancel := context.WithCancel(context.Background())
+	run := &runState{ctx: ctx, cancel: cancel}
 	names := append([]string(nil), s.order...)
-	stop := s.stop // 捕获本轮通道，避免与 Stop 竞争
+	// 在锁内完成 Add：否则 Stop 的 Wait 可能先返回，Add 落在一轮已结束的 wg 上。
+	run.wg.Add(len(names))
+	s.run = run
 	s.mu.Unlock()
 
 	for _, n := range names {
-		s.wg.Add(1)
-		go s.loop(n, stop)
+		go s.loop(run, n)
 	}
 }
 
-func (s *Scheduler) loop(name string, stop <-chan struct{}) {
-	defer s.wg.Done()
+func (s *Scheduler) loop(run *runState, name string) {
+	defer run.wg.Done()
 	for {
 		s.mu.Lock()
 		e := s.entries[name]
@@ -263,7 +284,7 @@ func (s *Scheduler) loop(name string, stop <-chan struct{}) {
 		sig := e.reset
 		s.mu.Unlock()
 		select {
-		case <-stop:
+		case <-run.ctx.Done():
 			timer.Stop()
 			return
 		case <-sig:
@@ -286,7 +307,7 @@ func (s *Scheduler) loop(name string, stop <-chan struct{}) {
 			if blocked {
 				continue
 			}
-			c := NewContext(context.Background(), nil, "", 0, 0, nil)
+			c := NewContext(run.ctx, nil, "", 0, 0, nil)
 			_ = s.runTask(e.task, c)
 			s.mu.Lock()
 			if e2 := s.entries[name]; e2 != nil {
@@ -306,15 +327,19 @@ func loginDelayOf(t Task) time.Duration {
 }
 
 // Stop 停止全部任务并等待退出。
+//
+// 先摘掉本轮 runState（并发 Start 会拿到全新的 ctx 与 wg），再 cancel 并等待：
+// 正在执行的任务通过 c.Ctx() 感知取消，不会把 Stop 永远卡住。
 func (s *Scheduler) Stop() {
 	s.mu.Lock()
-	if !s.running {
+	run := s.run
+	if run == nil {
 		s.mu.Unlock()
 		return
 	}
-	s.running = false
-	close(s.stop)
-	s.stop = make(chan struct{})
+	s.run = nil
 	s.mu.Unlock()
-	s.wg.Wait()
+
+	run.cancel()
+	run.wg.Wait()
 }

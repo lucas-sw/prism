@@ -31,7 +31,7 @@ type Middleware interface {
 type Pipeline struct {
 	codec   Codec
 	handler Handler
-	mw      []Middleware
+	next    Next // 构造期一次性装配好的洋葱链（末端是 handler）
 	hook    Hook
 }
 
@@ -40,7 +40,22 @@ func NewPipeline(codec Codec, handler Handler, mw []Middleware, hook Hook) *Pipe
 	if hook == nil {
 		hook = NopHook{}
 	}
-	return &Pipeline{codec: codec, handler: handler, mw: mw, hook: hook}
+	return &Pipeline{codec: codec, handler: handler, next: buildChain(handler, mw), hook: hook}
+}
+
+// buildChain 在构造期把中间件套成闭包链，避免每帧重新分配。
+// handler 为 nil 时返回 nil（Serve 会在解码前直接返回）。
+func buildChain(handler Handler, mw []Middleware) Next {
+	if handler == nil {
+		return nil
+	}
+	next := Next(handler)
+	for i := len(mw) - 1; i >= 0; i-- {
+		m := mw[i]
+		inner := next
+		next = func(c *Context) error { return m.Handle(c, inner) }
+	}
+	return next
 }
 
 // Serve 执行一次完整处理。
@@ -75,13 +90,7 @@ func (p *Pipeline) run(c *Context) error {
 		c.Req = req
 	}
 
-	next := Next(func(c *Context) error { return p.handler(c) })
-	for i := len(p.mw) - 1; i >= 0; i-- {
-		mw := p.mw[i]
-		inner := next
-		next = func(c *Context) error { return mw.Handle(c, inner) }
-	}
-	handlerErr := next(c)
+	handlerErr := p.next(c)
 
 	// 应答编码与 handler 的错误无关：只要 c.Resp 非空就必须编码回包。
 	// 业务可以返回 (&pb.Resp{Code: ...}, err) 表达「带错误码的应答」。

@@ -59,12 +59,10 @@ func (s *Server) acceptLoop() {
 			return
 		}
 		p := newPeer(conn, s.w, s.f, s.m)
-		p.start(s.build(p))
+		// 关闭即摘表：不再为每条连接单独起一个等 Done 的 goroutine。
+		p.onClose = func() { s.reg.Remove(p) }
 		s.reg.Add(p)
-		go func() {
-			<-p.Done()
-			s.reg.Remove(p)
-		}()
+		p.start(s.build(p))
 		select {
 		case s.peerCh <- p:
 		default:
@@ -117,6 +115,15 @@ func (s *Server) CloseAll() error {
 		_ = p.Close()
 	}
 	return nil
+}
+
+// Close 立即停止监听并关闭全部连接（不做在途等待，Shutdown 的简化版）。
+func (s *Server) Close() error {
+	err := s.StopAccept()
+	if e := s.CloseAll(); e != nil && err == nil {
+		err = e
+	}
+	return err
 }
 
 // Shutdown 按序关闭：停止接收 → 等待在途 → 关闭连接。
