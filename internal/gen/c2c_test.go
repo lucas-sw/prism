@@ -216,6 +216,9 @@ func writeMethods(t *testing.T, root, module, svc, file string, methods string, 
 		_ = os.Remove(filepath.Join(dir, name))
 	}
 	var imps string
+	if strings.Contains(methods, "context.") {
+		imps += "\t\"context\"\n"
+	}
 	if strings.Contains(methods, "fmt.") {
 		imps += "\t\"fmt\"\n"
 	}
@@ -226,7 +229,6 @@ func writeMethods(t *testing.T, root, module, svc, file string, methods string, 
 
 import (
 	pb "`+module+`/gen/pb/echo"
-	"`+module+`/services/`+svc+`/reqctx"
 `+imps+`)
 
 `+methods)
@@ -234,23 +236,23 @@ import (
 
 // pingSendMethod 是客户端的周期发送实现：业务自己构造报文并 Send。
 const pingSendMethod = `// Ping 周期发送请求（客户端）。
-func (h *Handler) Ping(ctx *reqctx.ReqCtx) error {
+func (h *Handler) Ping(ctx context.Context) error {
 	var ans pb.PingAns
-	return ctx.Session.Send(pb.CmdPing, &pb.PingReq{Msg: "echo: ping@" + time.Now().Format("15:04:05")}, &ans)
+	return h.Session.Send(ctx, pb.CmdPing, &pb.PingReq{Msg: "echo: ping@" + time.Now().Format("15:04:05")}, &ans)
 }
 `
 
 // pingSendPongMethod 是应答为 Pong 的变体。
 const pingSendPongMethod = `// Ping 周期发送请求（客户端）。
-func (h *Handler) Ping(ctx *reqctx.ReqCtx) error {
+func (h *Handler) Ping(ctx context.Context) error {
 	var ans pb.Pong
-	return ctx.Session.Send(pb.CmdPing, &pb.PingReq{Msg: "echo: ping@" + time.Now().Format("15:04:05")}, &ans)
+	return h.Session.Send(ctx, pb.CmdPing, &pb.PingReq{Msg: "echo: ping@" + time.Now().Format("15:04:05")}, &ans)
 }
 `
 
 // pingEchoMethod 回显请求载荷。
 const pingEchoMethod = `// Ping 回显请求载荷（并打一行日志，供验收断言）。
-func (h *Handler) Ping(ctx *reqctx.ReqCtx, req *pb.PingReq) (*pb.PingAns, error) {
+func (h *Handler) Ping(ctx context.Context, req *pb.PingReq) (*pb.PingAns, error) {
 	fmt.Println("echo:", req.GetMsg())
 	return &pb.PingAns{Seq: req.GetSeq(), Msg: req.GetMsg()}, nil
 }
@@ -258,7 +260,7 @@ func (h *Handler) Ping(ctx *reqctx.ReqCtx, req *pb.PingReq) (*pb.PingAns, error)
 
 // loginEmptyMethod 是登录路由的空实现（保持 bind 流程可用）。
 const loginEmptyMethod = `// Login 处理登录请求。
-func (h *Handler) Login(ctx *reqctx.ReqCtx, req *pb.LoginReq) (*pb.LoginAns, error) {
+func (h *Handler) Login(ctx context.Context, req *pb.LoginReq) (*pb.LoginAns, error) {
 	return &pb.LoginAns{}, nil
 }
 `
@@ -648,14 +650,14 @@ interval = "1s"
 	writeFile(t, filepath.Join(root, "services/echo_server/handler/ping_impl.go"), `package handler
 
 import (
+	"context"
 	"errors"
 
 	pb "example.com/c2cbool/gen/pb/echo"
-	"example.com/c2cbool/services/echo_server/reqctx"
 )
 
 // Ping 返回 bool-only 失败应答。
-func (h *Handler) Ping(ctx *reqctx.ReqCtx, req *pb.PingReq) (*pb.Pong, error) {
+func (h *Handler) Ping(ctx context.Context, req *pb.PingReq) (*pb.Pong, error) {
 	return &pb.Pong{Ok: false}, errors.New("device offline")
 }
 `)

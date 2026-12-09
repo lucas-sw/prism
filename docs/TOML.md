@@ -101,7 +101,7 @@ msg  = "Packet"          # envelope 必填：带 oneof 的信封消息名
 | `req_cmd` | int | 由 codec 决定 | 请求命令号，如 `0x01` |
 | `resp_cmd` | int | 由 codec 决定 | 应答命令号；**无 `resp` 时禁止写** |
 | `bind` | string | 空 | 登录绑定的身份字段，**只能 `from = "client"`** |
-| `bind_method` | string | `To` + 字段名 | 覆盖 reqctx 上的身份方法名 |
+| `bind_method` | string | `To` + 字段名 | 覆盖生成的身份方法名 |
 | `group` | string | 空 | 业务分组：方法落在 `handler/<group>/<方法名>.go`；不写则平铺 |
 | `public` | bool | `false` | 生成对外 API，其他服务经 `p.<Svc>` 调用；**只能标在接收端** |
 | `kind` | string | 按方向推导 | 处理器形态：`handle` / `notify` / `once` / `periodic` |
@@ -157,15 +157,14 @@ msg  = "Packet"          # envelope 必填：带 oneof 的信封消息名
 | `periodic` | `from` = 本端 + `kind = "periodic"` | `(ctx) error` + `Timer(task)` | 同上 |
 | 本地任务 | `[[task]]` | `(ctx) error` + `Timer(task)` | 同上 |
 
-所有业务方法的第一个参数都是 `*reqctx.ReqCtx`，它实现了 `context.Context`：
+所有业务方法的第一个参数都是标准 `context.Context`，依赖挂在 `Handler` 上：
 
 ```go
-ctx.Cmd / ctx.Req      // 本次入站报文（周期任务里为空）
-ctx.Session.Send(...)  // 发请求并等应答
-ctx.Session.SendNoReply(...)
-ctx.Cache / ctx.DB     // 服务级资源，未启用时为 nil
-ctx.Done() / ctx.Err() // 标准 context
-ctx.SetTimer(task, d)  // 运行期改周期
+h.Session.Send(ctx, cmd, req, ans)         // 请求-应答
+h.Session.SendNoReply(ctx, cmd, req)       // 单向
+h.Session.Send(ctx, id, cmd, req, ans)     // 服务端定向（第一个参数是 clientID）
+h.Cache / h.DB                             // 未启用对应契约时字段不存在
+h.SetTimer(TaskPing, 10*time.Second)       // 运行期改周期，≤0 恢复 Timer 默认值
 ```
 
 ## 7. `[[task]]`：本地周期任务

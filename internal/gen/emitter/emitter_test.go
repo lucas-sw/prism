@@ -123,7 +123,7 @@ func TestUnarySignature(t *testing.T) {
 	skel := emit(t, emitter.SkeletonEmitter{Descs: descs}, p)
 	handlers := skel["services/echo_server/handler/z_handler.go"]
 	assertParses(t, "z_handler.go", handlers)
-	if !strings.Contains(handlers, "h.Kick(reqctx.New(c, h.deps), m.(*pb.KickReq))") {
+	if !strings.Contains(handlers, "h.Kick(ctx, m.(*pb.KickReq))") {
 		t.Fatalf("单向应直接返回 error:\n%s", handlers)
 	}
 	if strings.Contains(handlers, "*pb.KickAns") {
@@ -132,7 +132,7 @@ func TestUnarySignature(t *testing.T) {
 
 	h := skel["services/echo_server/handler/kick.go"]
 	assertParses(t, "kick.go", h)
-	if !strings.Contains(h, "func (h *Handler) Kick(ctx *reqctx.ReqCtx, req *pb.KickReq) error") {
+	if !strings.Contains(h, "func (h *Handler) Kick(ctx context.Context, req *pb.KickReq) error") {
 		t.Fatalf("handler 单向签名错误:\n%s", h)
 	}
 }
@@ -158,7 +158,7 @@ func TestBootHasDispatch(t *testing.T) {
 	p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{s}, Protos: []string{"/p/echo.proto"}}
 	skel := emit(t, emitter.SkeletonEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
 	h := skel["services/echo_server/handler/z_handler.go"]
-	for _, want := range []string{"interaction.NewHandlers", "Cmd: pb.CmdPing", "New: func() proto.Message { return &pb.PingReq{} }", "h.Ping(reqctx.New(c, h.deps), m.(*pb.PingReq))"} {
+	for _, want := range []string{"interaction.NewHandlers", "Cmd: pb.CmdPing", "New: func() proto.Message { return &pb.PingReq{} }", "h.Ping(ctx, m.(*pb.PingReq))"} {
 		if !strings.Contains(h, want) {
 			t.Fatalf("z_handler.go 缺少 %q:\n%s", want, h)
 		}
@@ -275,7 +275,7 @@ func TestCreateIfMissingPolicy(t *testing.T) {
 		// handler.go 例外：它是业务自己的类型，可以加字段，只首次生成。
 		generated := strings.HasSuffix(f.Path, "/handler/z_handler.go") ||
 			strings.HasSuffix(f.Path, "/handler/z_tasks.go") ||
-			strings.HasSuffix(f.Path, "/reqctx/reqctx.go")
+			strings.HasSuffix(f.Path, "/handler/session.go")
 		if generated {
 			if f.Policy != emitter.Overwrite {
 				t.Fatalf("%s 的策略应为 Overwrite（注册表须随路由更新），实际 %v", f.Path, f.Policy)
@@ -355,7 +355,7 @@ func TestPublicAPI(t *testing.T) {
 	assertParses(t, "api.go", api)
 	for _, want := range []string{
 		"func (a *API) Ping(ctx context.Context, req *pb.PingReq) (*pb.PingAns, error)",
-		"a.h.Ping(reqctx.NewBackground(ctx, a.h.Deps()), req)",
+		"a.h.Ping(ctx, req)",
 		// 分组路由的方法挂在子包 Service 上
 		"order.New().Order(",
 	} {
@@ -439,15 +439,15 @@ func TestKindsGenerateBusinessShapes(t *testing.T) {
 	files := emit(t, emitter.SkeletonEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
 
 	want := map[string]string{
-		"services/echo_client/handler/login.go":       "func (h *Handler) Login(ctx *reqctx.ReqCtx) error",
-		"services/echo_client/handler/ping.go":        "func (h *Handler) Ping(ctx *reqctx.ReqCtx) error",
-		"services/echo_client/handler/clean_cache.go": "func (h *Handler) CleanCache(ctx *reqctx.ReqCtx) error",
-		"services/echo_server/handler/login.go":       "func (h *Handler) Login(ctx *reqctx.ReqCtx, req *pb.LoginReq) (*pb.LoginAns, error)",
-		"services/echo_server/handler/kick.go":        "func (h *Handler) Kick(ctx *reqctx.ReqCtx, req *pb.KickReq) error",
+		"services/echo_client/handler/login.go":       "func (h *Handler) Login(ctx context.Context) error",
+		"services/echo_client/handler/ping.go":        "func (h *Handler) Ping(ctx context.Context) error",
+		"services/echo_client/handler/clean_cache.go": "func (h *Handler) CleanCache(ctx context.Context) error",
+		"services/echo_server/handler/login.go":       "func (h *Handler) Login(ctx context.Context, req *pb.LoginReq) (*pb.LoginAns, error)",
+		"services/echo_server/handler/kick.go":        "func (h *Handler) Kick(ctx context.Context, req *pb.KickReq) error",
 		"services/echo_client/handler/z_tasks.go":     "NewTask(TaskPing",
 		"services/echo_client/handler/timer.go":       "case TaskPing:",
-		"services/echo_client/reqctx/reqctx.go":       "type Deps struct",
-		"services/echo_server/reqctx/reqctx.go":       "func (s *Session) Send(clientID string, cmd uint32",
+		"services/echo_client/handler/handler.go":     "func (h *Handler) SetTimer(task string, d time.Duration) error",
+		"services/echo_server/handler/session.go":     "func (s *Session) Send(ctx context.Context, clientID string, cmd uint32",
 	}
 	for path, want := range want {
 		src, ok := files[path]
@@ -469,6 +469,9 @@ func TestKindsGenerateBusinessShapes(t *testing.T) {
 	for path := range files {
 		if strings.Contains(path, "/handler/internal/") {
 			t.Fatalf("internal 自起子服务骨架不应再生成：%s", path)
+		}
+		if strings.Contains(path, "/reqctx/") {
+			t.Fatalf("reqctx 包不应再生成：%s", path)
 		}
 	}
 }
@@ -503,5 +506,26 @@ func TestLoginFailureRetries(t *testing.T) {
 	}
 	if !strings.Contains(run, `run once tasks echo_client`) {
 		t.Fatalf("没有 reconnect 时登录失败应直接报错：\n%s", run)
+	}
+}
+
+// TestSessionSelfReference 锁定 Handler.New 必须把 Session 回指到 handler。
+//
+// 曾出现的缺陷：`Session: &Session{}` 让 h.Session.Send 解引用 nil，
+// 编译期发现不了，只有真跑起来才炸。
+func TestSessionSelfReference(t *testing.T) {
+	s := svc(ir.RoleClient, "cmd16")
+	s.Routes = []ir.Route{
+		{Name: "Ping", From: ir.RoleClient, Req: "PingReq", Resp: "PingAns", Kind: ir.KindPeriodic, Interval: time.Second, Cmd: 0x01, HasCmd: true, RespCmd: 0x81, HasResp: true},
+	}
+	p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{s}, Protos: []string{"/p/echo.proto"}}
+	files := emit(t, emitter.SkeletonEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
+
+	h := files["services/echo_client/handler/handler.go"]
+	if strings.Contains(h, "&Session{}") {
+		t.Fatalf("Handler.New 不能构造不回指的 Session：\n%s", h)
+	}
+	if !strings.Contains(h, "h.Session = &Session{h: h}") {
+		t.Fatalf("Handler.New 必须把 Session 回指到 handler：\n%s", h)
 	}
 }

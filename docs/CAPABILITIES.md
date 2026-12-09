@@ -14,7 +14,7 @@
 ```text
                     ┌──────────────────────────────────────────────┐
    L7  业务         │ services/<svc>/handler/<file>.go             │  手写
-                    │        api.go   reqctx/   store/             │
+                    │        api.go   store/   handler/session.go  │
                     └───────────────┬──────────────────────────────┘
                                     │ 只依赖生成物与运行时
                     ┌───────────────▼──────────────────────────────┐
@@ -61,7 +61,7 @@ name interval                                                                   
 `codec` | 线格式 | `cmd16` / `cmd32` / `envelope` 或 `[codec] type=... msg=...` |
 `[cache]` | 服务级缓存参数 | `enabled/shards/ttl/max_entries` |
 `[db]` | 服务级数据库 | `enabled/dsn/log_sql/slow_threshold/busy_timeout/max_read_conns` |
-`bind` | 身份字段（key） | 值取运行时 `ClientID`；`reqctx` 生成 `ToXxx()` |
+`bind` | 身份字段（key） | 仅 string；值取运行时 `ClientID`，生成 `ToXxx()` |
 `bind_method` | 覆盖身份方法名 | 连写字段用（`devicemac` → `ToDeviceMac`） |
 `group` | 业务分组 | 落 `handler/<group>/<msg>.go`；不写则平铺 |
 `public` | 暴露给其他服务 | 生成 `api.go`，经 `p.<Svc>` 调用 |
@@ -76,7 +76,8 @@ name interval                                                                   
 
 ## 三、五种处理器形态
 
-形态由「方向」×「kind」决定，与资源注入无关——所有方法都吃同一个 `*reqctx.ReqCtx`。
+形态由「方向」×「kind」决定；所有业务方法的第一个参数都是标准 `context.Context`，
+依赖统一挂在 `Handler` 上（`h.Session` / `h.Cache` / `h.DB` / `h.SetTimer`）。
 
 | 形态 | 何时产生 | 业务方法 | 谁驱动 |
 |---|---|---|---|
@@ -113,7 +114,7 @@ name interval                                                                   
 `gen/boot/<svc>/codec.go` | 命令表 + 配对 + 消息工厂 | 覆盖 |
 `gen/boot/<svc>/bind.go` | 身份提取 | 覆盖 |
 `gen/boot/<svc>/run.go` | 装配：Config / 任务表 / 启停 | 覆盖 |
-`services/<svc>/reqctx/reqctx.go` | `ReqCtx` + `To` + `ToXxx()` | 覆盖 |
+`services/<svc>/handler/session.go` | `Session.Send` / `SendNoReply` | 覆盖 |
 `services/<svc>/handler/z_handler.go` | 统一注册表 `Handlers()` | 覆盖 |
 `services/<svc>/handler/<msg>.go` | 业务方法（一报文一文件，`group/` 归组） | 首次生成
 `services/<svc>/handler/on_*.go` | 生命周期钩子（一函数一文件） | 首次生成

@@ -66,7 +66,7 @@ func (e SkeletonEmitter) emitServiceTree(p *ir.Project, svc ir.Service) ([]Artif
 	if err != nil {
 		return nil, err
 	}
-	reqctx, err := emitReqCtx(p, svc, e.descFor(svc))
+	session, err := emitSession(p, svc, e.descFor(svc))
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +81,7 @@ func (e SkeletonEmitter) emitServiceTree(p *ir.Project, svc ir.Service) ([]Artif
 
 	out := []Artifact{
 		{Path: dir + "/store/store.go", Content: store, Policy: CreateIfMissing},
-		{Path: dir + "/reqctx/reqctx.go", Content: reqctx, Policy: Overwrite},
+		{Path: dir + "/handler/session.go", Content: session, Policy: Overwrite},
 		{Path: dir + "/api.go", Content: api, Policy: apiPolicy(svc)},
 	}
 	out = append(out, hFiles...)
@@ -154,22 +154,23 @@ go run .       # 同时拉起全部服务
 	b.WriteString(`| ` + "`services/<svc>/handler/timer.go`" + ` | 每条周期任务的默认间隔 | 你 |
 | ` + "`services/<svc>/handler/handler.go`" + ` | ` + "`Handler`" + ` 结构体（可加业务字段） | 你 |
 | ` + "`services/<svc>/api.go`" + ` | 对外门面（` + "`public`" + ` 路由自动生成） | 你或生成器 |
-| ` + "`services/<svc>/reqctx/reqctx.go`" + ` | 请求上下文与身份方法 | 生成器（勿改） |
+| ` + "`services/<svc>/handler/session.go`" + ` | 出站会话 Send / SendNoReply | 生成器（勿改） |
 | ` + "`gen/**`" + ` | 编解码、注册表、启动编排 | 生成器（勿改，可随时删除重建） |
 | ` + "`proto/**`" + ` | 契约（消息 + 路由 + 端口） | 你 |
 
 最简接入：在 ` + "`services/<svc>/handler/`" + ` 下补方法体即可。
-**所有资源都从 ` + "`ctx`" + ` 拿**：` + "`ctx.Cache`" + ` / ` + "`ctx.DB`" + ` / ` + "`ctx.Session`" + `，` + "`Handler`" + ` 上不持有它们。
+业务方法第一个参数是标准 ` + "`context.Context`" + `；依赖在 ` + "`Handler`" + ` 上：
+` + "`h.Session`" + ` / ` + "`h.Cache`" + ` / ` + "`h.DB`" + ` / ` + "`h.SetTimer`" + `。
 
 ` + "```go\n" + `// 入站：收 + 回
-func (h *Handler) Login(ctx *reqctx.ReqCtx, req *pb.LoginReq) (*pb.LoginAns, error) {
+func (h *Handler) Login(ctx context.Context, req *pb.LoginReq) (*pb.LoginAns, error) {
     return &pb.LoginAns{Ok: true}, nil
 }
 
 // 出站：周期发送（Timer 决定间隔）
-func (h *Handler) Ping(ctx *reqctx.ReqCtx) error {
+func (h *Handler) Ping(ctx context.Context) error {
     var ans pb.PingAns
-    return ctx.Session.Send(pb.CmdPing, &pb.PingReq{Ts: time.Now().Unix()}, &ans)
+    return h.Session.Send(ctx, pb.CmdPing, &pb.PingReq{Ts: time.Now().Unix()}, &ans)
 }
 ` + "```\n" + `
 新增一条消息：改 ` + "`proto/`" + ` 里的 ` + "`[[route]]`" + ` 后重跑 ` + "`prism gen`" + `，

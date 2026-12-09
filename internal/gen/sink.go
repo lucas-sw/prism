@@ -35,14 +35,13 @@ func sink(root string, files []emitter.Artifact) error {
 			return err
 		}
 		if f.Policy == emitter.Overwrite {
-			// 生成物只读：重写前先解除只读。
+			// 历史版本把生成物设成 0444，这里兼容：重写前先解除只读。
 			_ = os.Chmod(path, 0o644)
 		}
+		// 生成物保持可写：Go 工具链、IDE 与「手工改一版再改回来」都需要写权限；
+		// 只读会让人误以为文件坏了，也会挡住 gofmt/goimports。
 		if err := os.WriteFile(path, f.Content, 0o644); err != nil {
 			return err
-		}
-		if f.Policy == emitter.Overwrite {
-			_ = os.Chmod(path, 0o444)
 		}
 	}
 	return nil

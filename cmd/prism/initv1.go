@@ -192,18 +192,18 @@ func echoClientPingV1(module string) string {
 	return `package handler
 
 import (
+	"context"
 	"time"
 
 	pb "` + module + `/gen/pb/echo"
-	"` + module + `/services/echo_client/reqctx"
 )
 
 // Ping 每 2 秒发一次（周期见 Timer，默认值来自契约的 interval）。
 //
 // 业务自己构造报文、自己发送：应答就在 Send 的返回值里，不需要额外回调。
-func (h *Handler) Ping(ctx *reqctx.ReqCtx) error {
+func (h *Handler) Ping(ctx context.Context) error {
 	var ans pb.PingAns
-	return ctx.Session.Send(pb.CmdPing, &pb.PingReq{Msg: "ping@" + time.Now().Format("15:04:05")}, &ans)
+	return h.Session.Send(ctx, pb.CmdPing, &pb.PingReq{Msg: "ping@" + time.Now().Format("15:04:05")}, &ans)
 }
 `
 }

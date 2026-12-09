@@ -38,7 +38,7 @@ demo/
 │   └── boot/<service>/        codec.go / bind.go / envelope.go / run.go
 ├── services/<service>/        ★ 你维护：业务实现
 │   ├── api.go                 public 路由生成；否则手写对外门面
-│   ├── reqctx/reqctx.go       请求上下文（生成，覆盖）
+│   ├── handler/session.go     出站会话 Send / SendNoReply（生成，覆盖）
 │   ├── store/store.go         cache / db（首次生成）
 │   └── handler/
 │       ├── handler.go         结构体 + New + Outbound（首次生成）
@@ -50,7 +50,7 @@ demo/
 └── go.mod
 ```
 
-**所有权**：`gen/` 下全部会被重写；`services/` 与 `proto/` 只在缺失时创建，**永不覆盖**（`reqctx`、`z_handler` 例外，它们随契约覆盖）。
+**所有权**：`gen/` 下全部会被重写；`services/` 与 `proto/` 只在缺失时创建，**永不覆盖**（`z_handler.go`、`z_tasks.go`、`session.go` 例外，它们随契约覆盖）。
 
 ## 3. 契约关键字
 
@@ -141,7 +141,7 @@ interval = "10m"
 
 ```go
 // services/echo_server/handler/ping.go —— 生成的骨架
-func (h *Handler) Ping(ctx *reqctx.ReqCtx, req *pb.PingReq) (*pb.PingAns, error) {
+func (h *Handler) Ping(ctx context.Context, req *pb.PingReq) (*pb.PingAns, error) {
     _ = ctx
     _ = req
     out := &pb.PingAns{}
@@ -152,7 +152,7 @@ func (h *Handler) Ping(ctx *reqctx.ReqCtx, req *pb.PingReq) (*pb.PingAns, error)
 填业务时只改方法体：
 
 ```go
-func (h *Handler) Ping(ctx *reqctx.ReqCtx, req *pb.PingReq) (*pb.PingAns, error) {
+func (h *Handler) Ping(ctx context.Context, req *pb.PingReq) (*pb.PingAns, error) {
     out := &pb.PingAns{Seq: req.GetSeq(), Msg: "echo: " + req.GetMsg()}
     return out, nil
 }
@@ -162,13 +162,13 @@ func (h *Handler) Ping(ctx *reqctx.ReqCtx, req *pb.PingReq) (*pb.PingAns, error)
 
 | 文件 | 职责 | 谁维护 |
 |---|---|---|
-| `handler/handler.go` | `Handler` 结构体 + `New(Deps)` | 你（可加字段） |
-| `handler/z_handler.go` | 入站分发表 + `Deps()` | 生成（覆盖） |
+| `handler/handler.go` | `Handler` 结构体、`New`、`SetTimer` | 你（可加字段） |
+| `handler/session.go` | 出站会话 `Send` / `SendNoReply` | 生成（覆盖） |
+| `handler/z_handler.go` | 入站分发表 | 生成（覆盖） |
 | `handler/z_tasks.go` | 任务名常量、`Once()`、`Tasks()` | 生成（覆盖） |
 | `handler/timer.go` | 每条周期任务的默认间隔 | 你（首次生成） |
 | `handler/<msg>.go` | 业务方法，一报文一文件 | 你 |
 | `handler/<group>/<msg>.go` | 分组业务方法，`group` 决定目录 | 你 |
-| `reqctx/reqctx.go` | `ReqCtx` / `Session` / `Deps` | 生成（覆盖） |
 | `api.go` | 对外门面；有 `public` 路由时由生成器产出 | 生成或你 |
 
 ## 5. 跨服务调用
@@ -183,39 +183,41 @@ p.EchoServer.Version()
 
 `gen/p` 只声明纯接口，永不 import `services/*`，因此不存在循环依赖。
 
-## 6. 出站：`ctx.Session`
+## 6. 出站：`h.Session`
 
-业务**不持有**连接、缓存、数据库——所有资源都在 `*reqctx.ReqCtx` 上：
+业务方法第一个参数是标准 `context.Context`；依赖都在 `Handler` 上：
 
 ```go
 // 发请求并等待应答（客户端）
-func (h *Handler) Ping(ctx *reqctx.ReqCtx) error {
+func (h *Handler) Ping(ctx context.Context) error {
     var ans pb.PingAns
-    return ctx.Session.Send(pb.CmdPing, &pb.PingReq{Ts: time.Now().Unix()}, &ans)
+    return h.Session.Send(ctx, pb.CmdPing, &pb.PingReq{Ts: time.Now().Unix()}, &ans)
 }
 
 // 单向发送
-func (h *Handler) Upload(ctx *reqctx.ReqCtx) error {
-    return ctx.Session.SendNoReply(pb.CmdUpload, &pb.UploadReq{Payload: "..."})
+func (h *Handler) Upload(ctx context.Context) error {
+    return h.Session.SendNoReply(ctx, pb.CmdUpload, &pb.UploadReq{Payload: "..."})
 }
 
 // 服务端定向：第一个参数是 clientID
-func (h *Handler) Kick(ctx *reqctx.ReqCtx, req *pb.KickReq) (*pb.KickAns, error) {
-    _ = ctx.Session.SendNoReply(req.DeviceMac, pb.CmdKicked, &pb.Kicked{Reason: req.Reason})
+func (h *Handler) Kick(ctx context.Context, req *pb.KickReq) (*pb.KickAns, error) {
+    _ = h.Session.SendNoReply(ctx, req.GetDeviceMac(), pb.CmdKicked, &pb.Kicked{Reason: req.GetReason()})
     return &pb.KickAns{Ok: true}, nil
 }
 ```
 
 | 能力 | 用法 |
 |---|---|
-| 请求-应答 | `ctx.Session.Send(cmd, req, ans)` |
-| 单向 | `ctx.Session.SendNoReply(cmd, req)` |
-| 定向（服务端） | `ctx.Session.Send(clientID, cmd, req, ans)` |
-| 改周期 | `ctx.SetTimer(TaskPing, 10*time.Second)` |
-| 缓存 / 数据库 | `ctx.Cache` / `ctx.DB` |
-| 上下文 | `ctx` 本身实现 `context.Context` |
+| 请求-应答 | `h.Session.Send(ctx, cmd, req, ans)` |
+| 单向 | `h.Session.SendNoReply(ctx, cmd, req)` |
+| 定向（服务端） | `h.Session.Send(ctx, clientID, cmd, req, ans)` |
+| 改周期 | `h.SetTimer(TaskPing, 10*time.Second)`（≤0 恢复 `Timer` 默认值） |
+| 缓存 / 数据库 | `h.Cache` / `h.DB`（未启用对应契约时字段不存在） |
 
-调用方不需要处理“对端回了什么”：应答就是 `Send` 的返回值，没有额外回调。
+应答就是 `Send` 的返回值，没有额外回调。
+
+> 长任务（OTA 下载、进度上报）直接把 `ctx` 交给 goroutine 即可：
+> 断线后 `Send` 返回 `ErrOffline`，循环据此退出。
 
 ## 7. 日常命令
 

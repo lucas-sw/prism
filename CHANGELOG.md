@@ -5,6 +5,41 @@
 
 ## [Unreleased]
 
+### 生成器：依赖挂在 handler 上，业务方法只吃 context.Context
+
+契约新增 `kind`（`handle` / `notify` / `once` / `periodic`）、`interval`、
+`interval_from`，以及不绑报文的 `[[task]]`。`prism gen` 据此生成五种形态：
+
+- `handle`：`(ctx context.Context, req) (*pb.Ans, error)`
+- `notify`：`(ctx context.Context, req) error`
+- `once`：`(ctx context.Context) error`，连接建立后调用一次
+- `periodic`：`(ctx context.Context) error` + `Timer(task) time.Duration`
+- `[[task]]`：本地周期任务，同样由 `Timer(task)` 给默认周期
+
+依赖统一挂在 `Handler` 上，去掉中间的 reqctx 包：
+
+- `h.Session.Send(ctx, cmd, req, ans)` / `SendNoReply(ctx, cmd, req)`；
+  服务端首参为 `clientID`；
+- `h.Cache` / `h.DB`：只在契约启用时存在；
+- `h.SetTimer(task, d)`：运行期改周期，`d <= 0` 恢复 `Timer` 默认值；
+- `interval_from` 在每次应答后自动回写调度器。
+
+删除装配器向业务的反向注入与全部生命周期钩子：`Handler.Store`、`To`/`Lookup`、
+`SetTo`/`SetLookup`、`NewWith(rt)`、`wire.go`、`on_*` 五个钩子、`handler/internal`、
+`reqctx` 包；移除 `interaction.FuncTask` / `TaskSpec` / `NewTasks`。
+
+生成物调整：新增 `handler/z_tasks.go`（任务名常量 + `Once()` / `Tasks()`）、
+`handler/timer.go`（默认周期，首次生成后归业务）、`handler/session.go`（出站会话）。
+
+修复：
+
+- `Handler.New` 构造的 `Session` 未回指 handler，`h.Session.Send` 必定空指针；
+  补回归测试 `TestSessionSelfReference`；
+- envelope / codec 生成物里的 `%%02X` 转义缺陷，会让 `go vet` 报错；
+- 生成物不再设成只读 `0444`，`prism gen` 重复执行与 IDE 格式化不再被拒；
+- 客户端首次登录失败时，有 `reconnect` 就交给重连循环退避重登，没有则直接失败退出。
+
+
 ### 生成器：业务层按处理器形态生成，资源只走 reqctx
 
 契约新增 `kind`（`handle` / `notify` / `once` / `periodic`）、`interval`、

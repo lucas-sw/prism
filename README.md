@@ -43,7 +43,7 @@ prism gen && go mod tidy && go run .
 | **两种传输** | `tcp://` 与 `udp://`，业务代码完全无感（UDP 一报文一帧，不加长度前缀） |
 | **报文按分组装配** | 一个 `.proto` 一个包：`gen/pb/<group>/`，同名消息跨组不冲突 |
 | **五种处理器形态** | `handle` 收+回 / `notify` 只收 / `once` 一次 / `periodic` 周期 / 本地 `[[task]]` |
-| **资源只在 ctx 上** | cache / db / 连接 / 出站全部经 `reqctx.ReqCtx` 注入，`Handler` 不持有依赖 |
+| **依赖挂在 handler 上** | `h.Session` / `h.Cache` / `h.DB` / `h.SetTimer`；业务方法第一个参数是标准 `context.Context` |
 | **一报文一文件** | 每条路由一个文件，文件名 = 方法名；`group` 建目录归组 |
 | **public 暴露业务** | 标了 `public` 的路由自动生成 `api.go`，其他服务经 `p.<Svc>` 调用 |
 | **服务级资源** | `[cache]` / `[db]` 按服务装配，每服务一份实例，业务从 `ctx.Cache` / `ctx.DB` 取 |
@@ -72,7 +72,7 @@ req      = "LoginReq"            # 方法名固定 = Login（与报文 1:1）
 resp     = "LoginAns"            # 省略 resp 即单向通知，不回包
 req_cmd  = 0x01
 resp_cmd = 0x81
-bind     = "mac"                 # 身份字段；reqctx 生成 ToMac()
+bind     = "mac"                 # 身份字段；生成 ToMac()（仅 string 字段）
 public   = true                  # 可选：生成 API，其他服务经 p.<Svc> 调用
 
 [[route]]
@@ -110,7 +110,7 @@ interval_from = "interval"       # 应答里可改周期（秒）
 `from` | 必填 | `client` / `server`，谁发起 |
 `req` / `resp` | — | 消息名；省略 `resp` 即单向通知 |
 `req_cmd` / `resp_cmd` | — | 命令号；`envelope` 可省略（取 oneof 字段号） |
-`bind` | — | 身份字段；`reqctx` 生成 `ToXxx()` |
+`bind` | — | 身份字段（仅 string）；生成 `ToXxx()` |
 `bind_method` | `To`+字段 | 覆盖身份方法名 |
 `group` | — | 业务分组 → `handler/<group>/<msg>.go` |
 `public` | `false` | 生成 `api.go`，其他服务经 `p.<Svc>` 调用 |
@@ -129,10 +129,10 @@ gen/p/                         p.Log 与跨服务门面 p.<Service>（生成）
 gen/boot/<service>/            编解码装配、启停编排（生成）
 services/<service>/            手写，只首次生成骨架
 ├── api.go                     对外契约（有 public 路由时自动生成）
-├── reqctx/reqctx.go           请求上下文：ReqCtx + Session + Deps（覆盖）
 ├── store/store.go             服务独占的 cache / db（首次生成，之后你改）
 └── handler/
-    ├── handler.go             结构体 + New(Deps)（手写，可加字段）
+    ├── handler.go              Handler 结构体 + Session/SetTimer（手写，可加字段）
+    ├── session.go              出站会话 Send / SendNoReply（每次覆盖）
     ├── z_handler.go           入站分发表 + Deps()（每次覆盖）
     ├── z_tasks.go             任务声明：Once() / Tasks()（每次覆盖）
     ├── timer.go               每条周期任务的默认间隔（首次生成）
@@ -154,14 +154,14 @@ main.go                        入口，只调用 boot.MustRun(ctx)
 
 ```go
 // handle：收 + 回
-func (h *Handler) Login(ctx *reqctx.ReqCtx, req *pb.LoginReq) (*pb.LoginAns, error) {
+func (h *Handler) Login(ctx context.Context, req *pb.LoginReq) (*pb.LoginAns, error) {
     return &pb.LoginAns{Ok: true}, nil
 }
 
 // periodic：自己构造报文、自己发
-func (h *Handler) Ping(ctx *reqctx.ReqCtx) error {
+func (h *Handler) Ping(ctx context.Context) error {
     var ans pb.PingAns
-    return ctx.Session.Send(pb.CmdPing, &pb.PingReq{Ts: time.Now().Unix()}, &ans)
+    return h.Session.Send(ctx, pb.CmdPing, &pb.PingReq{Ts: time.Now().Unix()}, &ans)
 }
 
 // 默认周期；运行期可用 ctx.SetTimer(TaskPing, d) 改
@@ -176,22 +176,22 @@ func (h *Handler) Timer(task string) time.Duration {
 
 ## 业务里能拿到什么
 
-所有资源都在 `*reqctx.ReqCtx` 上，`Handler` 不持有 cache / db / 连接：
+依赖都在 `Handler` 上，业务方法第一个参数是标准 `context.Context`：
 
 ```go
-func (h *Handler) Report(ctx *reqctx.ReqCtx, req *pb.ReportReq) (*pb.ReportAns, error) {
+func (h *Handler) Report(ctx context.Context, req *pb.ReportReq) (*pb.ReportAns, error) {
     // 本服务的缓存（nil 表示契约未启用 [cache]）
-    v, _ := ctx.Cache.GetString("lot:" + req.GetClientId())
-    // 本服务的数据库（契约未启用 [db] 时 ReqCtx 上根本没有 DB 字段）
-    _, _ = ctx.DB.Exec("INSERT INTO samples (client_id) VALUES (?)", req.GetClientId())
-    // 本次请求的来源身份（bind = "device_mac" → ToDeviceMac）
-    id := ctx.ToDeviceMac()
-    // 请求-应答 / 单向 / 服务端定向
+    v, _ := h.Cache.GetString("lot:" + req.GetClientId())
+    // 本服务的数据库（契约未启用 [db] 时 Handler 上根本没有 DB 字段）
+    _, _ = h.DB.Exec("INSERT INTO samples (client_id) VALUES (?)", req.GetClientId())
+    // 请求-应答 / 单向
     var ack pb.PushAns
-    _ = ctx.Session.Send(pb.CmdPush, &pb.PushReq{Text: v}, &ack)
-    _ = ctx.Session.SendNoReply(id, pb.CmdNotify, &pb.Notify{Text: "hi"})
-    // ctx 本身实现 context.Context
-    _, _ = ctx.DB.ExecContext(ctx, "UPDATE dev SET seen=1 WHERE mac=?", id)
+    _ = h.Session.Send(ctx, pb.CmdPush, &pb.PushReq{Text: v}, &ack)
+    _ = h.Session.SendNoReply(ctx, pb.CmdNotify, &pb.Notify{Text: "hi"})
+    // 服务端定向：第一个参数是 clientID
+    _ = h.Session.SendNoReply(ctx, req.GetDeviceMac(), pb.CmdNotify, &pb.Notify{Text: "hi"})
+    // 运行期改周期（任务名 = 方法名）
+    _ = h.SetTimer(TaskPing, 10*time.Second)
     return &pb.ReportAns{Ok: true}, nil
 }
 ```

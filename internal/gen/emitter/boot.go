@@ -95,7 +95,8 @@ func (e BootEmitter) emitCodecFile(p *ir.Project, svc ir.Service) ([]byte, error
 	g := goFile("boot")
 	pb := g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
 	g.Use("google.golang.org/protobuf/proto")
-	g.Use("fmt")
+	g.Use("errors")
+	g.Use("reflect")
 
 	// Protocol 是本服务的协议实现：匹配器 + 编解码。
 	g.L("// Protocol 是本服务的协议实现：匹配器 + 编解码。")
@@ -143,7 +144,7 @@ func (e BootEmitter) emitCodecFile(p *ir.Project, svc ir.Service) ([]byte, error
 	g.L("func (Protocol) Decode(cmd uint32, payload []byte) (proto.Message, error) {")
 	g.L("\tmsg := newMessage(cmd)")
 	g.L("\tif msg == nil {")
-	g.L("\t\treturn nil, fmt.Errorf(\"unknown command 0x%%02X\", cmd)")
+	g.L("\t\treturn nil, unknownCmd(cmd)")
 	g.L("\t}")
 	g.L("\tif err := proto.Unmarshal(payload, msg); err != nil {")
 	g.L("\t\treturn nil, err")
@@ -156,6 +157,49 @@ func (e BootEmitter) emitCodecFile(p *ir.Project, svc ir.Service) ([]byte, error
 	g.L("func (Protocol) Encode(cmd uint32, msg proto.Message) ([]byte, error) { return proto.Marshal(msg) }")
 	g.L("")
 
+	g.L("// unknownCmd 构造「未知命令号」错误。")
+	g.L("func unknownCmd(cmd uint32) error {")
+	g.L("\treturn errors.New(\"unknown command 0x\" + hexCmd(cmd))")
+	g.L("}")
+	g.L("")
+	g.L("// errUnknownBody 表示信封里出现了无法识别的 body。")
+	g.L("func errUnknownBody(body any) error {")
+	g.L("\treturn errors.New(\"envelope: unknown body \" + describe(body))")
+	g.L("}")
+	g.L("")
+	g.L("// errCannotEncode 表示载荷无法编回信封。")
+	g.L("func errCannotEncode(msg any) error {")
+	g.L("\treturn errors.New(\"envelope: cannot encode \" + describe(msg))")
+	g.L("}")
+	g.L("")
+	g.L("// describe 返回载荷的类型名，用于错误信息。")
+	g.L("func describe(v any) string {")
+	g.L("\tif v == nil {")
+	g.L("\t\treturn \"<nil>\"")
+	g.L("\t}")
+	g.L("\tif m, ok := v.(proto.Message); ok {")
+	g.L("\t\treturn string(m.ProtoReflect().Descriptor().Name())")
+	g.L("\t}")
+	g.L("\treturn reflect.TypeOf(v).String()")
+	g.L("}")
+	g.L("")
+	g.L("// hexCmd 把命令号格式化成 0A 这样的短串（错误信息用）。")
+	g.L("func hexCmd(cmd uint32) string {")
+	g.L("\tconst digits = \"0123456789ABCDEF\"")
+	g.L("\tif cmd <= 0xF {")
+	g.L("\t\treturn string([]byte{digits[cmd]})")
+	g.L("\t}")
+	g.L("\tb := make([]byte, 0, 8)")
+	g.L("\tfor i := 28; i >= 0; i -= 4 {")
+	g.L("\t\tn := (cmd >> uint(i)) & 0xF")
+	g.L("\t\tif len(b) == 0 && n == 0 {")
+	g.L("\t\t\tcontinue")
+	g.L("\t\t}")
+	g.L("\t\tb = append(b, digits[n])")
+	g.L("\t}")
+	g.L("\treturn string(b)")
+	g.L("}")
+	g.L("")
 	g.L("// Framing 返回线格式名。")
 	g.L("func (Protocol) Framing() string { return %s }", quote(svc.Codec.Type))
 	g.L("")
@@ -266,12 +310,11 @@ func checkBindField(desc *codec.ProtoDesc, svc ir.Service, r ir.Route) error {
 
 // emitRun 生成 run.go：装配与启停。
 //
-// 业务侧只认 reqctx.ReqCtx：cache / db / 连接 / 出站能力都在那里，
+// 业务侧只认 context.Context + Handler 上的依赖：cache / db / 连接 / 出站能力都在那里，
 // 生成代码不再往 Handler 上注入任何字段，也没有生命周期钩子。
 func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g := goFile("boot")
 	svcPkg := g.Use(p.Module + "/services/" + svc.Name + "/handler")
-	reqctxPkg := g.Use(p.Module + "/services/" + svc.Name + "/reqctx")
 	storePkg := g.Use(p.Module + "/services/" + svc.Name + "/store")
 	g.Use("github.com/lucas-sw/prism/pkg/assembly")
 	frame := g.UseAs("github.com/lucas-sw/prism/pkg/frame", "pframe")
@@ -357,7 +400,7 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 		g.L("\t\tOnListen: func(string) { readyOnce.Do(func() { close(readyCh) }) },")
 	}
 	g.L("\t}")
-	g.L("\t// Setup 只做资源装配：cache / db 归服务所有，业务通过 reqctx.Deps 拿到。")
+	g.L("\t// Setup 只做资源装配：cache / db 归服务所有，注入到 handler 上。")
 	g.L("\tbp.Setup = func(rt *assembly.Runtime) (map[uint32]%s.Handler, error) {", interpkg)
 	g.L("\t\tst := %s.New()", storePkg)
 	if svc.DB.Enabled {
@@ -366,20 +409,17 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 		g.L("\t\t}")
 		g.L("\t\trt.OnClose(func() error { return st.Close() })")
 	}
-	g.L("\t\timpl = %s.New(%s.Deps{", svcPkg, reqctxPkg)
-	g.L("\t\t\tEgress: rt.Egress(),")
-	g.L("\t\t\tConn:   func() %s.Conn { return rt.ClientConn() },", interpkg)
-	if svc.Role == ir.RoleServer {
-		g.L("\t\t\tClients: func(id string) %s.Conn { return rt.PeerConn(id) },", interpkg)
-	}
-	g.L("\t\t\tCache: st.Cache,")
-	if len(intervalRoutes(svc)) > 0 {
-		g.L("\t\t\tSetTimer: rt.Scheduler().SetInterval,")
-	}
+	g.L("\t\timpl = %s.New(rt.Egress(), func() %s.Conn { return rt.ClientConn() })", svcPkg, interpkg)
+	g.L("\t\timpl.Cache = st.Cache")
 	if svc.DB.Enabled {
-		g.L("\t\t\tDB: st.DB,")
+		g.L("\t\timpl.DB = st.DB")
 	}
-	g.L("\t\t})")
+	if svc.Role == ir.RoleServer {
+		g.L("\t\timpl.SetClients(func(id string) %s.Conn { return rt.PeerConn(id) })", interpkg)
+	}
+	if needsTimer(svc) {
+		g.L("\t\timpl.SetTimerSource(rt.Scheduler().SetInterval)")
+	}
 	g.L("\t\treturn impl.Handlers(), nil")
 	g.L("\t}")
 	if needReconnect {
@@ -631,7 +671,6 @@ func (e BootEmitter) emitEnvelope(p *ir.Project, svc ir.Service) ([]byte, bool, 
 	g := goFile("boot")
 	pb := g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
 	sess := g.Use("github.com/lucas-sw/prism/pkg/session")
-	g.Use("fmt")
 	g.Use("google.golang.org/protobuf/proto")
 
 	g.L("// EnvelopeCodec 返回基于 %s + oneof 的信封编解码器。", msg)
@@ -659,7 +698,7 @@ func (e BootEmitter) emitEnvelope(p *ir.Project, svc ir.Service) ([]byte, bool, 
 		}
 	}
 	g.L("\tdefault:")
-	g.L("\t\treturn %s.Envelope{}, fmt.Errorf(\"envelope: unknown body %%T\", body)", sess)
+	g.L("\t\treturn %s.Envelope{}, errUnknownBody(body)", sess)
 	g.L("\t}")
 	g.L("\treturn env, nil")
 	g.L("}")
@@ -669,7 +708,7 @@ func (e BootEmitter) emitEnvelope(p *ir.Project, svc ir.Service) ([]byte, bool, 
 	g.L("\tpkt := &%s.%s{Seq: uint64(env.ReqID)}", pb, ir.GoIdent(msg))
 	g.L("\tmsg := envelopeMessage(env)")
 	g.L("\tif msg == nil {")
-	g.L("\t\treturn nil, fmt.Errorf(\"envelope: unknown cmd 0x%%02X\", env.Cmd)")
+	g.L("\t\treturn nil, unknownCmd(env.Cmd)")
 	g.L("\t}")
 	g.L("\tswitch m := msg.(type) {")
 	for _, b := range branches {
@@ -677,7 +716,7 @@ func (e BootEmitter) emitEnvelope(p *ir.Project, svc ir.Service) ([]byte, bool, 
 		g.L("\t\tpkt.Body = &%s.%s_%s{%s: m}", pb, ir.GoIdent(msg), ir.GoIdent(b.field), ir.GoIdent(b.field))
 	}
 	g.L("\tdefault:")
-	g.L("\t\treturn nil, fmt.Errorf(\"envelope: 无法编码 %%T\", msg)")
+	g.L("\t\treturn nil, errCannotEncode(msg)")
 	g.L("\t}")
 	g.L("\treturn proto.Marshal(pkt)")
 	g.L("}")

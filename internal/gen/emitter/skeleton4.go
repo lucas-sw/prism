@@ -13,7 +13,7 @@ import (
 //
 //	services/<svc>/
 //	├── api.go                    package <svc>    对外契约（public 路由生成）
-//	├── reqctx/reqctx.go          package reqctx   请求上下文：报文 + Session + Cache + DB
+//	├── session.go                出站会话：Send / SendNoReply
 //	├── store/store.go            package store    服务独占的 cache / db
 //	└── handler/                  package handler  业务层
 //	    ├── handler.go            结构体 + New（手写，可加字段）
@@ -23,7 +23,9 @@ import (
 //	    ├── <group>/<msg>.go      业务方法（一报文一文件，group 建子包）
 //	    └── <task>.go             本地周期任务（一任务一文件）
 //
-// 依赖方向：store → reqctx；handler → reqctx；api → handler。没有环。
+// 依赖方向：store ← handler ← api。没有环。
+//
+// 业务方法的第一个参数是标准 context.Context；缓存、数据库、会话都在 handler 上。
 
 // emitStorePkg 生成 services/<svc>/store/store.go。
 func (e SkeletonEmitter) emitStorePkg(p *ir.Project, svc ir.Service) ([]byte, error) {
@@ -132,93 +134,45 @@ func (e SkeletonEmitter) emitStorePkg(p *ir.Project, svc ir.Service) ([]byte, er
 	return g.Bytes()
 }
 
-// emitReqCtx 生成 services/<svc>/reqctx/reqctx.go。
+// emitSession 生成 services/<svc>/session.go：出站会话。
 //
-// 这是业务唯一的资源入口：Session / Cache / DB 全部从这里拿，
-// 构造期不再向 handler 注入任何业务字段。
-func emitReqCtx(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc) ([]byte, error) {
+// Session 由 handler 持有，入站请求与周期任务共用同一份实现：
+// 发送时从 ctx 里取「本次请求的来源连接」，取不到就回落到本端连接。
+func emitSession(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc) ([]byte, error) {
 	for _, r := range intervalRoutes(svc) {
 		if err := checkIntervalField(desc, r); err != nil {
 			return nil, err
 		}
 	}
-	g := goFile("reqctx")
+	g := goFile("handler")
 	g.Use("context")
-	g.Use("time")
 	inter := g.Use("github.com/lucas-sw/prism/pkg/interaction")
-	cachePkg := g.Use("github.com/lucas-sw/prism/pkg/cache")
-	dbPkg := ""
-	if svc.DB.Enabled {
-		dbPkg = g.Use("github.com/lucas-sw/prism/pkg/db")
-	}
 	g.Use("google.golang.org/protobuf/proto")
 
-	g.L("// Package reqctx 是一次请求的上下文：业务只从它拿资源。")
+	g.L("// Session 是本服务的出站会话：Send 发请求并等应答，SendNoReply 发单向消息。")
 	g.L("//")
-	g.L("// 报文、连接、缓存、数据库、出站会话全部在这里，")
-	g.L("// handler 结构体不持有任何业务依赖。")
-	g.L("")
-
-	g.L("// Deps 是装配期准备好、每请求共享的资源包。")
-	g.L("type Deps struct {")
-	g.L("\t// Egress 负责编码、超时、重试与观测。")
-	g.L("\tEgress *%s.Egress", inter)
-	g.L("\t// Conn 返回本端连接（客户端用；断线重连后仍然有效）。")
-	g.L("\tConn func() %s.Conn", inter)
-	if svc.Role == ir.RoleServer {
-		g.L("\t// Clients 按身份找连接（服务端用）。")
-		g.L("\tClients func(clientID string) %s.Conn", inter)
-	}
-	g.L("\t// Cache 是本服务的缓存实例；契约未启用 [cache] 时为 nil。")
-	g.L("\tCache *%s.Store", cachePkg)
-	if len(intervalRoutes(svc)) > 0 {
-		g.L("\t// SetTimer 运行期覆盖周期任务的间隔（供 interval_from 使用）。")
-		g.L("\tSetTimer func(task string, d time.Duration) error")
-	}
-	if svc.DB.Enabled {
-		g.L("\t// DB 是本服务的数据层；契约未启用 [db] 时为 nil。")
-		g.L("\tDB *%s.DB", dbPkg)
-	}
-	g.L("}")
-	g.L("")
-
-	g.L("// Session 是本次请求的对端会话。%s", sessionDoc(svc))
+	g.L("// 目标连接解析顺序：显式 clientID → ctx 里的本次请求来源 → 本端连接。")
 	g.L("type Session struct {")
-	g.L("\tctx  context.Context")
-	g.L("\tdeps Deps")
-	g.L("\tconn %s.Conn // 本次请求的来源连接；周期任务里为 nil", inter)
+	g.L("\th *Handler")
 	g.L("}")
 	g.L("")
-	g.L("// newSession 绑定本次请求的上下文与连接。")
-	g.L("func newSession(ctx context.Context, d Deps, conn %s.Conn) *Session {", inter)
-	g.L("\tif ctx == nil {")
-	g.L("\t\tctx = context.Background()")
-	g.L("\t}")
-	g.L("\treturn &Session{ctx: ctx, deps: d, conn: conn}")
-	g.L("}")
-	g.L("")
-	g.L("// target 解析目标连接：显式 clientID 优先，其次本次请求来源，最后本端连接。")
-	g.L("func (s *Session) target(clientID string) (%s.Conn, error) {", inter)
+	g.L("// target 解析目标连接。")
+	g.L("func (s *Session) target(ctx context.Context, clientID string) (%s.Conn, error) {", inter)
 	if svc.Role == ir.RoleServer {
 		g.L("\tif clientID != \"\" {")
-		g.L("\t\tif s.deps.Clients == nil {")
-		g.L("\t\t\treturn nil, %s.ErrOffline", inter)
-		g.L("\t\t}")
-		g.L("\t\tif c := s.deps.Clients(clientID); c != nil {")
-		g.L("\t\t\treturn c, nil")
+		g.L("\t\tif conn := s.h.clients(clientID); conn != nil {")
+		g.L("\t\t\treturn conn, nil")
 		g.L("\t\t}")
 		g.L("\t\treturn nil, %s.ErrOffline", inter)
 		g.L("\t}")
 	} else {
-		g.L("\t_ = clientID // 客户端只有一条连接")
+		g.L("\t_ = clientID // 客户端只有一条连接，不按身份寻址")
 	}
-	g.L("\tif s.conn != nil {")
-	g.L("\t\treturn s.conn, nil")
+	g.L("\tif c := %s.From(ctx); c != nil {", inter)
+	g.L("\t\treturn c, nil")
 	g.L("\t}")
-	g.L("\tif s.deps.Conn != nil {")
-	g.L("\t\tif c := s.deps.Conn(); c != nil {")
-	g.L("\t\t\treturn c, nil")
-	g.L("\t\t}")
+	g.L("\tif conn := s.h.conn(); conn != nil {")
+	g.L("\t\treturn conn, nil")
 	g.L("\t}")
 	g.L("\treturn nil, %s.ErrOffline", inter)
 	g.L("}")
@@ -226,54 +180,55 @@ func emitReqCtx(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc) ([]byte, e
 
 	if svc.Role == ir.RoleServer {
 		g.L("// Send 向指定设备发请求并等待应答；clientID 为空表示本次请求的来源设备。")
-		g.L("func (s *Session) Send(clientID string, cmd uint32, req, resp proto.Message) error {")
-		g.L("\tconn, err := s.target(clientID)")
+		g.L("func (s *Session) Send(ctx context.Context, clientID string, cmd uint32, req, resp proto.Message) error {")
+		g.L("\tconn, err := s.target(ctx, clientID)")
 		g.L("\tif err != nil {")
 		g.L("\t\treturn err")
 		g.L("\t}")
-		g.L("\treturn s.deps.Egress.Call(s.ctx, conn, cmd, req, resp)")
+		g.L("\treturn s.h.egress.Call(ctx, conn, cmd, req, resp)")
 		g.L("}")
 		g.L("")
-		g.L("// SendNoReply 向指定设备发单向消息；clientID 为空表示本次请求的来源设备。")
-		g.L("func (s *Session) SendNoReply(clientID string, cmd uint32, req proto.Message) error {")
-		g.L("\tconn, err := s.target(clientID)")
+		g.L("// SendNoReply 向指定设备发单向消息。")
+		g.L("func (s *Session) SendNoReply(ctx context.Context, clientID string, cmd uint32, req proto.Message) error {")
+		g.L("\tconn, err := s.target(ctx, clientID)")
 		g.L("\tif err != nil {")
 		g.L("\t\treturn err")
 		g.L("\t}")
-		g.L("\treturn s.deps.Egress.Send(s.ctx, conn, cmd, req)")
+		g.L("\treturn s.h.egress.Send(ctx, conn, cmd, req)")
 		g.L("}")
 	} else {
 		g.L("// Send 发请求并等待应答。")
-		g.L("func (s *Session) Send(cmd uint32, req, resp proto.Message) error {")
-		g.L("\tconn, err := s.target(\"\")")
+		g.L("func (s *Session) Send(ctx context.Context, cmd uint32, req, resp proto.Message) error {")
+		g.L("\tconn, err := s.target(ctx, \"\")")
 		g.L("\tif err != nil {")
 		g.L("\t\treturn err")
 		g.L("\t}")
-		g.L("\tif err := s.deps.Egress.Call(s.ctx, conn, cmd, req, resp); err != nil {")
+		g.L("\tif err := s.h.egress.Call(ctx, conn, cmd, req, resp); err != nil {")
 		g.L("\t\treturn err")
 		g.L("\t}")
 		if len(intervalRoutes(svc)) > 0 {
-			g.L("\ts.applyInterval(cmd, resp)")
+			g.L("\ts.h.applyInterval(cmd, resp)")
 		}
 		g.L("\treturn nil")
 		g.L("}")
 		g.L("")
 		g.L("// SendNoReply 发单向消息。")
-		g.L("func (s *Session) SendNoReply(cmd uint32, req proto.Message) error {")
-		g.L("\tconn, err := s.target(\"\")")
+		g.L("func (s *Session) SendNoReply(ctx context.Context, cmd uint32, req proto.Message) error {")
+		g.L("\tconn, err := s.target(ctx, \"\")")
 		g.L("\tif err != nil {")
 		g.L("\t\treturn err")
 		g.L("\t}")
-		g.L("\treturn s.deps.Egress.Send(s.ctx, conn, cmd, req)")
+		g.L("\treturn s.h.egress.Send(ctx, conn, cmd, req)")
 		g.L("}")
 	}
-	g.L("")
 
 	if routes := intervalRoutes(svc); len(routes) > 0 {
 		pb := g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
+		g.Use("time")
+		g.L("")
 		g.L("// applyInterval 把应答里的周期字段写回调度器（契约 interval_from）。")
-		g.L("func (s *Session) applyInterval(cmd uint32, resp proto.Message) {")
-		g.L("\tif s.deps.SetTimer == nil {")
+		g.L("func (h *Handler) applyInterval(cmd uint32, resp proto.Message) {")
+		g.L("\tif h.setTimer == nil {")
 		g.L("\t\treturn")
 		g.L("\t}")
 		g.L("\tswitch cmd {")
@@ -284,78 +239,13 @@ func emitReqCtx(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc) ([]byte, e
 			g.L("\t\t\treturn")
 			g.L("\t\t}")
 			g.L("\t\tif d := time.Duration(m.Get%s()) * time.Second; d > 0 {", ir.GoIdent(r.IntervalFrom))
-			g.L("\t\t\t_ = s.deps.SetTimer(%s, d)", quote(r.Name))
+			g.L("\t\t\t_ = h.SetTimer(%s, d)", quote(r.Name))
 			g.L("\t\t}")
 		}
 		g.L("\t}")
 		g.L("}")
-		g.L("")
-	}
-
-	g.L("// ReqCtx 是业务方法的第一个参数，同时实现了 context.Context。")
-	g.L("type ReqCtx struct {")
-	g.L("\t*%s.Context", inter)
-	g.L("\tSession *Session")
-	g.L("\tCache   *%s.Store // nil 表示契约未启用 [cache]", cachePkg)
-	if svc.DB.Enabled {
-		g.L("\tDB      *%s.DB // nil 表示契约未启用 [db]", dbPkg)
-	}
-	g.L("}")
-	g.L("")
-	g.L("// Deadline 实现 context.Context。")
-	g.L("func (c *ReqCtx) Deadline() (time.Time, bool) { return c.Context.Ctx().Deadline() }")
-	g.L("")
-	g.L("// Done 实现 context.Context：连接断开或进程退出时关闭。")
-	g.L("func (c *ReqCtx) Done() <-chan struct{} { return c.Context.Ctx().Done() }")
-	g.L("")
-	g.L("// Err 实现 context.Context。")
-	g.L("func (c *ReqCtx) Err() error { return c.Context.Ctx().Err() }")
-	g.L("")
-	g.L("// Value 实现 context.Context。")
-	g.L("func (c *ReqCtx) Value(key any) any { return c.Context.Ctx().Value(key) }")
-	g.L("")
-	g.L("// New 构造一次入站请求的上下文。")
-	g.L("func New(c *%s.Context, d Deps) *ReqCtx {", inter)
-	g.L("\treturn &ReqCtx{")
-	g.L("\t\tContext: c,")
-	g.L("\t\tSession: newSession(c.Ctx(), d, c.Conn),")
-	g.L("\t\tCache:   d.Cache,")
-	if svc.DB.Enabled {
-		g.L("\t\tDB:      d.DB,")
-	}
-	g.L("\t}")
-	g.L("}")
-	g.L("")
-	g.L("// NewBackground 构造没有入站连接的上下文（跨服务调用 public 方法、周期任务用）。")
-	g.L("func NewBackground(base context.Context, d Deps) *ReqCtx {")
-	g.L("\treturn &ReqCtx{")
-	g.L("\t\tContext: %s.NewContext(base, nil, \"\", 0, 0, nil),", inter)
-	g.L("\t\tSession: newSession(base, d, nil),")
-	g.L("\t\tCache:   d.Cache,")
-	if svc.DB.Enabled {
-		g.L("\t\tDB:      d.DB,")
-	}
-	g.L("\t}")
-	g.L("}")
-
-	if r, ok := svc.BindRoute(); ok {
-		method := r.BindMethod
-		if method == "" {
-			method = "To" + ir.GoIdent(r.Bind)
-		}
-		g.L("")
-		g.L("// %s 返回本次请求来源连接的设备身份（契约 bind = %q）。", method, r.Bind)
-		g.L("func (c *ReqCtx) %s() string { return c.ClientID }", method)
 	}
 	return g.Bytes()
-}
-
-// sessionDoc 描述本服务 Session 的目标解析规则。
-func sessionDoc(svc ir.Service) string {
-	if svc.Role == ir.RoleServer {
-		return "服务端按 clientID 定向，clientID 为空时回到本次请求的来源设备。"
-	}
-	return "客户端固定发往本端连接。"
 }
 
 // emitHandlerPkg 生成 services/<svc>/handler。
@@ -371,20 +261,72 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 
 	out := []Artifact{}
 
-	// ① handler.go：结构体 + 构造器。业务可自由加字段。
+	// ① handler.go：结构体 + 构造器。资源全部挂在 Handler 上。
 	hf := goFile("handler")
-	q := hf.Use(svc.Pkg(p.Module) + "/reqctx")
-	hf.L("// Handler 承载本服务的全部业务方法（一个报文 / 一个任务一个文件）。")
+	hf.Use("context")
+	hinter := hf.Use("github.com/lucas-sw/prism/pkg/interaction")
+	if needsTimer(svc) {
+		hf.Use("time")
+	}
+	hcache := hf.Use("github.com/lucas-sw/prism/pkg/cache")
+	hdb := ""
+	if svc.DB.Enabled {
+		hdb = hf.Use("github.com/lucas-sw/prism/pkg/db")
+	}
+	hf.L("// Handler 承载本服务的全部业务方法与依赖（一个报文 / 一个任务一个文件）。")
 	hf.L("//")
 	hf.L("// 这个类型归业务所有：prism gen 只在文件缺失时生成，之后可以自由加字段。")
 	hf.L("//")
-	hf.L("// 不要在这里持有 cache / db / 连接：它们都从 reqctx.ReqCtx 上取。")
+	hf.L("// 依赖按需注入：cache / db 只在契约启用时存在，业务直接用 h.Cache / h.DB。")
 	hf.L("type Handler struct {")
-	hf.L("\tdeps %s.Deps", q)
+	hf.L("	Session *Session")
+	hf.L("	Cache   *%s.Store // nil 表示契约未启用 [cache]", hcache)
+	if svc.DB.Enabled {
+		hf.L("	DB      *%s.DB // nil 表示契约未启用 [db]", hdb)
+	}
+	hf.L("")
+	hf.L("	// 以下由 gen/boot 注入，业务不要直接改。")
+	hf.L("	egress   *%s.Egress", hinter)
+	hf.L("	conn     func() %s.Conn // 本端连接（客户端断线重连后自动指向新连接）", hinter)
+	if svc.Role == ir.RoleServer {
+		hf.L("	clients  func(clientID string) %s.Conn // 按身份找连接", hinter)
+	}
+	if needsTimer(svc) {
+		hf.L("	setTimer func(task string, d time.Duration) error")
+	}
 	hf.L("}")
 	hf.L("")
-	hf.L("// New 由 gen/boot 注入资源包；业务方法只从 ctx 取资源。")
-	hf.L("func New(d %s.Deps) *Handler { return &Handler{deps: d} }", q)
+	hf.L("// New 由 gen/boot 注入依赖；业务方法只从 h 与 ctx 取资源。")
+	hf.L("func New(egress *%s.Egress, conn func() %s.Conn) *Handler {", hinter, hinter)
+	hf.L("\th := &Handler{egress: egress, conn: conn}")
+	hf.L("\th.Session = &Session{h: h}")
+	hf.L("\treturn h")
+	hf.L("}")
+	if needsTimer(svc) {
+		hf.L("")
+		hf.L("// SetTimer 运行期调整某条周期任务的间隔；d <= 0 恢复 Timer 里的默认值。")
+		hf.L("//")
+		hf.L("// 任务名用生成的方法名（Login / Ping / ...）。未接入调度器时返回错误。")
+		hf.L("func (h *Handler) SetTimer(task string, d time.Duration) error {")
+		hf.L("	if h.setTimer == nil {")
+		hf.L("		return %s.ErrNoScheduler", hinter)
+		hf.L("	}")
+		hf.L("	return h.setTimer(task, d)")
+		hf.L("}")
+	}
+	if svc.Role == ir.RoleServer {
+		hf.L("")
+		hf.L("// SetClients 由 gen/boot 注入：按身份找连接。")
+		hf.L("func (h *Handler) SetClients(fn func(clientID string) %s.Conn) { h.clients = fn }", hinter)
+	}
+	if needsTimer(svc) {
+		hf.L("")
+		hf.L("// SetTimerSource 由 gen/boot 注入调度器；未接入时 SetTimer 返回 ErrNoScheduler。")
+		hf.L("func (h *Handler) SetTimerSource(fn func(task string, d time.Duration) error) { h.setTimer = fn }")
+	}
+	hf.L("")
+	hf.L("// _ 保证 Handler 与 context 包的契约不被误删（业务方法参数用 ctx context.Context）。")
+	hf.L("var _ = context.Background")
 	hs, err := hf.Bytes()
 	if err != nil {
 		return nil, err
@@ -394,16 +336,12 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 	// ② z_handler.go：入站分发表 + Deps（每次覆盖）。
 	g := goFile("handler")
 	inter := g.Use("github.com/lucas-sw/prism/pkg/interaction")
-	rq := g.Use(svc.Pkg(p.Module) + "/reqctx")
 	var pb string
 	if len(incoming) > 0 {
 		pb = g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
 		g.Use("google.golang.org/protobuf/proto")
 	}
 
-	g.L("// Deps 返回构造期的资源包，供 api.go 构造后台上下文。")
-	g.L("func (h *Handler) Deps() %s.Deps { return h.deps }", rq)
-	g.L("")
 	g.L("// Handlers 是命令号分发表：类型校验与错误语义由 interaction.NewHandlers 统一处理。")
 	g.L("func (h *Handler) Handlers() map[uint32]%s.Handler {", inter)
 	if len(incoming) == 0 {
@@ -432,10 +370,11 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 			if r.Dir() != "" {
 				recv = ir.Snake(r.Group) + "Svc"
 			}
+			g.L("\t\t\t\tctx := %s.WithConn(c.Ctx(), c.Conn)", inter)
 			if r.EffectiveKind(svc.Role) == ir.KindNotify {
-				g.L("\t\t\t\treturn %s.%s(%s.New(c, h.deps), m.(*%s.%s))", recv, r.Name, rq, pb, ir.GoIdent(r.Req))
+				g.L("\t\t\t\treturn %s.%s(ctx, m.(*%s.%s))", recv, r.Name, pb, ir.GoIdent(r.Req))
 			} else {
-				g.L("\t\t\t\tres, err := %s.%s(%s.New(c, h.deps), m.(*%s.%s))", recv, r.Name, rq, pb, ir.GoIdent(r.Req))
+				g.L("\t\t\t\tres, err := %s.%s(ctx, m.(*%s.%s))", recv, r.Name, pb, ir.GoIdent(r.Req))
 				g.L("\t\t\t\tc.Resp = res")
 				g.L("\t\t\t\treturn err")
 			}
@@ -473,7 +412,7 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 			continue
 		}
 		fg := goFile("handler")
-		fg.Use(svc.Pkg(p.Module) + "/reqctx")
+		fg.Use("context")
 		if r.Incoming(svc.Role) {
 			fg.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
 		}
@@ -497,7 +436,7 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 	}
 	for _, t := range svc.Tasks {
 		fg := goFile("handler")
-		fg.Use(svc.Pkg(p.Module) + "/reqctx")
+		fg.Use("context")
 		fg.Raw(taskMethod(t))
 		fsrc, err := fg.Bytes()
 		if err != nil {
@@ -540,10 +479,6 @@ func emitTaskDecl(p *ir.Project, svc ir.Service) ([]byte, error) {
 	once := svc.OnceRoutes()
 	periodic := svc.PeriodicRoutes()
 	locals := svc.Tasks
-	rq := ""
-	if len(once)+len(periodic)+len(locals) > 0 {
-		rq = g.Use(svc.Pkg(p.Module) + "/reqctx")
-	}
 
 	var names []string
 	for _, r := range once {
@@ -576,7 +511,7 @@ func emitTaskDecl(p *ir.Project, svc ir.Service) ([]byte, error) {
 		g.L("\treturn []func(ctx *%s.Context) error{", inter)
 		for _, r := range once {
 			g.L("\t\tfunc(c *%s.Context) error {", inter)
-			g.L("\t\t\treturn h.%s(%s.New(c, h.deps))", r.Name, rq)
+			g.L("\t\t\treturn h.%s(c.Ctx())", r.Name)
 			g.L("\t\t},")
 		}
 		g.L("\t}")
@@ -591,12 +526,12 @@ func emitTaskDecl(p *ir.Project, svc ir.Service) ([]byte, error) {
 		g.L("\treturn []%s.Task{", inter)
 		for _, r := range periodic {
 			g.L("\t\t%s.NewTask(Task%s, h.Timer(Task%s), func(c *%s.Context) error {", inter, ir.GoIdent(r.Name), ir.GoIdent(r.Name), inter)
-			g.L("\t\t\treturn h.%s(%s.New(c, h.deps))", r.Name, rq)
+			g.L("\t\t\treturn h.%s(c.Ctx())", r.Name)
 			g.L("\t\t}),")
 		}
 		for _, t := range locals {
 			g.L("\t\t%s.NewTask(Task%s, h.Timer(Task%s), func(c *%s.Context) error {", inter, ir.GoIdent(t.Name), ir.GoIdent(t.Name), inter)
-			g.L("\t\t\treturn h.%s(%s.New(c, h.deps))", t.Name, rq)
+			g.L("\t\t\treturn h.%s(c.Ctx())", t.Name)
 			g.L("\t\t}),")
 		}
 		g.L("\t}")
@@ -687,13 +622,13 @@ func handlerMethods(recv, typ string, r ir.Route, kind ir.Kind) string {
 	switch kind {
 	case ir.KindHandle:
 		fmt.Fprintf(&b, "// %s 处理 %s（骨架：在此写业务）。\n", r.Name, r.Req)
-		fmt.Fprintf(&b, "func (%s *%s) %s(ctx *reqctx.ReqCtx, req *pb.%s) (*pb.%s, error) {\n",
+		fmt.Fprintf(&b, "func (%s *%s) %s(ctx context.Context, req *pb.%s) (*pb.%s, error) {\n",
 			recv, typ, r.Name, ir.GoIdent(r.Req), ir.GoIdent(r.Resp))
 		fmt.Fprintf(&b, "\t_ = ctx\n\t_ = req\n")
 		fmt.Fprintf(&b, "\treturn &pb.%s{}, nil\n}\n\n", ir.GoIdent(r.Resp))
 	case ir.KindNotify:
 		fmt.Fprintf(&b, "// %s 处理 %s（骨架：只收不回）。\n", r.Name, r.Req)
-		fmt.Fprintf(&b, "func (%s *%s) %s(ctx *reqctx.ReqCtx, req *pb.%s) error {\n",
+		fmt.Fprintf(&b, "func (%s *%s) %s(ctx context.Context, req *pb.%s) error {\n",
 			recv, typ, r.Name, ir.GoIdent(r.Req))
 		fmt.Fprintf(&b, "\t_ = ctx\n\t_ = req\n\treturn nil\n}\n\n")
 	case ir.KindOnce, ir.KindPeriodic:
@@ -702,7 +637,7 @@ func handlerMethods(recv, typ string, r ir.Route, kind ir.Kind) string {
 			when = "按 Timer 的周期调用"
 		}
 		fmt.Fprintf(&b, "// %s 由框架%s（骨架：构造报文并调用 ctx.Session.Send）。\n", r.Name, when)
-		fmt.Fprintf(&b, "func (%s *%s) %s(ctx *reqctx.ReqCtx) error {\n", recv, typ, r.Name)
+		fmt.Fprintf(&b, "func (%s *%s) %s(ctx context.Context) error {\n", recv, typ, r.Name)
 		fmt.Fprintf(&b, "\t_ = ctx\n\treturn nil\n}\n\n")
 	}
 	return b.String()
@@ -712,7 +647,7 @@ func handlerMethods(recv, typ string, r ir.Route, kind ir.Kind) string {
 func taskMethod(t ir.LocalTask) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "// %s 是本地周期任务（骨架：不绑报文，只吃上下文）。\n", t.Name)
-	fmt.Fprintf(&b, "func (h *Handler) %s(ctx *reqctx.ReqCtx) error {\n", t.Name)
+	fmt.Fprintf(&b, "func (h *Handler) %s(ctx context.Context) error {\n", t.Name)
 	fmt.Fprintf(&b, "\t_ = ctx\n\treturn nil\n}\n\n")
 	return b.String()
 }
@@ -727,10 +662,9 @@ func (e SkeletonEmitter) emitAPI(p *ir.Project, svc ir.Service) ([]byte, error) 
 	g := goFile(svc.Name)
 	handlerPkg := g.Use(svc.Pkg(p.Module) + "/handler")
 	public := svc.PublicRoutes()
-	var pb, q string
+	var pb string
 	if len(public) > 0 {
 		pb = g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
-		q = g.Use(svc.Pkg(p.Module) + "/reqctx")
 		g.Use("context")
 		for _, r := range public {
 			if d := r.Dir(); d != "" {
@@ -759,13 +693,13 @@ func (e SkeletonEmitter) emitAPI(p *ir.Project, svc ir.Service) ([]byte, error) 
 		g.L("// %s 由 public 路由生成：无入站连接，身份为空。", r.Name)
 		if r.Unary() {
 			g.L("func (a *API) %s(ctx context.Context, req *%s.%s) error {", r.Name, pb, ir.GoIdent(r.Req))
-			g.L("\treturn %s.%s(%s.NewBackground(ctx, a.h.Deps()), req)", recv, r.Name, q)
+			g.L("\treturn %s.%s(ctx, req)", recv, r.Name)
 			g.L("}")
 			continue
 		}
 		g.L("func (a *API) %s(ctx context.Context, req *%s.%s) (*%s.%s, error) {",
 			r.Name, pb, ir.GoIdent(r.Req), pb, ir.GoIdent(r.Resp))
-		g.L("\treturn %s.%s(%s.NewBackground(ctx, a.h.Deps()), req)", recv, r.Name, q)
+		g.L("\treturn %s.%s(ctx, req)", recv, r.Name)
 		g.L("}")
 	}
 	return g.Bytes()
