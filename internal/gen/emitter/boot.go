@@ -464,6 +464,48 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("\t\t\treturn nil, fmt.Errorf(%s, err)", quote("init store "+svc.Name+": %w"))
 	g.L("\t\t}")
 	g.L("\t\trt.OnClose(func() error { return %s.Close() })", storePkg)
+	if fp := svc.FileProxy; fp.Enabled {
+		fpPkg := g.Use("github.com/lucas-sw/prism/pkg/fileproxy")
+		g.L("\t\t// 文件代理：随服务启动，别的板子可来拉包；OTA 下载走它。")
+		g.L("\t\tfp, err := %s.Start(%s.Config{", fpPkg, fpPkg)
+		g.L("\t\t\tAddr:            %s,", quote(fp.Addr))
+		if fp.SelfAddr != "" {
+			g.L("\t\t\tSelfAddr:        %s,", quote(fp.SelfAddr))
+		}
+		if fp.OSS != "" {
+			g.L("\t\t\tOSSBase:         %s,", quote(fp.OSS))
+		}
+		if fp.USBDir != "" {
+			g.L("\t\t\tUSBDir:          %s,", quote(fp.USBDir))
+		}
+		g.L("\t\t\tCacheDir:        %s,", quote(fp.CacheDir))
+		g.L("\t\t\tMaxSizeMB:       %d,", fp.MaxSizeMB)
+		g.L("\t\t\tDownloadTimeout: %s,", durLit(fp.DownloadTimeout))
+		if fp.OSSSign != "" {
+			g.L("\t\t\tOSSSign:         %s.SignMode(%s),", fpPkg, quote(fp.OSSSign))
+		}
+		if fp.OSSRegion != "" {
+			g.L("\t\t\tOSSRegion:       %s,", quote(fp.OSSRegion))
+		}
+		if fp.OSSAK != "" {
+			g.L("\t\t\tOSSAK:           %s,", quote(fp.OSSAK))
+			g.L("\t\t\tOSSSK:           %s,", quote(fp.OSSSK))
+		}
+		if fp.OSSTLSCA != "" {
+			g.L("\t\t\tOSSTLSCA:        %s,", quote(fp.OSSTLSCA))
+		}
+		if fp.OSSTLSClientCert != "" {
+			g.L("\t\t\tOSSTLSClientCert: %s,", quote(fp.OSSTLSClientCert))
+			g.L("\t\t\tOSSTLSClientKey:  %s,", quote(fp.OSSTLSClientKey))
+		}
+		g.L("\t\t})")
+		g.L("\t\tif err != nil {")
+		g.L("\t\t\treturn nil, fmt.Errorf(%s, err)", quote("start fileproxy "+svc.Name+": %w"))
+		g.L("\t\t}")
+		g.L("\t\trt.OnClose(func() error { return fp.Close(context.Background()) })")
+		g.L("\t\tlogger.Info(\"fileproxy\", \"addr\", fp.Addr(), \"base\", fp.BaseURL())")
+		g.L("")
+	}
 	g.L("\t\timpl = %s.New(rt.Egress(), func() %s.Conn { return rt.ClientConn() })", svcPkg, interpkg)
 	if svc.Role == ir.RoleServer {
 		g.L("\t\timpl.SetClients(func(id string) %s.Conn { return rt.PeerConn(id) })", interpkg)

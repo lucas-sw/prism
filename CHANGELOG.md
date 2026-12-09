@@ -41,6 +41,9 @@
   业务任意位置 `store.Store().Cache()` / `store.Store().DB()`；未 Init 取用即 panic；
 - `handler` 去掉 `Cache` / `DB` 字段；`[db]` 不再注入 handler；
 - 手写 `api.go` 的门面按实际 `NewAPI` 签名注入，不再盲传 `nil`；
+- 新增 `[fileproxy]`：文件代理随服务启动，支持 OSS 回源（AK/SK 签名 v1/v4）、
+  U 盘直读、本地缓存（默认 `/tools/repos`）、`self_addr` 自访问地址；
+  TLS 与 AK/SK 全部从配置变量读取，不落 certs 目录；
 - 目录/包名重新梳理：
   - 生成目录 `gen/` → `app/`：`gen/p → app/service`（门面）、`gen/pb → app/pb`、`gen/boot → app/boot`；
   - 框架包 `pkg/app` → `pkg/launcher`（它只做启动顺序编排，不再与生成目录 `app/` 撞名）；

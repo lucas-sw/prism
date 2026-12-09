@@ -197,6 +197,45 @@ func normalize(raw *RawService) (Service, error) {
 	if err := resolveKinds(raw.Source, &svc); err != nil {
 		return Service{}, err
 	}
+	fpDur, err := parseDur(raw.FileProxy.DownloadTimeout, 10*time.Minute)
+	if err != nil {
+		return Service{}, fmt.Errorf("[ir:fileproxy] %s: download_timeout: %w", rel(raw.Source), err)
+	}
+	svc.FileProxy = FileProxySpec{
+		Enabled:          raw.FileProxy.Enabled,
+		Addr:             raw.FileProxy.Addr,
+		SelfAddr:         raw.FileProxy.SelfAddr,
+		OSS:              raw.FileProxy.OSS,
+		USBDir:           raw.FileProxy.USBDir,
+		CacheDir:         raw.FileProxy.CacheDir,
+		MaxSizeMB:        raw.FileProxy.MaxSizeMB,
+		DownloadTimeout:  fpDur,
+		OSSAK:            raw.FileProxy.OSSAK,
+		OSSSK:            raw.FileProxy.OSSSK,
+		OSSSign:          raw.FileProxy.OSSSign,
+		OSSRegion:        raw.FileProxy.OSSRegion,
+		OSSTLSCA:         raw.FileProxy.OSSTLSCA,
+		OSSTLSClientCert: raw.FileProxy.OSSTLSClientCert,
+		OSSTLSClientKey:  raw.FileProxy.OSSTLSClientKey,
+	}
+	if svc.FileProxy.Enabled {
+		if svc.FileProxy.Addr == "" {
+			svc.FileProxy.Addr = ":8080"
+		}
+		if svc.FileProxy.CacheDir == "" {
+			svc.FileProxy.CacheDir = "/tools/repos"
+		}
+		if svc.FileProxy.MaxSizeMB <= 0 {
+			svc.FileProxy.MaxSizeMB = 4096
+		}
+		if (svc.FileProxy.OSSAK == "") != (svc.FileProxy.OSSSK == "") {
+			return Service{}, fmt.Errorf("[ir:fileproxy] %s: oss_ak 与 oss_sk 必须成对配置 -> Hint: 不需要签名就去掉两者", rel(raw.Source))
+		}
+		if (svc.FileProxy.OSSTLSClientCert == "") != (svc.FileProxy.OSSTLSClientKey == "") {
+			return Service{}, fmt.Errorf("[ir:fileproxy] %s: oss_tls_cert 与 oss_tls_key 必须成对配置", rel(raw.Source))
+		}
+	}
+
 	for i, t := range raw.Tasks {
 		task, err := normalizeTask(raw.Source, i, t)
 		if err != nil {

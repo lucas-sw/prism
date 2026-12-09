@@ -102,6 +102,8 @@ func (p *Proxy) downloadFromOSS(ossRel, rawQuery, dst string) error {
 	if err != nil {
 		return err
 	}
+	// AK/SK 签名（未配置时不加任何头）。
+	p.signer.sign(req)
 	resp, err := p.client.Do(req)
 	if err != nil {
 		return err

@@ -56,6 +56,8 @@ type Service struct {
 	Routes []Route
 	// Tasks 是不绑报文的本地周期任务（[[task]]）。
 	Tasks []LocalTask
+	// FileProxy 是随服务启动的文件代理（未启用时不生成任何接线）。
+	FileProxy FileProxySpec
 }
 
 // LocalTask 是一条本地周期任务：只吃上下文，不上报文。
@@ -201,6 +203,25 @@ func (s Service) OutgoingRoutes() []Route {
 		}
 	}
 	return out
+}
+
+// FileProxySpec 是文件代理的装配参数。
+type FileProxySpec struct {
+	Enabled          bool
+	Addr             string
+	SelfAddr         string
+	OSS              string
+	USBDir           string
+	CacheDir         string
+	MaxSizeMB        int64
+	DownloadTimeout  time.Duration
+	OSSAK            string
+	OSSSK            string
+	OSSSign          string
+	OSSRegion        string
+	OSSTLSCA         string
+	OSSTLSClientCert string
+	OSSTLSClientKey  string
 }
 
 // CodecSpec 是编解码规格。

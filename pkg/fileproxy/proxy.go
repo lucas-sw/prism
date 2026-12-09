@@ -48,6 +48,21 @@ type Config struct {
 	DownloadTimeout     time.Duration     `yaml:"download_timeout" json:"download_timeout"`               // 单次 OSS 回源超时，默认 10m
 	KeepQueryInCacheKey bool              `yaml:"keep_query_in_cache_key" json:"keep_query_in_cache_key"` // 默认 false：忽略 OSS 临时签名参数，复用同一份缓存
 	Routes              map[string]string `yaml:"routes" json:"routes"`                                   // 可选本地反向代理，如 {"/api/": "http://127.0.0.1:9000"}
+
+	// SelfAddr 是「本机访问自己」的基础地址（含 scheme 更直观，如 http://192.168.1.10:8080）。
+	// 为空时由 Addr 推导：监听在 0.0.0.0 或 : 时回落 127.0.0.1。
+	SelfAddr string `yaml:"self_addr" json:"self_addr"`
+
+	// OSS 鉴权：AK/SK 只存内存，不落盘、不打日志。
+	OSSAK     string   `yaml:"oss_ak" json:"-"`
+	OSSSK     string   `yaml:"oss_sk" json:"-"`
+	OSSSign   SignMode `yaml:"oss_sign" json:"oss_sign"`     // v1（阿里云）/ v4（S3 兼容）/ 空=不签名
+	OSSRegion string   `yaml:"oss_region" json:"oss_region"` // v4 必填可空（默认 us-east-1）
+
+	// TLS 材料：直接给 PEM 内容，不读 certs 目录。
+	OSSTLSCA         string `yaml:"oss_tls_ca" json:"-"`
+	OSSTLSClientCert string `yaml:"oss_tls_cert" json:"-"`
+	OSSTLSClientKey  string `yaml:"oss_tls_key" json:"-"`
 }
 
 // USBFile 是 U 盘里一个可下载文件的描述。
@@ -91,6 +106,9 @@ type Proxy struct {
 
 	hits   atomic.Int64
 	misses atomic.Int64
+
+	// signer 给 OSS 请求签名（AK/SK 只在内存）。
+	signer signer
 }
 
 // Start 启动代理下载服务（同步监听端口，端口冲突立即返回 error）。
@@ -111,6 +129,12 @@ func Start(cfg Config) (*Proxy, error) {
 		return nil, fmt.Errorf("fileproxy: create cache dir: %w", err)
 	}
 
+	// TLS 材料只在这里用一次：构造 Transport 后不再保留 PEM。
+	tlsCfg, err := tlsConfig(cfg.OSSTLSCA, cfg.OSSTLSClientCert, cfg.OSSTLSClientKey)
+	if err != nil {
+		return nil, err
+	}
+
 	ln, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
 		return nil, fmt.Errorf("fileproxy: listen %s: %w", cfg.Addr, err)
@@ -123,7 +147,8 @@ func Start(cfg Config) (*Proxy, error) {
 		bgCtx:    bgCtx,
 		bgCancel: bgCancel,
 		ossBase:  strings.TrimRight(strings.TrimSpace(cfg.OSSBase), "/"),
-		client:   &http.Client{}, // 超时由单次请求 context 控制，避免大文件被 client 粗暴截断
+		client:   &http.Client{Transport: newTransport(tlsCfg), Timeout: 0}, // 超时由单次请求 context 控制
+		signer:   signer{ak: cfg.OSSAK, sk: cfg.OSSSK, mode: cfg.OSSSign, region: cfg.OSSRegion},
 		flights:  make(map[string]*flight),
 	}
 
@@ -155,6 +180,27 @@ func Start(cfg Config) (*Proxy, error) {
 		}
 	}()
 	return p, nil
+}
+
+// BaseURL 返回「本机访问自己」的基础地址，如 http://127.0.0.1:8080。
+//
+// 优先级：SelfAddr > 监听地址推导。监听在 0.0.0.0 / : 时回落 127.0.0.1，
+// 否则用实际监听地址（如 192.168.1.10:8080），供 OTA 拼下载 URL。
+func (p *Proxy) BaseURL() string {
+	if s := strings.TrimSpace(p.cfg.SelfAddr); s != "" {
+		if strings.Contains(s, "://") {
+			return strings.TrimRight(s, "/")
+		}
+		return "http://" + strings.TrimRight(s, "/")
+	}
+	host, port, err := net.SplitHostPort(p.Addr())
+	if err != nil {
+		return "http://" + p.Addr()
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" || host == "[::]" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
 }
 
 // Addr 返回实际监听地址（测试传 ":0" 时很有用）。

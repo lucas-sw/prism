@@ -17,6 +17,7 @@ import (
 
 // RawService 是一份端点契约的原始解析结果。
 type RawService struct {
+	FileProxy fileProxyRaw
 	Source    string
 	Dir       string
 	Name      string
@@ -44,6 +45,25 @@ type RawSpec struct {
 	CodecName string
 	CodecOpts map[string]any
 	Routes    []RawRoute
+}
+
+// fileProxyRaw 是 [fileproxy] 的 TOML 形态：随服务启动的文件代理。
+type fileProxyRaw struct {
+	Enabled          bool   `toml:"enabled"`
+	Addr             string `toml:"addr"`
+	SelfAddr         string `toml:"self_addr"`
+	OSS              string `toml:"oss"`
+	USBDir           string `toml:"usb_dir"`
+	CacheDir         string `toml:"cache_dir"`
+	MaxSizeMB        int64  `toml:"max_size_mb"`
+	DownloadTimeout  string `toml:"download_timeout"`
+	OSSAK            string `toml:"oss_ak"`
+	OSSSK            string `toml:"oss_sk"`
+	OSSSign          string `toml:"oss_sign"`
+	OSSRegion        string `toml:"oss_region"`
+	OSSTLSCA         string `toml:"oss_tls_ca"`
+	OSSTLSClientCert string `toml:"oss_tls_cert"`
+	OSSTLSClientKey  string `toml:"oss_tls_key"`
 }
 
 // RawRoute 是一条原始路由（命令号可为 int 或 string）。
@@ -115,19 +135,20 @@ type routeRaw struct {
 
 // fileRaw 是一份 TOML 的解析形态。
 type fileRaw struct {
-	Name      string     `toml:"name"`
-	Use       string     `toml:"use"`
-	Listen    string     `toml:"listen"`
-	Dial      string     `toml:"dial"`
-	Reconnect string     `toml:"reconnect"`
-	Timeout   string     `toml:"timeout"`
-	Order     int        `toml:"order"`
-	Proto     string     `toml:"proto"`
-	Codec     any        `toml:"codec"`
-	Cache     cacheRaw   `toml:"cache"`
-	DB        dbRaw      `toml:"db"`
-	Route     []routeRaw `toml:"route"`
-	Task      []taskRaw  `toml:"task"`
+	Name      string       `toml:"name"`
+	Use       string       `toml:"use"`
+	Listen    string       `toml:"listen"`
+	Dial      string       `toml:"dial"`
+	Reconnect string       `toml:"reconnect"`
+	Timeout   string       `toml:"timeout"`
+	Order     int          `toml:"order"`
+	Proto     string       `toml:"proto"`
+	Codec     any          `toml:"codec"`
+	Cache     cacheRaw     `toml:"cache"`
+	DB        dbRaw        `toml:"db"`
+	FileProxy fileProxyRaw `toml:"fileproxy"`
+	Route     []routeRaw   `toml:"route"`
+	Task      []taskRaw    `toml:"task"`
 }
 
 // specForbidden 是被 use 的文件禁止出现的键。
@@ -159,6 +180,7 @@ func ParseService(path string) (*RawService, error) {
 		Proto:     raw.Proto,
 		Cache:     raw.Cache,
 		DB:        raw.DB,
+		FileProxy: raw.FileProxy,
 		Tasks:     raw.Task,
 	}
 

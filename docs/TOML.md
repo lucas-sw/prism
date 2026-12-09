@@ -185,6 +185,53 @@ h.Cache / h.DB                             // 未启用对应契约时字段不�
 h.SetTimer(TaskPing, 10*time.Second)       // 运行期改周期，≤0 恢复 Timer 默认值
 ```
 
+## 6b. `[fileproxy]`：文件代理（U 盘 / OSS / 本地缓存）
+
+随服务启动一个 HTTP 服务，供本机 OTA 与**其他板子**拉取升级包：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | `false` | 是否随服务启动 |
+| `addr` | `:8080` | 监听地址；`0.0.0.0:8080` 允许别的板子访问 |
+| `self_addr` | 空 | 「本机访问自己」的地址；空则由 `addr` 推导（`0.0.0.0`/`:` 回落 `127.0.0.1`） |
+| `oss` | 空 | 回源 OSS 基础地址 |
+| `usb_dir` | 空 | U 盘挂载目录，如 `/mnt/usb/ota` |
+| `cache_dir` | `/tools/repos` | 本地缓存目录 |
+| `max_size_mb` | `4096` | 缓存上限 |
+| `download_timeout` | `10m` | 单次回源超时 |
+| `oss_sign` | 空 | `v1`（阿里云 OSS）/ `v4`（S3 兼容）；空表示不签名 |
+| `oss_ak` / `oss_sk` | 空 | 必须成对；只存内存，不落盘、不打印 |
+| `oss_region` | `us-east-1` | `v4` 用 |
+| `oss_tls_ca` | 空 | 自建网关 CA（PEM 内容，直接写变量） |
+| `oss_tls_cert` / `oss_tls_key` | 空 | 双向认证的客户端证书与私钥（PEM 内容） |
+
+```toml
+[fileproxy]
+enabled          = true
+addr             = "0.0.0.0:8080"
+oss              = "https://bucket.oss-cn-hangzhou.aliyuncs.com"
+usb_dir          = "/mnt/usb/ota"
+cache_dir        = "/tools/repos"
+oss_sign         = "v1"
+oss_ak           = "LTAI..."
+oss_sk           = "..."
+oss_tls_ca       = """-----BEGIN CERTIFICATE-----..."""
+oss_tls_cert     = """-----BEGIN CERTIFICATE-----..."""
+oss_tls_key      = """-----BEGIN PRIVATE KEY-----..."""
+```
+
+对外路由：
+
+```
+GET /health         健康检查
+GET /status         缓存命中率、体积、U 盘文件数
+GET /api/usb        列出 U 盘可下载文件
+GET /usb/<path>     U 盘直读
+GET /oss/<path>     回源 OSS（带本地缓存与 singleflight 去重）
+```
+
+TLS 材料只从配置变量读取，**不落 certs 目录**；构造 Transport 后不再保留 PEM。
+
 ## 7. `[[task]]`：本地周期任务
 
 不绑报文、只吃上下文的周期任务：
