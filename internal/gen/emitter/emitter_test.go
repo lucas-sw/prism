@@ -564,3 +564,26 @@ func TestEmitKind(t *testing.T) {
 		t.Fatalf("emit + public 应生成门面方法：\n%s", api)
 	}
 }
+
+// TestFacadeSeesGeneratedAPI 锁定：有 public 路由时，门面接口来自本次生成的内容，
+// 不能因为磁盘上已有旧 api.go 就少一个方法（曾出现 p 里只剩 var ()）。
+func TestFacadeSeesGeneratedAPI(t *testing.T) {
+	// 见 internal/gen/c2c_test.go 的 TestC2C_PublicFacadeStable；
+	// 这里只做生成侧的静态约束：api.go 必须是 Overwrite 策略。
+	s := svc(ir.RoleClient, "cmd16")
+	r := route("ChargingStatePull", ir.RoleClient, false, 0x31, 0xB1)
+	r.Kind = ir.KindEmit
+	r.Public = true
+	s.Routes = []ir.Route{r}
+	p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{s}, Protos: []string{"/p/echo.proto"}}
+
+	files, err := emitter.SkeletonEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}.Emit(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if strings.HasSuffix(f.Path, "/api.go") && f.Policy != emitter.Overwrite {
+			t.Fatalf("有 public 路由时 api.go 必须覆盖生成：%v", f.Policy)
+		}
+	}
+}

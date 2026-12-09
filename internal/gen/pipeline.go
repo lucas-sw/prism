@@ -62,11 +62,14 @@ func Run(root string) error {
 
 	// ⑤ 扫描 services/*/api.go，得到对外接口。
 	//
-	// 首次生成时 api.go 只存在于内存（即将落盘），因此按 overlay 读取，
-	// 否则门面永远为空，必须跑两次 gen 才看得到 p.<Service>。
+	// api.go 若是「生成物」（有 public 路由时每次覆盖），必须用本次内存里的内容：
+	//   - 首次生成时它还不在磁盘上；
+	//   - 已存在时磁盘上是上一次的内容（少一个 public 方法就少一个门面接口），
+	//     用它扫描会让 p.<Service> 永远慢一拍。
+	// 只有「手写 api.go」（无 public 路由）才以磁盘为准。
 	overlay := map[string][]byte{}
 	for _, a := range files {
-		if strings.HasSuffix(a.Path, "/api.go") {
+		if strings.HasSuffix(a.Path, "/api.go") && a.Policy == emitter.Overwrite {
 			overlay[a.Path] = a.Content
 		}
 	}

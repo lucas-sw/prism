@@ -72,16 +72,16 @@ func scanFacades(root string, services []ir.Service, overlay map[string][]byte) 
 	for _, svc := range services {
 		rel := filepath.Join("services", svc.Name, "api.go")
 		path := filepath.Join(root, rel)
-		// 磁盘优先：已存在的手写 api.go 才是真相；
-		// 只有首次生成（文件尚未落盘）才用本次内存里的骨架。
+		// overlay 里是「本次生成即将覆盖」的内容（public 路由生成的 api.go），
+		// 优先级高于磁盘；手写 api.go 不在 overlay 里，仍以磁盘为准。
 		//
 		// src 必须是 any 而不是 []byte：typed nil 装进接口后不等于 nil，
 		// parser 会把它当成 0 字节源码并报 EOF。
 		var src any
-		if _, statErr := os.Stat(path); statErr != nil {
-			if b, ok := overlay[filepath.ToSlash(rel)]; ok {
-				src = b
-			}
+		if b, ok := overlay[filepath.ToSlash(rel)]; ok {
+			src = b
+		} else if _, statErr := os.Stat(path); statErr != nil {
+			continue
 		}
 		file, err := parser.ParseFile(fset, path, src, 0)
 		if err != nil {
