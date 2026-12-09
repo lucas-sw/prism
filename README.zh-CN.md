@@ -41,40 +41,65 @@ prism gen && go mod tidy && go run .
 | **1 个 TOML = 1 个服务** | 含 `listen` 或 `dial` 即一个服务；不含端点的 `.spec.toml` 供 `use` 复用（仅 1 层） |
 | **三种线格式** | `cmd16` / `cmd32` / `envelope(Packet+oneof)`，改一行 `codec` 即可切换 |
 | **两种传输** | `tcp://` 与 `udp://`，业务代码完全无感（UDP 一报文一帧，不加长度前缀） |
-| **报文按分组装配** | 一个 `.proto` 一个包：`app/pb/<group>/`，同名消息跨组不冲突 |
-| **五种处理器形态** | `handle` 收+回 / `notify` 只收 / `once` 一次 / `periodic` 周期 / 本地 `[[task]]` |
-| **依赖挂在 handler 上** | `h.Session` / `h.Cache` / `h.DB` / `h.SetTimer`；业务方法第一个参数是标准 `context.Context` |
+| **五种处理器形态** | `handle` 收+回 / `notify` 只收 / `once` 一次 / `periodic` 周期 / `emit` 按需推送 |
+| **依赖挂在 handler 上** | `h.Session` / `h.SetTimer`；缓存与数据库走包级单例 `store.Store()` |
 | **一报文一文件** | 每条路由一个文件，文件名 = 方法名，全部平铺在 `handler/` |
-| **public 暴露业务** | 标了 `public` 的路由自动生成 `api.go`，其他服务经 `p.<Svc>` 调用 |
-| **服务级资源** | `[cache]` / `[db]` 按服务装配，每服务一份实例，注入到 handler（`h.Cache` / `h.DB`） |
-| **身份在运行时** | 契约只说「哪个字段是身份」，值取运行时 `ClientID`，可用 `SetClientID` 换 |
-| **零循环依赖** | `services/A` 禁止 import `services/B`，跨服务只经 `app/service` 的 `p.<Service>` |
+| **`z_` 前缀 = 不要改** | `z_handler` / `z_tasks` / `z_session` 每次覆盖；`z_timer` 首次生成后归你 |
+| **public 暴露能力** | 入站路由暴露处理能力、`emit` 路由暴露发送能力，其他模块经 `service.<Svc>` 调用 |
+| **SQL → model** | 契约同目录的 `*.sql` 自动生成 gorm 风格的 model（基于 `pkg/db`，不引入 gorm） |
+| **文件代理** | `[fileproxy]` 随服务启动：OSS 回源（AK/SK 签名）+ U 盘直读 + 本地缓存 |
+| **零循环依赖** | `services/A` 禁止 import `services/B`，跨服务只经 `app/service` |
 
 ## 契约
 
 ```toml
-name   = "device_server"          # 服务名（= services/<name>/ 与 Go 包名）
-listen = "tcp://127.0.0.1:19700"  # 或 dial，二者只能有一个
+name      = "device_server"        # 服务名（= services/<name>/ 与 Go 包名）
+listen    = "tcp://127.0.0.1:19700"  # 或 dial，二者只能有一个
+proto     = "device.proto"
+codec     = "cmd16"
+reconnect = "2s"
+timeout   = "5s"
 
-[cache]                           # 可选：服务级缓存
+[cache]                            # 可选：服务级缓存
 enabled = true
 shards  = 8
 ttl     = "10m"
 
-[db]                              # 可选：服务级数据库（未启用不生成 db 代码）
-enabled = true
-dsn     = "data/device.db"
+[fileproxy]                        # 可选：随服务启动的文件代理
+enabled    = true
+addr       = "0.0.0.0:8080"        # 别的板子也能来拉包
+cache_dir  = "/tools/repos"
+oss        = "https://bucket.oss-cn-hangzhou.aliyuncs.com"
+usb_dir    = "/mnt/usb/ota"
+oss_sign   = "v1"                  # 阿里云 OSS；v4 用于 S3 兼容
+oss_ak     = "LTAI..."
+oss_sk     = "..."
 
 [[route]]
-handler    = "session"            # 归属文件：handler/z_session.go；不写则 default
-from       = "client"
-req        = "LoginReq"
-resp       = "LoginAns"           # 省略 resp 即单向通知，不回包
-req_cmd    = 0x01
-resp_cmd   = 0x81
-name       = "Login"
-bind       = "mac"                # 用哪个字段做设备身份（值取运行时的 ClientID）
-interval   = "2s"                 # 周期发送（仅发起端）
+from     = "client"
+req      = "LoginReq"
+resp     = "LoginAns"
+req_cmd  = 0x01
+resp_cmd = 0x81
+kind     = "once"                  # 连接建立后调用一次
+bind     = "device_mac"            # 客户端登录帧里表示身份的字段
+
+[[route]]
+from     = "client"
+req      = "HeartbeatReq"
+resp     = "HeartbeatAns"
+req_cmd  = 0x02
+resp_cmd = 0x82
+kind     = "periodic"
+interval = "30s"                   # 周期默认值，填进 Timer()
+
+[[route]]
+from   = "client"
+req    = "OtaTaskNotifyReq"
+resp   = "OtaTaskNotifyAns"
+req_cmd  = 0x22
+resp_cmd = 0xA2
+kind   = "emit"                    # 只生成发送方法，业务按需推送
 ```
 
 每个键的类型、默认值、校验规则和对应产物，见 [TOML 关键字参考](docs/TOML.md)。
@@ -88,11 +113,13 @@ interval   = "2s"                 # 周期发送（仅发起端）
 `name` | 文件名推导 | 服务名 = 目录名 = 包名 |
 `listen` / `dial` | — | 端点与角色，二选一 |
 `proto` | 同目录 `.proto` | 协议文件 |
-`codec` | `cmd16` | `cmd16` / `cmd32` / `envelope` |
+`codec` | `cmd16` | `cmd16` / `cmd32` / `envelope`，envelope 可加 `file` 自写 codec |
 `use` | — | 复用 `*.spec.toml`（仅 1 层） |
 `reconnect` / `timeout` | `2s` / `5s` | 重拨间隔 / 请求超时 |
 `order` | 未指定 | 启动次序，越小越先；默认 server 先、client 后 |
-`cache` / `db` | 关闭 | 服务级缓存与数据库 |
+`cache` | 关闭 | 服务级缓存 |
+`fileproxy` | 关闭 | 文件代理（OSS 回源 / U 盘 / 缓存） |
+`[[task]]` | — | 不绑报文的本地周期任务：`name` + `interval` |
 
 `[[route]]`：
 
@@ -101,31 +128,33 @@ interval   = "2s"                 # 周期发送（仅发起端）
 `from` | 必填 | `client` / `server`，谁发起 |
 `req` / `resp` | — | 消息名；省略 `resp` 即单向通知 |
 `req_cmd` / `resp_cmd` | — | 命令号；`envelope` 可省略（取 oneof 字段号） |
-`bind` | — | 身份字段（仅 string）；生成 `ToXxx()` |
+`kind` | 按方向推导 | `handle` / `notify` / `once` / `periodic` / `emit` |
+`interval` | — | `periodic` 的默认周期 |
+`interval_from` | — | 应答里可改周期的字段名（仅客户端） |
+`bind` | — | 客户端登录帧的身份字段（整数会转成十进制字符串） |
 `bind_method` | `To`+字段 | 覆盖身份方法名 |
-`public` | `false` | 生成 `api.go`，其他服务经 `p.<Svc>` 调用 |
-`kind` | 按方向推导 | `handle` / `notify` / `once` / `periodic` |
-`interval` / `interval_from` | — | 周期默认值 / 应答里可改周期的字段 |
-`[[task]]` | — | 独立表：`name` + `interval`，不绑报文的本地周期任务 |
+`public` | `false` | 暴露到 `api.go` / `app/service`（入站路由或 `emit`） |
 
 方法名固定为报文名去掉 `Req` 后缀（`CheckOTAReq` → `CheckOTA`），不能自定义。
 
 ## 工程结构
 
 ```text
-proto/<group>/                 *.proto + *.{server,client}.toml + 可选 *.spec.toml（手写）
+proto/<group>/                 *.proto + *.{server,client}.toml + *.sql（手写）
 app/pb/<group>/                消息代码 + 命令号常量（生成）
-app/service/                         p.Log 与跨服务门面 p.<Service>（生成）
-app/boot/<service>/            编解码装配、启停编排（生成）
-services/<service>/            手写，只首次生成骨架
-├── api.go                     对外契约（有 public 路由时自动生成）
-├── store/store.go             服务独占的 cache / db（首次生成，之后你改）
+app/service/                   跨服务门面 service.<Service>（生成）
+app/boot/                      启动装配（生成）
+services/<service>/            手写为主
+├── api.go                     对外门面（有 public 路由时生成）
+├── store/store.go             单例 Store()：db + cache（每次覆盖）
+├── model/                     *.sql → struct + Create/Get/Modify/Remove（生成）
+│   └── migrations/            SQLite 建表 DDL（生成）
 └── handler/
-    ├── handler.go              Handler 结构体 + Session/SetTimer（手写，可加字段）
-    ├── z_session.go              出站会话 Send / SendNoReply（每次覆盖）
-    ├── z_handler.go           入站分发表 + Deps()（每次覆盖）
-    ├── z_tasks.go             任务声明：Once() / Tasks()（每次覆盖）
-    ├── z_timer.go               每条周期任务的默认间隔（首次生成）
+    ├── handler.go             Handler 结构体（手写，可加字段）
+    ├── z_session.go           出站会话 Send / SendNoReply（每次覆盖）
+    ├── z_handler.go           入站分发表（每次覆盖）
+    ├── z_tasks.go             Once() / Tasks()（每次覆盖）
+    ├── z_timer.go             每条周期任务的默认间隔（首次生成后归你）
     ├── login.go               业务方法：全部平铺在 Handler 上
     └── <task>.go              本地周期任务（[[task]]）
 main.go                        入口，只调用 boot.MustRun(ctx)
@@ -139,7 +168,7 @@ main.go                        入口，只调用 boot.MustRun(ctx)
 | `notify` | 对端发起 + 无 `resp` | `(ctx, req) error` | 收到报文，不回包 |
 | `once` | 本端发起 + `kind = "once"` | `(ctx) error` | 连接建立后一次（登录） |
 | `periodic` | 本端发起 + `kind = "periodic"` | `(ctx) error` + `Timer(task)` | 按周期（心跳、上报） |
-| 本地任务 | `[[task]]` | `(ctx) error` + `Timer(task)` | 按周期，不绑报文 |
+| `emit` | 本端发起 + `kind = "emit"` | `(ctx, req) (*pb.Ans, error)` | **业务按需调**，框架不调度 |
 
 ```go
 // handle：收 + 回
@@ -148,59 +177,87 @@ func (h *Handler) Login(ctx context.Context, req *pb.LoginReq) (*pb.LoginAns, er
 }
 
 // periodic：自己构造报文、自己发
-func (h *Handler) Ping(ctx context.Context) error {
-    var ans pb.PingAns
-    return h.Session.Send(ctx, pb.CmdPing, &pb.PingReq{Ts: time.Now().Unix()}, &ans)
+func (h *Handler) Heartbeat(ctx context.Context) error {
+    var ans pb.HeartbeatAns
+    return h.Session.Send(ctx, pb.CmdHeartbeat, &pb.HeartbeatReq{}, &ans)
 }
 
-// 默认周期；运行期可用 ctx.SetTimer(TaskPing, d) 改
+// emit：框架生成发送入口，业务在合适的时机调用
+func (h *Handler) OtaTaskNotify(ctx context.Context, req *pb.OtaTaskNotifyReq) (*pb.OtaTaskNotifyAns, error) {
+    ans := &pb.OtaTaskNotifyAns{}
+    if err := h.Session.Send(ctx, pb.CmdOtaTaskNotify, req, ans); err != nil {
+        return nil, err
+    }
+    return ans, nil
+}
+
+// 默认周期；运行期可用 h.SetTimer(TaskHeartbeat, d) 改
 func (h *Handler) Timer(task string) time.Duration {
     switch task {
-    case TaskPing:
-        return 4 * time.Second
+    case TaskHeartbeat:
+        return 30 * time.Second
     }
     return 0
 }
 ```
 
-## public：把业务暴露给其他服务
+## public：把能力暴露给其他模块
+
+`public` 有两处落点：**入站路由**暴露处理能力，**`emit` 路由**暴露发送能力。
 
 ```toml
-[[route]]
-public = true
-from   = "client"
-req    = "CheckOTAReq"
-resp   = "CheckOTAAns"
+[[route]]                    # 暴露处理能力
+from     = "server"
+req      = "ChargingStatePullReq"
+resp     = "ChargingStatePullAns"
+req_cmd  = 0x31
+resp_cmd = 0xB1
+public   = true
+
+[[route]]                    # 暴露发送能力
+from     = "client"
+req      = "ReportReq"
+resp     = "ReportAns"
 req_cmd  = 0x02
 resp_cmd = 0x82
+kind     = "emit"
+public   = true
 ```
 
-生成 `services/<svc>/api.go`（每次覆盖）：
+生成 `services/<svc>/api.go`（每次覆盖）与 `app/service/global.go`：
 
 ```go
-func (a *API) CheckOTA(ctx context.Context, req *pb.CheckOTAReq) (*pb.CheckOTAAns, error) {
-    return a.h.CheckOTA(ctx, req)
+// services/<svc>/api.go
+func (a *API) ChargingStatePull(ctx context.Context, req *pb.ChargingStatePullReq) (*pb.ChargingStatePullRes, error) {
+    return a.h.ChargingStatePull(ctx, req)
+}
+
+// app/service/global.go
+var Dcps DcpsAPI
+type DcpsAPI interface {
+    ChargingStatePull(ctx context.Context, req *pb.ChargingStatePullReq) (*pb.ChargingStatePullRes, error)
 }
 ```
 
-其他服务直接调用：
+其他模块直接调用：
 
 ```go
-ans, err := p.Srv.CheckOTA(ctx, &pb.CheckOTAReq{Version: "1.0.0"})
+ans, err := service.Dcps.ChargingStatePull(ctx, &pb.ChargingStatePullReq{})
 ```
 
 跨服务调用没有入站连接：`ClientID` 为空、`Conn` 为 nil，不要在其中做定向推送。
 
 ## 业务里能拿到什么
 
-依赖都在 `Handler` 上，业务方法第一个参数是标准 `context.Context`：
+业务方法第一个参数是标准 `context.Context`；依赖在 `Handler` 与包级单例上：
 
 ```go
 func (h *Handler) Report(ctx context.Context, req *pb.ReportReq) (*pb.ReportAns, error) {
-    // 本服务的缓存（nil 表示契约未启用 [cache]）
-    v, _ := h.Cache.GetString("lot:" + req.GetClientId())
-    // 本服务的数据库（契约未启用 [db] 时 Handler 上根本没有 DB 字段）
-    _, _ = h.DB.Exec("INSERT INTO samples (client_id) VALUES (?)", req.GetClientId())
+    // 缓存（契约未启用 [cache] 时为 nil）
+    v, _ := store.Store().Cache().GetString("lot:" + req.GetClientId())
+    // 数据库（契约有 *.sql 或 [cache] 时可用）
+    _, _ = store.Store().DB().ExecContext(ctx,
+        "INSERT INTO samples (client_id) VALUES (?)", req.GetClientId())
     // 请求-应答 / 单向
     var ack pb.PushAns
     _ = h.Session.Send(ctx, pb.CmdPush, &pb.PushReq{Text: v}, &ack)
@@ -208,30 +265,92 @@ func (h *Handler) Report(ctx context.Context, req *pb.ReportReq) (*pb.ReportAns,
     // 服务端定向：第一个参数是 clientID
     _ = h.Session.SendNoReply(ctx, req.GetDeviceMac(), pb.CmdNotify, &pb.Notify{Text: "hi"})
     // 运行期改周期（任务名 = 方法名）
-    _ = h.SetTimer(TaskPing, 10*time.Second)
+    _ = h.SetTimer(TaskHeartbeat, 10*time.Second)
     return &pb.ReportAns{Ok: true}, nil
 }
 ```
 
-## `[cache]` / `[db]` 生成什么
+`store.Store()` 是**进程内单例**：装配层在启动时 `Init` 一次，未 Init 就取用会 panic（fail fast）。
 
-只生成**装配**，不生成任何策略：
+## `*.sql` → model
 
-```go
-// services/<svc>/store/store.go（首次生成）
-type Store struct {
-    Cache *cache.Store   // nil 表示契约未启用 [cache]
-    DB    *db.DB         // 字段只在 [db].enabled = true 时出现
-}
+把 `CREATE TABLE` 放在**契约同目录**，`prism gen` 生成 `services/<svc>/model/`：
 
-func New() *Store {
-    return &Store{Cache: cache.New(cache.WithShards(8), cache.WithTTL(10*time.Minute))}
-}
+```sql
+CREATE TABLE `ota` (
+    taskid         TEXT NOT NULL PRIMARY KEY,  -- 升级任务编号
+    stage          INTEGER NOT NULL DEFAULT 1, -- 阶段
+    is_done        INTEGER NOT NULL DEFAULT 2, -- 1 完成 2 未完成
+    createtime     INTEGER NOT NULL,
+    updatetime     INTEGER NOT NULL
+);
 ```
 
-没生成的部分全是业务语义：键命名、什么时候失效、缓存穿透处理、表结构。
-`pkg/cache` 提供 `Get/Set/SetTTL/Delete/Prune/Clear/Len`，`pkg/db` 提供
-`QueryRowContext/ExecContext/Tx`，直接用即可。
+生成（风格对齐 gorm，但底层是 `pkg/db`）：
+
+```go
+type Ota struct {
+    Taskid     string `col:"taskid" primary_key:"true"`
+    Stage      int32  `col:"stage"`
+    IsDone     int32  `col:"is_done"`
+    Createtime int32  `col:"createtime"`
+    Updatetime int32  `col:"updatetime"`
+}
+
+row := &model.Ota{Taskid: "t1", Stage: 1, IsDone: 2}
+_ = row.Create()
+
+got, _ := (&model.Ota{Taskid: "t1"}).Get()        // 不存在返回 (nil, nil)
+_ = got.Modify(map[string]any{"stage": 4})
+list, total, _ := model.QueryOta().
+    Where(model.OtaCol.IsDone.Eq(2)).
+    Find()
+_ = got.Remove()
+```
+
+方法不传 `db`：内部用 `store.Store().DB()`。建表 DDL 由 `model/migrations` 包内嵌，
+启动时 `db.Migrate` 执行（MySQL 结构自动转写为 SQLite）。
+
+## `[fileproxy]`：文件代理
+
+随服务启动一个 HTTP 服务，供本机 OTA 与**其他板子**拉包：
+
+```
+GET /health        健康检查
+GET /status        命中率、缓存体积、U 盘文件数
+GET /api/usb       U 盘可下载文件清单
+GET /usb/<path>    U 盘直读
+GET /oss/<path>    回源 OSS（本地缓存 + singleflight 去重）
+```
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `addr` | `:8080` | 监听地址；`0.0.0.0:8080` 允许别的板子访问 |
+| `self_addr` | 空 | 本机回访地址；空则由 `addr` 推导（`0.0.0.0` → `127.0.0.1`） |
+| `cache_dir` | `/tools/repos` | 缓存目录 |
+| `oss_sign` | 空 | `v1`（阿里云 OSS）/ `v4`（S3 兼容） |
+| `oss_ak` / `oss_sk` | 空 | 成对配置；只存内存 |
+| `oss_tls_ca` / `oss_tls_cert` / `oss_tls_key` | 空 | PEM 内容直接写变量，**不落 certs 目录** |
+
+## 边界
+
+框架刻意不做的事（避免变成"什么都管"）：
+
+| 不做 | 说明 |
+|---|---|
+框架内建面板 | 观测走 `Runtime.Subscribe` + `ToObserve()` 的只读 HTTP，UI 由外部实现 |
+缓存/限流策略 | 只给装载能力，策略留在业务 |
+gorm | model 层基于 `pkg/db` 的轻量查询构造器，不引入 gorm |
+MQTT | broker 语义与 `Listen/Dial` 不兼容，建议走外部网关 |
+QoS 去重 | UDP/MQTT 的重复投递需业务幂等 |
+
+已知限制：
+
+- 一个服务一个 `codec`（不能按路由选线格式）
+- `use` 只支持 1 层继承
+- `cmd16` 无关联号槽位，同一命令单在途（并发用 `cmd32`/`envelope`）
+- `bind` 只能指向 string 或整数标量
+- `store` / `model` / `z_*` 是生成物，手改会在下次 `gen` 被覆盖
 
 ## 边界
 
@@ -250,14 +369,12 @@ QoS 去重 | UDP/MQTT 的重复投递需业务幂等 |
 - 一个服务一个 `codec`（不能按路由选线格式）
 - `use` 只支持 1 层继承
 - `cmd16` 无关联号槽位，同一命令单在途（并发用 `cmd32`/`envelope`）
-- `store/store.go` 首次生成，改契约 `[cache]` 参数后需手动同步 `New()`
-- 登录 handler 里 `ctx.To(id)` 不可用（绑定发生在 handler 返回之后），立即回包请用 `ctx.Conn`
 
 ## CLI
 
 ```bash
 prism init [dir] [-m <module>]   # 初始化可运行工程
-prism gen                        # 生成 gen/，补 services/ 骨架
+prism gen                        # 生成 app/，补 services/ 骨架与 model
 prism check                      # 契约校验 + 领域隔离红线
 prism tree                       # 查看分组 / 服务 / 文件归属
 prism doctor [-install]          # 工具链自检与安装
