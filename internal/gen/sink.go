@@ -90,15 +90,21 @@ func scanFacades(root string, services []ir.Service, overlay map[string][]byte) 
 			}
 			return nil, fmt.Errorf("[pipeline:api] 解析 %s 失败: %w", path, err)
 		}
-		facade := ir.Facade{Service: svc.Name, Type: "API"}
+		facade := ir.Facade{Service: svc.Name, Type: "API", NewAPIArgs: -1}
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			// 不再过滤无返回值的方法：api.go 里 func (a *API) Notify(id string)
 			// 这类方法同样要进入 gen/p 的接口定义。
-			if !ok || fn.Recv == nil || !fn.Name.IsExported() {
+			if !ok || !fn.Name.IsExported() {
 				continue
 			}
-			if recvName(fn.Recv) != "API" {
+			// NewAPI 决定装配层怎么注入：参数个数未知时盲注 nil 会编译失败。
+			if fn.Recv == nil && fn.Name.Name == "NewAPI" {
+				n := len(fn.Type.Params.List)
+				facade.NewAPIArgs = n
+				continue
+			}
+			if fn.Recv == nil || recvName(fn.Recv) != "API" {
 				continue
 			}
 			facade.Methods = append(facade.Methods, ir.Method{

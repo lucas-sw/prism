@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/lucas-sw/prism/internal/gen/sqlmodel"
 )
 
 // Build 把原始契约归一化成不可变的 Project。
@@ -41,7 +43,7 @@ func Build(root string) (*Project, error) {
 		return nil, fmt.Errorf("[ir:proto] %s 下没有任何 .toml 契约", protoDir)
 	}
 
-	proj := &Project{Module: module, Root: root}
+	proj := &Project{Module: module, Root: root, SQL: map[string][]sqlmodel.Table{}}
 	seenProto := map[string]bool{}
 	for _, f := range files {
 		raw, err := ParseService(f)
@@ -65,6 +67,17 @@ func Build(root string) (*Project, error) {
 		return nil, fmt.Errorf("[ir:proto] %s 下没有含 listen/dial 的端点契约", protoDir)
 	}
 
+	// 扫描每个服务契约同目录下的 *.sql，生成 model 包。
+	for i := range proj.Services {
+		dir := proj.Services[i].ProtoDir
+		tables, err := sqlmodel.ParseDir(dir)
+		if err != nil {
+			return nil, fmt.Errorf("[ir:sql] %s: %w", rel(dir), err)
+		}
+		if len(tables) > 0 {
+			proj.SQL[proj.Services[i].Name] = tables
+		}
+	}
 	if err := checkConflicts(proj); err != nil {
 		return nil, err
 	}

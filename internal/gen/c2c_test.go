@@ -473,19 +473,12 @@ interval = "1s"
 		// server 暴露带返回值与无返回值两种方法。
 		"services/echo_server/api.go": `package echo_server
 
-import (
-	"example.com/c2cfa/services/echo_server/store"
-)
-
 // API 是服务对外门面。
-type API struct{ Store *store.Store }
+type API struct{}
 
 // NewAPI 构造对外门面。
-func NewAPI(st *store.Store) *API {
-	if st == nil {
-		st = store.New()
-	}
-	return &API{Store: st}
+func NewAPI() *API {
+	return &API{}
 }
 
 // Version 返回服务版本。
@@ -506,14 +499,11 @@ import (
 )
 
 // API 是服务对外门面。
-type API struct{ Store *store.Store }
+type API struct{}
 
 // NewAPI 构造对外门面。
-func NewAPI(st *store.Store) *API {
-	if st == nil {
-		st = store.New()
-	}
-	return &API{Store: st}
+func NewAPI() *API {
+	return &API{}
 }
 
 // Version 返回服务版本。
@@ -524,14 +514,20 @@ func (a *API) Smoke() string {
 	p.EchoServer.Notify("dev-1")
 	v := p.EchoServer.Version()
 
+	// store 是单例：装配层在 Setup 里 Init，这里已可用。
+	if store.Store().Cache() == nil {
+		return v + "-nocache"
+	}
+
 	var wg sync.WaitGroup
 	for i := 0; i < 20; i++ {
 		wg.Add(1)
 		go func(n int) {
 			defer wg.Done()
 			key := fmt.Sprintf("k%d", n)
-			a.Store.Save(key, "v")
-			_, _ = a.Store.Load(key)
+			if c := store.Store().Cache(); c != nil {
+				c.SetString(key, "v")
+			}
 		}(i)
 	}
 	wg.Wait()
@@ -559,7 +555,7 @@ func main() {
 	// 等两个服务起来后，触发跨服务调用与并发缓存读写。
 	go func() {
 		time.Sleep(1500 * time.Millisecond)
-		api := echoclient.NewAPI(nil)
+		api := echoclient.NewAPI()
 		fmt.Printf("FACADE version=%s\n", api.Smoke())
 	}()
 

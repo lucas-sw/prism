@@ -29,9 +29,23 @@ import (
 // 业务方法的第一个参数是标准 context.Context；缓存、数据库、会话都在 handler 上。
 
 // emitStorePkg 生成 services/<svc>/store/store.go。
+//
+// 单例：装配层调一次 Init，业务随处 store.Store() 即可；
+// 未 Init 就取用属于编程错误，直接 panic（fail fast）。
 func (e SkeletonEmitter) emitStorePkg(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g := goFile("store")
+	g.Use("fmt")
+	g.Use("sync")
+	needDB := svc.DB.Enabled || len(p.SQL[svc.Name]) > 0
+	if needDB {
+		g.Use("context")
+	}
 	cachePkg := g.Use("github.com/lucas-sw/prism/pkg/cache")
+	dbPkg := g.Use("github.com/lucas-sw/prism/pkg/db")
+	modelPkg := ""
+	if len(p.SQL[svc.Name]) > 0 {
+		modelPkg = g.Use(svc.Pkg(p.Module) + "/model/migrations")
+	}
 
 	var copt []string
 	if svc.Cache.Shards > 0 {
@@ -44,93 +58,109 @@ func (e SkeletonEmitter) emitStorePkg(p *ir.Project, svc ir.Service) ([]byte, er
 		copt = append(copt, fmt.Sprintf("%s.WithMaxEntries(%d)", cachePkg, svc.Cache.MaxEntries))
 	}
 
-	g.L("// Package store 是服务 %s 独占的数据访问层：每个服务一份实例，互不共享。", svc.Name)
+	g.L("// Package store 是服务 %s 独占的数据访问层：进程内单例。", svc.Name)
 	g.L("//")
-	g.L("// 参数来自契约的 [cache] / [db]，改契约重新 gen 即可。")
+	g.L("// 装配层在 Setup 里调一次 Init，之后任何位置 store.Store() 取用：")
+	g.L("//")
+	g.L("//\tstore.Store().Cache().SetString(\"k\", \"v\")")
+	g.L("//\tstore.Store().DB()")
+	g.L("type Handle struct {")
+	g.L("\tcache *%s.Store // nil 表示契约未启用 [cache]", cachePkg)
+	g.L("\t\tdb    *%s.DB", dbPkg)
+	g.L("}")
 	g.L("")
-	g.L("// Store 封装本服务的缓存与数据库。")
-	g.L("type Store struct {")
-	g.L("\tCache *%s.Store // nil 表示契约未启用 [cache]", cachePkg)
-	if svc.DB.Enabled {
-		dbPkg := g.Use("github.com/lucas-sw/prism/pkg/db")
-		g.L("\tDB    *%s.DB", dbPkg)
+	g.L("var (")
+	g.L("\tmu      sync.RWMutex")
+	g.L("\tcurrent *Handle")
+	g.L(")")
+	g.L("")
+	g.L("// Config 是 Init 的参数，由 gen/boot 按契约装配。")
+	g.L("type Config struct {")
+	g.L("\t// DSN 是 SQLite 文件路径，如 data/%s.db。", svc.Name)
+	g.L("\tDSN string")
+	g.L("\t// Cache 非 nil 时初始化缓存。")
+	g.L("\tCache *%s.Store", cachePkg)
+	if modelPkg != "" {
+		g.L("\t// Migrate 为真时启动即执行 model.Migrations() 建表。")
+		g.L("\tMigrate bool")
 	}
 	g.L("}")
 	g.L("")
-	g.L("// New 构造本服务的数据访问层。")
-	g.L("func New() *Store {")
-	if svc.Cache.Enabled {
-		g.L("\treturn &Store{Cache: %s.New(%s)}", cachePkg, strings.Join(copt, ", "))
-	} else {
-		g.L("\treturn &Store{}")
-	}
-	g.L("}")
-
-	if svc.DB.Enabled {
-		dbPkg := g.Use("github.com/lucas-sw/prism/pkg/db")
-		g.Use("context")
-		g.Use("fmt")
-		g.Use("os")
-		g.Use("path/filepath")
-
-		var dopt []string
-		if svc.DB.LogSQL {
-			dopt = append(dopt, dbPkg+".WithLogSQL(true)")
-		}
-		if svc.DB.SlowThreshold > 0 {
-			dopt = append(dopt, fmt.Sprintf("%s.WithSlowThreshold(%d)", dbPkg, int64(svc.DB.SlowThreshold)))
-		}
-		if svc.DB.BusyTimeout > 0 {
-			dopt = append(dopt, fmt.Sprintf("%s.WithBusyTimeout(%d)", dbPkg, int64(svc.DB.BusyTimeout)))
-		}
-		if svc.DB.MaxReadConns > 0 {
-			dopt = append(dopt, fmt.Sprintf("%s.WithMaxReadConns(%d)", dbPkg, svc.DB.MaxReadConns))
-		}
-
-		g.L("")
-		g.L("// Open 打开本服务独占的数据库（契约 [db].enabled = true 时生成）。")
-		g.L("func (s *Store) Open(ctx context.Context) error {")
-		g.L("\tif s.DB != nil {")
-		g.L("\t\treturn nil")
-		g.L("\t}")
-		g.L("\t_ = ctx")
-		g.L("\tif dir := filepath.Dir(%s); dir != \".\" {", quote(svc.DB.DSN))
-		g.L("\t\tif err := os.MkdirAll(dir, 0o755); err != nil {")
-		g.L("\t\t\treturn fmt.Errorf(%s, err)", quote("create db dir: %w"))
+	g.L("// Init 初始化单例；重复调用返回错误。")
+	g.L("func Init(cfg Config) error {")
+	g.L("\tmu.Lock()")
+	g.L("\tdefer mu.Unlock()")
+	g.L("\tif current != nil {")
+	g.L("\t\treturn fmt.Errorf(\"prism/store: %s: already initialized\")", svc.Name)
+	g.L("\t}")
+	g.L("\tst := &Handle{cache: cfg.Cache}")
+	g.L("\tif cfg.DSN != \"\" {")
+	g.L("\t\td, err := %s.Open(cfg.DSN)", dbPkg)
+	g.L("\t\tif err != nil {")
+	g.L("\t\t\treturn fmt.Errorf(\"prism/store: %s: open db: %%w\", err)", svc.Name)
+	g.L("\t\t}")
+	if modelPkg != "" {
+		g.L("\t\tif cfg.Migrate {")
+		g.L("\t\t\tif err := d.Migrate(context.Background(), %s.Migrations()); err != nil {", modelPkg)
+		g.L("\t\t\t\t_ = d.Close()")
+		g.L("\t\t\t\treturn fmt.Errorf(\"prism/store: %s: migrate: %%w\", err)", svc.Name)
+		g.L("\t\t\t}")
 		g.L("\t\t}")
-		g.L("\t}")
-		g.L("\td, err := %s.Open(%s%s)", dbPkg, quote(svc.DB.DSN), prefixComma(dopt))
-		g.L("\tif err != nil {")
-		g.L("\t\treturn fmt.Errorf(%s, err)", quote("open db: %w"))
-		g.L("\t}")
-		g.L("\ts.DB = d")
-		g.L("\treturn nil")
-		g.L("}")
-		g.L("")
-		g.L("// Close 关闭数据库。")
-		g.L("func (s *Store) Close() error {")
-		g.L("\tif s.DB == nil {")
-		g.L("\t\treturn nil")
-		g.L("\t}")
-		g.L("\treturn s.DB.Close()")
-		g.L("}")
 	}
-
-	g.L("")
-	g.L("// Save 写入一个键（示例）。")
-	g.L("func (s *Store) Save(key, value string) {")
-	g.L("\tif s.Cache == nil {")
-	g.L("\t\treturn")
+	g.L("\t\tst.db = d")
 	g.L("\t}")
-	g.L("\ts.Cache.SetString(key, value)")
+	g.L("\tcurrent = st")
+	g.L("\treturn nil")
 	g.L("}")
 	g.L("")
-	g.L("// Load 读取一个键（示例）。")
-	g.L("func (s *Store) Load(key string) (string, bool) {")
-	g.L("\tif s.Cache == nil {")
-	g.L("\t\treturn \"\", false")
+	g.L("// Store 返回单例。Init 之前调用会 panic：装配层必须保证先 Init。")
+	g.L("func Store() *Handle {")
+	g.L("\tmu.RLock()")
+	g.L("\tst := current")
+	g.L("\tmu.RUnlock()")
+	g.L("\tif st == nil {")
+	g.L("\t\tpanic(\"prism/store: %s: Store() called before Init\")", svc.Name)
 	g.L("\t}")
-	g.L("\treturn s.Cache.GetString(key)")
+	g.L("\treturn st")
+	g.L("}")
+	g.L("")
+	g.L("// Cache 返回缓存实例；契约未启用 [cache] 时返回 nil。")
+	g.L("func (s *Handle) Cache() *%s.Store { return s.cache }", cachePkg)
+	g.L("")
+	g.L("// DB 返回数据库连接；未配置 DSN 时返回 nil。")
+	if needDB {
+		g.L("func (s *Handle) DB() *%s.DB { return s.db }", dbPkg)
+	} else {
+		g.L("func (s *Handle) DB() *%s.DB { return nil }", dbPkg)
+	}
+	g.L("")
+	g.L("// Close 关闭数据库并清空单例（幂等）。")
+	g.L("func Close() error {")
+	g.L("\tmu.Lock()")
+	g.L("\tdefer mu.Unlock()")
+	g.L("\tif current == nil {")
+	g.L("\t\treturn nil")
+	g.L("\t}")
+	g.L("\terr := current.close()")
+	g.L("\tcurrent = nil")
+	g.L("\treturn err")
+	g.L("}")
+	g.L("")
+	g.L("// close 释放底层连接。")
+	g.L("func (s *Handle) close() error {")
+	g.L("\tif s.db == nil {")
+	g.L("\t\treturn nil")
+	g.L("\t}")
+	g.L("\treturn s.db.Close()")
+	g.L("}")
+	g.L("")
+	g.L("// NewCache 按契约 [cache] 的参数构造缓存；未启用时返回 nil。")
+	g.L("func NewCache() *%s.Store {", cachePkg)
+	if svc.Cache.Enabled {
+		g.L("\treturn %s.New(%s)", cachePkg, strings.Join(copt, ", "))
+	} else {
+		g.L("\treturn nil")
+	}
 	g.L("}")
 	return g.Bytes()
 }
@@ -278,7 +308,7 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 	hf.L("//")
 	hf.L("// 这个类型归业务所有：prism gen 只在文件缺失时生成，之后可以自由加字段。")
 	hf.L("//")
-	hf.L("// 依赖按需注入：cache / db 只在契约启用时存在，业务直接用 h.Cache / h.DB。")
+
 	hf.L("type Handler struct {")
 	hf.L("	Session *Session")
 	hf.L("	Cache   *%s.Store // nil 表示契约未启用 [cache]", hcache)

@@ -33,6 +33,14 @@
 
 修复：
 
+- 扫描 TOML 同目录的 `*.sql`，生成 `services/<svc>/model/`：每个表一个 struct，
+  方法为 `Create()` / `Get()` / `Modify(map)` / `Remove()` 与 `Query<Type>().Where().Find()`；
+  不引入 gorm，底层是 `pkg/db`（新增 `Query` 构造器、`WithContext`/`FromContext`）；
+  建表 DDL 由 MySQL 结构转写成 SQLite，落在 `model/migrations` 包内；
+- `store` 改为进程内单例：装配层 `store.Init(Config{DSN, Cache, Migrate})`，
+  业务任意位置 `store.Store().Cache()` / `store.Store().DB()`；未 Init 取用即 panic；
+- `handler` 去掉 `Cache` / `DB` 字段；`[db]` 不再注入 handler；
+- 手写 `api.go` 的门面按实际 `NewAPI` 签名注入，不再盲传 `nil`；
 - 删除 `[[route]] group` 关键字：它生成的是子包里的另一个 `Service` 类型，
   而非同一个 `Handler`，抽象有误；现在所有业务方法平铺在 `handler/<msg>.go`；
 - `bind` 支持整数标量（如 `uint32 terminalId`）：运行时 ClientID 是十进制字符串；

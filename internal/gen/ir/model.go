@@ -5,6 +5,8 @@ package ir
 
 import (
 	"time"
+
+	"github.com/lucas-sw/prism/internal/gen/sqlmodel"
 )
 
 // Project 是一次生成的完整输入（不可变）。
@@ -17,6 +19,8 @@ type Project struct {
 	Services []Service
 	// Protos 是按 .proto 绝对路径去重后的协议文件。
 	Protos []string
+	// SQL 是按服务名索引的表结构（扫描 TOML 同目录的 *.sql）。
+	SQL map[string][]sqlmodel.Table
 	// Facades 是由 services/*/api.go 的 AST 扫描得到的对外接口。
 	Facades []Facade
 }
@@ -350,6 +354,8 @@ type Facade struct {
 	Type string
 	// Methods 是导出方法。
 	Methods []Method
+	// NewAPIArgs 是 hand-written NewAPI 的参数个数；-1 表示签名未知（不注入）。
+	NewAPIArgs int
 }
 
 // Method 是一个导出方法签名。

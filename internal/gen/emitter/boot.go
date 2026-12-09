@@ -448,20 +448,23 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 		g.L("\t\tOnListen: func(string) { readyOnce.Do(func() { close(readyCh) }) },")
 	}
 	g.L("\t}")
-	g.L("\t// Setup 只做资源装配：cache / db 归服务所有，注入到 handler 上。")
+	g.L("\t// Setup 只做资源装配：store 是单例，在这里 Init 一次。")
 	g.L("\tbp.Setup = func(rt *assembly.Runtime) (map[uint32]%s.Handler, error) {", interpkg)
-	g.L("\t\tst := %s.New()", storePkg)
-	if svc.DB.Enabled {
-		g.L("\t\tif err := st.Open(ctx); err != nil {")
-		g.L("\t\t\treturn nil, fmt.Errorf(%s, err)", quote("open db "+svc.Name+": %w"))
-		g.L("\t\t}")
-		g.L("\t\trt.OnClose(func() error { return st.Close() })")
+	g.L("\t\tif err := %s.Init(%s.Config{", storePkg, storePkg)
+	if svc.DB.Enabled || len(p.SQL[svc.Name]) > 0 {
+		g.L("\t\t\tDSN: %s,", quote(dbDSN(svc)))
+		g.L("\t\t\tMigrate:  true,")
+	} else {
+		g.L("\t\t\tDSN: \"\",")
 	}
+	if svc.Cache.Enabled {
+		g.L("\t\t\tCache: %s.NewCache(),", storePkg)
+	}
+	g.L("\t\t}); err != nil {")
+	g.L("\t\t\treturn nil, fmt.Errorf(%s, err)", quote("init store "+svc.Name+": %w"))
+	g.L("\t\t}")
+	g.L("\t\trt.OnClose(func() error { return %s.Close() })", storePkg)
 	g.L("\t\timpl = %s.New(rt.Egress(), func() %s.Conn { return rt.ClientConn() })", svcPkg, interpkg)
-	g.L("\t\timpl.Cache = st.Cache")
-	if svc.DB.Enabled {
-		g.L("\t\timpl.DB = st.DB")
-	}
 	if svc.Role == ir.RoleServer {
 		g.L("\t\timpl.SetClients(func(id string) %s.Conn { return rt.PeerConn(id) })", interpkg)
 	}
@@ -637,8 +640,16 @@ func emitBootEntry(p *ir.Project) ([]byte, error) {
 	g.L("func RegisterAll() {")
 	if len(handFacades) > 0 {
 		g.L("\t// 手写门面：服务启动前注入，保证 p.<Service> 可解析。")
+		g.L("\t// 参数个数按 api.go 里 NewAPI 的实际签名生成，不再盲注 nil。")
 		for _, f := range handFacades {
-			g.L("\tp.%s = %s.NewAPI(nil)", ir.GoIdent(f.Service), facadeAlias(f.Service))
+			switch f.NewAPIArgs {
+			case 0:
+				g.L("\tp.%s = %s.NewAPI()", ir.GoIdent(f.Service), facadeAlias(f.Service))
+			case 1:
+				g.L("\tp.%s = %s.NewAPI(nil)", ir.GoIdent(f.Service), facadeAlias(f.Service))
+			default:
+				// 签名未知或参数多于 1 个：交给业务自己在 main 里注入。
+			}
 		}
 		g.L("")
 	}
@@ -666,6 +677,14 @@ func emitBootEntry(p *ir.Project) ([]byte, error) {
 	g.L("}")
 
 	return g.Bytes()
+}
+
+// dbDSN 返回本服务的数据库文件路径。
+func dbDSN(svc ir.Service) string {
+	if svc.DB.Enabled && svc.DB.DSN != "" {
+		return svc.DB.DSN
+	}
+	return "data/" + svc.Name + ".db"
 }
 
 // clientID 给 client 服务一个默认身份。

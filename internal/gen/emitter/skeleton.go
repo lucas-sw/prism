@@ -85,6 +85,13 @@ func (e SkeletonEmitter) emitServiceTree(p *ir.Project, svc ir.Service) ([]Artif
 		{Path: dir + "/api.go", Content: api, Policy: apiPolicy(svc)},
 	}
 	out = append(out, hFiles...)
+
+	// model：扫描 TOML 同目录的 *.sql，生成带方法的结构体。
+	modelFiles, err := emitModelPkg(p, svc, p.SQL[svc.Name])
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, modelFiles...)
 	return out, nil
 }
 
@@ -160,7 +167,7 @@ go run .       # 同时拉起全部服务
 
 最简接入：在 ` + "`services/<svc>/handler/`" + ` 下补方法体即可。
 业务方法第一个参数是标准 ` + "`context.Context`" + `；依赖在 ` + "`Handler`" + ` 上：
-` + "`h.Session`" + ` / ` + "`h.Cache`" + ` / ` + "`h.DB`" + ` / ` + "`h.SetTimer`" + `。
+` + "`h.Session`" + ` / ` + "`h.SetTimer`" + `，缓存与数据库用 ` + "`store.Store()`" + `。
 
 ` + "```go\n" + `// 入站：收 + 回
 func (h *Handler) Login(ctx context.Context, req *pb.LoginReq) (*pb.LoginAns, error) {

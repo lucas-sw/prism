@@ -89,7 +89,26 @@ msg  = "Packet"          # envelope 必填：带 oneof 的信封消息名
 | `busy_timeout` | duration | `5s` | 锁等待超时 |
 | `max_read_conns` | int | `0`（按 CPU） | 读连接池上限 |
 
-未启用 `[db]` 时，生成的 `Store` 里**根本没有 `DB` 字段**——写代码时就不会误用。
+## 4b. `*.sql`：数据表模型
+
+把 `CREATE TABLE` 放进**契约所在目录**，`prism gen` 会扫描并生成
+`services/<name>/model/`（一表一文件）：
+
+```go
+row := &model.OtaTask{TaskId: "t1", TerminalId: 7}
+_ = row.Create()
+got, _ := (&model.OtaTask{TaskId: "t1"}).Get()      // 不存在返回 (nil, nil)
+_ = got.Modify(map[string]any{"progress": 50})
+_ = got.Remove()
+
+list, total, _ := model.QueryOtaTask().
+    Where(model.OtaTaskCol.TerminalId.Eq(7)).
+    Find()
+```
+
+- 方法不传 `db`：直接用 `store.Store().DB()`（装配层 Init 一次）。
+- 建表：`pkg/db.Migrate` 执行由 MySQL 结构转写的 SQLite DDL。
+- 不引入 gorm，底层是 `pkg/db` 的轻量 `Query` 构造器。
 
 ## 5. `[[route]]`：一条路由 = 一个方法
 
