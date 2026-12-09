@@ -338,7 +338,6 @@ func TestPublicAPI(t *testing.T) {
 	ping := route("Ping", ir.RoleClient, false, 0x01, 0x81)
 	ping.Public = true
 	order := route("Order", ir.RoleClient, false, 0x02, 0x82)
-	order.Group = "order"
 	order.Public = true
 	s.Routes = []ir.Route{ping, order}
 
@@ -356,8 +355,7 @@ func TestPublicAPI(t *testing.T) {
 	for _, want := range []string{
 		"func (a *API) Ping(ctx context.Context, req *pb.PingReq) (*pb.PingAns, error)",
 		"a.h.Ping(ctx, req)",
-		// 分组路由的方法挂在子包 Service 上
-		"order.New().Order(",
+		"a.h.Order(",
 	} {
 		if !strings.Contains(api, want) {
 			t.Fatalf("api.go 缺少 %q:\n%s", want, api)

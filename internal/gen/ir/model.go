@@ -9,6 +9,8 @@ import (
 
 // Project 是一次生成的完整输入（不可变）。
 type Project struct {
+	// Root 是工程根（go.mod 所在目录）的绝对路径。
+	Root string
 	// Module 是 go.mod 里的 module 路径。
 	Module string
 	// Services 是含端点的服务，按名字排序。
@@ -38,6 +40,8 @@ type Service struct {
 	Timeout time.Duration
 	// Proto 是协议文件的绝对路径。
 	Proto string
+	// ProtoDir 是协议文件所在目录（用于把自写 codec 的文件路径换成 Go 导入路径）。
+	ProtoDir string
 	// Codec 是编解码规格。
 	Codec CodecSpec
 	// Cache 是服务级缓存规格（每个服务独占一份实例）。
@@ -197,6 +201,9 @@ type CodecSpec struct {
 	Type string
 	// Options 是 [codec] 块里除 type 外的参数，原样透传给驱动。
 	Options map[string]any
+	// Custom 指业务自写的 codec 实现文件（相对契约文件）；非空时
+	// gen/boot 不再生成 envelope.go，而是调用业务提供的 EnvelopeCodec()。
+	Custom string
 }
 
 // Kind 是处理器形态：框架据此生成不同的方法签名与驱动方式。
@@ -249,8 +256,6 @@ type Route struct {
 	BindMethod string
 	// Public 为真时该路由生成对外 API，其他服务可经 p.<Svc> 调用。
 	Public bool
-	// Group 是业务分组，决定方法落在 handler/<group>/ 目录下；空表示平铺。
-	Group string
 	// Trigger 是发送时机，仅发起端有意义（旧写法，恒等于 Kind 的推导来源）。
 	Trigger Trigger
 	// Kind 是处理器形态。
@@ -375,14 +380,6 @@ func Snake(s string) string {
 
 // FileName 是方法对应的文件名（不含扩展名）：小写蛇形。
 func (r Route) FileName() string { return Snake(r.Name) }
-
-// Dir 返回该方法相对 handler/ 的路径（含 group 子目录）。
-func (r Route) Dir() string {
-	if r.Group == "" || r.Group == "." {
-		return ""
-	}
-	return Snake(r.Group)
-}
 
 // GoIdent 把 snake_case / kebab-case 转 PascalCase。
 func GoIdent(s string) string {

@@ -44,7 +44,6 @@ demo/
 │       ├── handler.go         结构体 + New + Outbound（首次生成）
 │       ├── z_handler.go       注册表（生成，覆盖）
 │       ├── on_*.go            生命周期钩子（首次生成）
-│       ├── <group>/<msg>.go   业务方法（一报文一文件）
 │       └── internal/          自起子服务
 ├── main.go                    入口：调用 boot.MustRun(ctx)
 └── go.mod
@@ -91,7 +90,6 @@ req           = "LoginReq"     # 必填；方法名固定为 Login（与报文 1
 resp          = "LoginAns"
 kind          = "handle"       # 接收端：收 + 回
 bind          = "device_id"    # 收到后自动绑定连接身份
-group         = "session"      # 业务分组 → handler/session/login.go
 public        = true           # 生成 api.go，其他服务经 p.<Svc> 调用
 
 [[route]]
@@ -168,7 +166,6 @@ func (h *Handler) Ping(ctx context.Context, req *pb.PingReq) (*pb.PingAns, error
 | `handler/z_tasks.go` | 任务名常量、`Once()`、`Tasks()` | 生成（覆盖） |
 | `handler/timer.go` | 每条周期任务的默认间隔 | 你（首次生成） |
 | `handler/<msg>.go` | 业务方法，一报文一文件 | 你 |
-| `handler/<group>/<msg>.go` | 分组业务方法，`group` 决定目录 | 你 |
 | `api.go` | 对外门面；有 `public` 路由时由生成器产出 | 生成或你 |
 
 ## 5. 跨服务调用

@@ -50,7 +50,7 @@
 
 ```toml
 name use listen dial reconnect timeout proto codec cache db route   # 顶层
-from req resp req_cmd resp_cmd bind bind_method group public kind interval interval_from  # [[route]]
+from req resp req_cmd resp_cmd bind bind_method public kind interval interval_from  # [[route]]
 name interval                                                                                # [[task]]
 ```
 
@@ -63,7 +63,6 @@ name interval                                                                   
 `[db]` | 服务级数据库 | `enabled/dsn/log_sql/slow_threshold/busy_timeout/max_read_conns` |
 `bind` | 身份字段（key） | 仅 string；值取运行时 `ClientID`，生成 `ToXxx()` |
 `bind_method` | 覆盖身份方法名 | 连写字段用（`devicemac` → `ToDeviceMac`） |
-`group` | 业务分组 | 落 `handler/<group>/<msg>.go`；不写则平铺 |
 `public` | 暴露给其他服务 | 生成 `api.go`，经 `p.<Svc>` 调用 |
 `kind` | 处理器形态 | `handle` / `notify` / `once` / `periodic`，不写按方向推导 |
 `interval` / `interval_from` | 周期 | 默认间隔 / 应答里可改周期的字段（秒） |
@@ -116,7 +115,7 @@ name interval                                                                   
 `gen/boot/<svc>/run.go` | 装配：Config / 任务表 / 启停 | 覆盖 |
 `services/<svc>/handler/session.go` | `Session.Send` / `SendNoReply` | 覆盖 |
 `services/<svc>/handler/z_handler.go` | 统一注册表 `Handlers()` | 覆盖 |
-`services/<svc>/handler/<msg>.go` | 业务方法（一报文一文件，`group/` 归组） | 首次生成
+`services/<svc>/handler/<msg>.go` | 业务方法（一报文一文件，全部平铺） | 首次生成
 `services/<svc>/handler/on_*.go` | 生命周期钩子（一函数一文件） | 首次生成
 `services/<svc>/handler/internal/` | 自起子服务：sender.go + example/ | 首次生成 |
 `services/<svc>/store/store.go` | cache / db 封装 | 首次生成 |

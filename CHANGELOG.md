@@ -33,6 +33,12 @@
 
 修复：
 
+- 删除 `[[route]] group` 关键字：它生成的是子包里的另一个 `Service` 类型，
+  而非同一个 `Handler`，抽象有误；现在所有业务方法平铺在 `handler/<msg>.go`；
+- `bind` 支持整数标量（如 `uint32 terminalId`）：运行时 ClientID 是十进制字符串；
+- 新增 `[codec] file = "..."`：信封编解码器可由业务接管（字段填充、请求/响应判定）；
+- 入站 `ctx` 的生命周期绑定到连接：断线或 `Shutdown` 时 `ctx.Done()` 关闭，
+  OTA 这类长任务可直接感知；
 - `Handler.New` 构造的 `Session` 未回指 handler，`h.Session.Send` 必定空指针；
   补回归测试 `TestSessionSelfReference`；
 - envelope / codec 生成物里的 `%%02X` 转义缺陷，会让 `go vet` 报错；

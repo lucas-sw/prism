@@ -41,7 +41,7 @@ func Build(root string) (*Project, error) {
 		return nil, fmt.Errorf("[ir:proto] %s 下没有任何 .toml 契约", protoDir)
 	}
 
-	proj := &Project{Module: module}
+	proj := &Project{Module: module, Root: root}
 	seenProto := map[string]bool{}
 	for _, f := range files {
 		raw, err := ParseService(f)
@@ -134,7 +134,8 @@ func normalize(raw *RawService) (Service, error) {
 		Reconnect: reconnect,
 		Timeout:   timeout,
 		Proto:     protoPath,
-		Codec:     CodecSpec{Type: codecName, Options: raw.CodecOpts},
+		ProtoDir:  filepath.Dir(protoPath),
+		Codec:     CodecSpec{Type: codecName, Options: raw.CodecOpts, Custom: raw.CodecFile},
 	}
 
 	// 服务级 cache / db：1 个 TOML = 1 个服务，天然按服务装配。
@@ -212,10 +213,9 @@ func normalizeRoute(path string, i int, raw RawRoute) (Route, error) {
 		From:       from,
 		Req:        raw.Req,
 		Resp:       raw.Resp,
-		Bind:       raw.Bind,
+		Bind:       normalizeBind(raw.Bind),
 		BindMethod: raw.BindMethod,
 		Public:     raw.Public,
-		Group:      strings.TrimSuffix(strings.TrimSpace(raw.Group), "/"),
 		Kind:       Kind(strings.TrimSpace(raw.Kind)),
 	}
 	// 方法名与报文名严格 1:1：LoginReq → Login，不接受自定义。
@@ -423,6 +423,14 @@ func normalizeTask(path string, i int, raw taskRaw) (LocalTask, error) {
 		return LocalTask{}, fmt.Errorf("[ir:task] %s: 第 %d 条 interval 非法 -> Hint: 如 \"10m\"", rel(path), i+1)
 	}
 	return LocalTask{Name: name, Interval: d}, nil
+}
+
+// normalizeBind 把契约里的 bind 统一成 proto 的 snake_case 写法。
+//
+// proto 里字段写 terminalId，契约里写 terminal_id 或 terminalId 都应生效；
+// 统一成一种形式后，字段查找与错误提示才不会「看起来有却找不到」。
+func normalizeBind(b string) string {
+	return Snake(strings.TrimSpace(b))
 }
 
 // methodName 由报文名推导方法名：去掉 Req 后缀，其余原样。

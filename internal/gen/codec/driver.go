@@ -6,6 +6,7 @@ package codec
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/lucas-sw/prism/internal/gen/codegen"
 	"github.com/lucas-sw/prism/internal/gen/ir"
@@ -51,7 +52,36 @@ func (m *Message) Field(name string) (Field, bool) {
 			return f, true
 		}
 	}
+	// 契约里习惯写 snake_case（terminal_id），proto 里可能是 camelCase（terminalId）：
+	// 两边都归一化后再比，避免「看起来有却找不到」。
+	want := snakeIdent(name)
+	for _, f := range m.Fields {
+		if snakeIdent(f.Name) == want {
+			return f, true
+		}
+	}
 	return Field{}, false
+}
+
+// snakeIdent 把 camelCase / kebab-case 归一成 snake_case（只用于字段名比较）。
+func snakeIdent(s string) string {
+	var b strings.Builder
+	rs := []rune(s)
+	for i, r := range rs {
+		if r == '-' || r == ' ' {
+			r = '_'
+		}
+		if r >= 'A' && r <= 'Z' {
+			prevLower := i > 0 && rs[i-1] >= 'a' && rs[i-1] <= 'z'
+			nextLower := i+1 < len(rs) && rs[i+1] >= 'a' && rs[i+1] <= 'z'
+			if i > 0 && (prevLower || (!nextLower && rs[i-1] >= 'A' && rs[i-1] <= 'Z')) {
+				b.WriteByte('_')
+			}
+			r += 'a' - 'A'
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // registry 是内置驱动注册表。

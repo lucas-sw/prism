@@ -102,7 +102,6 @@ msg  = "Packet"          # envelope 必填：带 oneof 的信封消息名
 | `resp_cmd` | int | 由 codec 决定 | 应答命令号；**无 `resp` 时禁止写** |
 | `bind` | string | 空 | 登录绑定的身份字段，**只能 `from = "client"`** |
 | `bind_method` | string | `To` + 字段名 | 覆盖生成的身份方法名 |
-| `group` | string | 空 | 业务分组：方法落在 `handler/<group>/<方法名>.go`；不写则平铺 |
 | `public` | bool | `false` | 生成对外 API，其他服务经 `p.<Svc>` 调用；**只能标在接收端** |
 | `kind` | string | 按方向推导 | 处理器形态：`handle` / `notify` / `once` / `periodic` |
 | `interval` | duration | 空 | `kind = "periodic"` 的默认周期 |
@@ -250,7 +249,6 @@ resp     = "LoginAns"
 req_cmd  = 0x01
 resp_cmd = 0x81
 bind     = "device_mac"          # 生成 ctx.ToDeviceMac()
-group    = "session"             # → handler/session/login.go
 
 [[route]]
 from     = "client"
@@ -285,7 +283,6 @@ resp     = "LoginAns"
 req_cmd  = 0x01
 resp_cmd = 0x81
 bind     = "device_mac"
-group    = "session"             # → handler/session/login.go
 
 [[route]]
 from     = "client"

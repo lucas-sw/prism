@@ -189,7 +189,6 @@ func (h *Handler) Ping(ctx context.Context) error {
 | ` + "`codec`" + ` | 线格式：` + "`cmd16`" + ` / ` + "`cmd32`" + ` / ` + "`envelope`" + ` |
 | ` + "`[[route]] from/req/resp`" + ` | 谁发起、请求与应答消息；省略 ` + "`resp`" + ` 即单向 |
 | ` + "`req_cmd` / `resp_cmd`" + ` | 命令号（` + "`envelope`" + ` 可省略） |
-| ` + "`group`" + ` | 业务分组 → ` + "`handler/<group>/`" + ` 目录 |
 | ` + "`kind`" + ` | 处理器形态：` + "`handle`" + `（收+回）/` + "`notify`" + `（只收）/` + "`once`" + `（一次性发）/` + "`periodic`" + `（周期发） |
 | ` + "`interval` / `interval_from`" + ` | 周期默认值与「应答里可改周期」的字段名 |
 | ` + "`[[task]] name/interval`" + ` | 不绑报文的本地周期任务 |

@@ -385,3 +385,30 @@ interval = "2s"
 		t.Fatalf("两条周期路由都应保留，得到 %d", n)
 	}
 }
+
+// TestGroupKeywordRemoved 锁定 group 关键字已删除：写了要报未知键。
+func TestGroupKeywordRemoved(t *testing.T) {
+	root := project(t, map[string]string{
+		"proto/x/x.proto": `syntax = "proto3";
+package x;
+message PingReq {}
+message PingAns {}
+`,
+		"proto/x/x.client.toml": `
+name = "cli"
+dial = "tcp://127.0.0.1:9000"
+proto = "x.proto"
+
+[[route]]
+from = "client"
+req = "PingReq"
+resp = "PingAns"
+req_cmd = 0x01
+resp_cmd = 0x81
+group = "order"
+`,
+	})
+	if _, err := ir.Build(root); err == nil {
+		t.Fatal("group 关键字应已删除，写了应报未知路由键")
+	}
+}

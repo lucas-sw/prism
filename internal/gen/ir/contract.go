@@ -28,6 +28,8 @@ type RawService struct {
 	Proto     string
 	CodecName string
 	CodecOpts map[string]any
+	// CodecFile 是 [codec] file = "..." 声明的自写 codec 文件路径（已解析成绝对路径）。
+	CodecFile string
 	Cache     cacheRaw
 	DB        dbRaw
 	Routes    []RawRoute
@@ -55,8 +57,6 @@ type RawRoute struct {
 	BindMethod string
 	// Public 为真时生成对外 API（其他服务经 p.<Svc> 调用）。
 	Public bool
-	// Group 决定方法落在 handler/<group>/ 目录下。
-	Group string
 	// Trigger 是发送时机；写 [route.trigger] 子表或内联表（旧写法，已由 kind 取代）。
 	Trigger *triggerRaw
 	// Kind 是处理器形态：handle / notify / once / periodic。
@@ -106,7 +106,6 @@ type routeRaw struct {
 	RespCmd      any         `toml:"resp_cmd"`
 	Bind         string      `toml:"bind"`
 	BindMethod   string      `toml:"bind_method"`
-	Group        string      `toml:"group"`
 	Public       bool        `toml:"public"`
 	Trigger      *triggerRaw `toml:"trigger"`
 	Kind         string      `toml:"kind"`
@@ -180,6 +179,12 @@ func ParseService(path string) (*RawService, error) {
 	if raw.Codec != nil {
 		svc.CodecName, svc.CodecOpts = parseCodec(path, raw.Codec)
 	}
+	if f, ok := svc.CodecOpts["file"].(string); ok && f != "" {
+		if !filepath.IsAbs(f) {
+			f = filepath.Join(filepath.Dir(path), f)
+		}
+		svc.CodecFile = f
+	}
 	for i, r := range raw.Route {
 		svc.Routes = append(svc.Routes, toRawRoute(path, i, r))
 	}
@@ -246,7 +251,7 @@ func decodeFile(path string) (*fileRaw, error) {
 			continue
 		}
 		if strings.HasPrefix(name, "route.") {
-			return nil, fmt.Errorf("[contract:route] %s: 未知路由键 %q -> Hint: [[route]] 支持 from/req/resp/req_cmd/resp_cmd/kind/interval/interval_from/bind/bind_method/group/public/trigger",
+			return nil, fmt.Errorf("[contract:route] %s: 未知路由键 %q -> Hint: [[route]] 支持 from/req/resp/req_cmd/resp_cmd/kind/interval/interval_from/bind/bind_method/public/trigger",
 				rel(path), name)
 		}
 		if strings.HasPrefix(name, "task.") {
@@ -288,7 +293,7 @@ func toRawRoute(path string, i int, raw routeRaw) RawRoute {
 		Cmd:  raw.Cmd, RespCmd: raw.RespCmd,
 		Req: raw.Req, Resp: raw.Resp,
 		Bind: raw.Bind, BindMethod: raw.BindMethod,
-		Public: raw.Public, Group: raw.Group, Trigger: raw.Trigger,
+		Public: raw.Public, Trigger: raw.Trigger,
 		Kind: raw.Kind, Interval: raw.Interval, IntervalFrom: raw.IntervalFrom,
 	}
 }

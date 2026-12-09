@@ -2,6 +2,7 @@ package emitter
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/lucas-sw/prism/internal/gen/codec"
@@ -71,7 +72,16 @@ func (e BootEmitter) emitService(p *ir.Project, svc ir.Service) ([]Artifact, err
 	// ③ 分发胶水已由 services/<svc>/handler/z_handler.go 承担（见 SkeletonEmitter）。
 
 	// ④ envelope.go：信封 codec（仅 envelope 模式）。
-	if env, ok, err := e.emitEnvelope(p, svc); err != nil {
+	//
+	// 契约写了 [codec] file = "..." 时由业务接管：这里只生成一个适配器，
+	// 调用业务文件的 EnvelopeCodec()——生成器不再覆盖它。
+	if custom := customCodecImport(p, svc); custom != "" {
+		adapter, err := emitCodecAdapter(svc, custom)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Artifact{Path: dir + "/envelope.go", Content: adapter, Policy: Overwrite})
+	} else if env, ok, err := e.emitEnvelope(p, svc); err != nil {
 		return nil, err
 	} else if ok {
 		out = append(out, Artifact{Path: dir + "/envelope.go", Content: env, Policy: Overwrite})
@@ -281,13 +291,51 @@ func emitBind(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc) ([]byte, err
 	g.L("\tif !ok {")
 	g.L("\t\treturn \"\"")
 	g.L("\t}")
-	g.L("\treturn req.Get%s()", ir.GoIdent(r.Bind))
+	if f, ok := bindFieldOf(desc, svc, r); ok && !strings.EqualFold(f.Type, "string") {
+		// 数值身份统一转十进制字符串：契约里写 terminal_id = 7，
+		// 运行时 ClientID 就是 "7"，与 ServiceConfig.ClientID 的写法一致。
+		g.Use("strconv")
+		if strings.HasPrefix(strings.ToUpper(f.Type), "UINT") || strings.HasPrefix(strings.ToUpper(f.Type), "FIXED") {
+			g.L("\treturn strconv.FormatUint(uint64(req.Get%s()), 10)", ir.GoIdent(r.Bind))
+		} else {
+			g.L("\treturn strconv.FormatInt(int64(req.Get%s()), 10)", ir.GoIdent(r.Bind))
+		}
+	} else {
+		g.L("\treturn req.Get%s()", ir.GoIdent(r.Bind))
+	}
 	g.L("}")
 
 	return g.Bytes()
 }
 
-// checkBindField 校验 bind 指向的字段存在且为 string。
+// bindFieldOf 返回 bind 指向的字段定义。
+func bindFieldOf(desc *codec.ProtoDesc, svc ir.Service, r ir.Route) (codec.Field, bool) {
+	if desc == nil {
+		return codec.Field{}, false
+	}
+	m, ok := desc.Messages[r.Req]
+	if !ok {
+		return codec.Field{}, false
+	}
+	return m.Field(r.Bind)
+}
+
+// bindableType 判断该字段能否作为连接身份。
+//
+// string 直接可用；整数转十进制字符串（terminalId 这类线上地址就是整数）。
+func bindableType(t string, repeated bool) bool {
+	if repeated {
+		return false
+	}
+	switch t {
+	case "STRING", "INT32", "SINT32", "SFIXED32", "UINT32", "FIXED32",
+		"INT64", "SINT64", "SFIXED64", "UINT64", "FIXED64":
+		return true
+	}
+	return false
+}
+
+// checkBindField 校验 bind 指向的字段存在且能转成 ClientID。
 func checkBindField(desc *codec.ProtoDesc, svc ir.Service, r ir.Route) error {
 	if desc == nil {
 		return nil // 无描述符时跳过（由 codec 层另行校验）
@@ -301,8 +349,8 @@ func checkBindField(desc *codec.ProtoDesc, svc ir.Service, r ir.Route) error {
 		return fmt.Errorf("[bind] 登录消息 %s 没有字段 %q -> Hint: bind 必须指向 %s 里的字段",
 			r.Req, r.Bind, r.Req)
 	}
-	if !strings.EqualFold(f.Type, "string") {
-		return fmt.Errorf("[bind] bind 字段 %s.%s 的类型是 %s，必须是 string -> Hint: 身份要能当 ClientID",
+	if !bindableType(f.Type, f.Repeated) {
+		return fmt.Errorf("[bind] bind 字段 %s.%s 的类型是 %s，无法转成身份字符串 -> Hint: 用 string 或整数标量",
 			r.Req, r.Bind, strings.ToLower(f.Type))
 	}
 	return nil
@@ -516,6 +564,43 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("\treturn %s.CmdPrefixFramer{}", frame)
 	g.L("}")
 
+	return g.Bytes()
+}
+
+// customCodecImport 返回自写 codec 的导入路径；未声明时返回空串。
+//
+// 契约里写 [codec] file = "codec.go"（相对 proto 目录），
+// 生成的 boot 包按 gen/pb/<stem> 的同一套规则推导包路径。
+func customCodecImport(p *ir.Project, svc ir.Service) string {
+	if svc.Codec.Custom == "" {
+		return ""
+	}
+	dir := filepath.Dir(svc.Codec.Custom)
+	rel, ok := strings.CutPrefix(dir, svc.ProtoDir)
+	if !ok || strings.Contains(rel, "..") {
+		return ""
+	}
+	rel = strings.Trim(strings.TrimPrefix(filepath.ToSlash(rel), "/"), "/")
+	// 自写 codec 放在 proto 目录里（与 .proto 同级或其子目录），
+	// 导入路径按工程根算：<module>/proto/<group>/[<sub>]。
+	rootRel, err := filepath.Rel(p.Root, dir)
+	if err != nil || strings.HasPrefix(rootRel, "..") {
+		return ""
+	}
+	pkg := p.Module + "/" + strings.Trim(filepath.ToSlash(rootRel), "/")
+	return pkg
+}
+
+// emitCodecAdapter 生成 envelope.go 适配器：把控制权交给业务实现。
+func emitCodecAdapter(svc ir.Service, importPath string) ([]byte, error) {
+	g := goFile("boot")
+	custom := g.Use(importPath)
+	sess := g.Use("github.com/lucas-sw/prism/pkg/session")
+	g.L("// EnvelopeCodec 返回业务自写的信封编解码器。")
+	g.L("//")
+	g.L("// 契约声明了 [codec] file，因此本文件只做转发：字段填充、")
+	g.L("// 命令号与终端的对应关系全部由 %s 负责。", importPath)
+	g.L("func EnvelopeCodec() %s.EnvelopeCodec { return %s.EnvelopeCodec() }", sess, custom)
 	return g.Bytes()
 }
 

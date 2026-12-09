@@ -44,7 +44,7 @@ prism gen && go mod tidy && go run .
 | **报文按分组装配** | 一个 `.proto` 一个包：`gen/pb/<group>/`，同名消息跨组不冲突 |
 | **五种处理器形态** | `handle` 收+回 / `notify` 只收 / `once` 一次 / `periodic` 周期 / 本地 `[[task]]` |
 | **依赖挂在 handler 上** | `h.Session` / `h.Cache` / `h.DB` / `h.SetTimer`；业务方法第一个参数是标准 `context.Context` |
-| **一报文一文件** | 每条路由一个文件，文件名 = 方法名；`group` 建目录归组 |
+| **一报文一文件** | 每条路由一个文件，文件名 = 方法名，全部平铺在 `handler/` |
 | **public 暴露业务** | 标了 `public` 的路由自动生成 `api.go`，其他服务经 `p.<Svc>` 调用 |
 | **服务级资源** | `[cache]` / `[db]` 按服务装配，每服务一份实例，注入到 handler（`h.Cache` / `h.DB`） |
 | **身份在运行时** | 契约只说「哪个字段是身份」，值取运行时 `ClientID`，可用 `SetClientID` 换 |
@@ -103,7 +103,6 @@ interval   = "2s"                 # 周期发送（仅发起端）
 `req_cmd` / `resp_cmd` | — | 命令号；`envelope` 可省略（取 oneof 字段号） |
 `bind` | — | 身份字段（仅 string）；生成 `ToXxx()` |
 `bind_method` | `To`+字段 | 覆盖身份方法名 |
-`group` | — | 业务分组 → `handler/<group>/<msg>.go` |
 `public` | `false` | 生成 `api.go`，其他服务经 `p.<Svc>` 调用 |
 `kind` | 按方向推导 | `handle` / `notify` / `once` / `periodic` |
 `interval` / `interval_from` | — | 周期默认值 / 应答里可改周期的字段 |
@@ -127,8 +126,7 @@ services/<service>/            手写，只首次生成骨架
     ├── z_handler.go           入站分发表 + Deps()（每次覆盖）
     ├── z_tasks.go             任务声明：Once() / Tasks()（每次覆盖）
     ├── timer.go               每条周期任务的默认间隔（首次生成）
-    ├── login.go               未分组报文：方法在 Handler 上
-    ├── <group>/<msg>.go       分组报文：子包 Service
+    ├── login.go               业务方法：全部平铺在 Handler 上
     └── <task>.go              本地周期任务（[[task]]）
 main.go                        入口，只调用 boot.MustRun(ctx)
 ```
@@ -169,7 +167,6 @@ func (h *Handler) Timer(task string) time.Duration {
 
 ```toml
 [[route]]
-group  = "ota"
 public = true
 from   = "client"
 req    = "CheckOTAReq"

@@ -112,6 +112,10 @@ type Runtime struct {
 	mu   sync.RWMutex
 	peer *session.Peer
 
+	// done 在 Shutdown 时关闭：连接级上下文据此取消，业务长任务能退出。
+	done     chan struct{}
+	doneOnce sync.Once
+
 	// 关闭钩子：Setup 里创建的后台任务靠它随运行时一起优雅退出。
 	// 按注册的逆序执行，且只执行一次（Shutdown 幂等）。
 	closeMu   sync.Mutex
@@ -215,6 +219,7 @@ func Build(cfg Config, bp Blueprint) (*Runtime, error) {
 		log:       logger,
 		bp:        bp,
 		reg:       session.NewPeerRegistry(),
+		done:      make(chan struct{}),
 	}
 	r.feed = feed
 	r.hook = hook
@@ -393,8 +398,17 @@ func (r *Runtime) Start(ctx context.Context) error {
 				Msg: interaction.MessageName(body), Body: body,
 			})
 		})
+		// 连接级上下文：断线或运行时关闭时取消。
+		//
+		// 入站请求的 ctx 挂在这里，业务把 ctx 交给 goroutine（OTA 下载、
+		// 进度上报）后，靠 ctx.Done() 就能感知连接消失，而不只是等 Send 报错。
+		peerCtx, peerCancel := context.WithCancel(context.Background())
 		go func() {
-			<-p.Done()
+			select {
+			case <-p.Done():
+			case <-r.done:
+			}
+			peerCancel()
 			r.onDisconnect(p)
 		}()
 		m := make(map[uint32]session.HandlerFunc, len(r.pipes))
@@ -406,7 +420,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 				if pipe == nil {
 					return nil, interaction.ErrUnknownCommand
 				}
-				c := interaction.NewContext(parent, p, f.ClientID, f.Cmd, f.Seq, f.Payload)
+				c := interaction.NewContext(peerCtx, p, f.ClientID, f.Cmd, f.Seq, f.Payload)
 				// 把调度器挂到上下文：业务可在 handler 内调整周期任务频率。
 				c.Base = interaction.WithScheduler(c.Base, r.sched)
 				// 信封模式下把命令号/关联号注入业务上下文，
@@ -566,6 +580,9 @@ func (r *Runtime) onDisconnect(p *session.Peer) {
 //
 // 关闭钩子排在连接关闭之前：业务可以趁连接还在，把最后一批通知发出去。
 func (r *Runtime) Shutdown(ctx context.Context) error {
+	// 先取消全部连接级上下文：业务长任务（OTA 下载、进度上报）在此之前拿到
+	// 通知就能收尾，而不是等连接被硬关。
+	r.doneOnce.Do(func() { close(r.done) })
 	if r.observe != nil {
 		r.observe.close(ctx)
 	}

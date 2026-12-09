@@ -1083,3 +1083,71 @@ func TestJSONLogger(t *testing.T) {
 		t.Fatalf("应为标准 slog JSON: %q", out)
 	}
 }
+
+// TestRequestCtxCancelledOnDisconnect 验证入站 ctx 随连接断开而取消。
+//
+// 业务把 ctx 交给 goroutine（OTA 下载、进度上报）时，靠 ctx.Done() 感知断线；
+// 在此之前只能等下一次 Send 报错。
+func TestRequestCtxCancelledOnDisconnect(t *testing.T) {
+	tr := pnet.NewInProcessTransport()
+	got := make(chan (<-chan struct{}), 1)
+
+	srv, err := Build(Config{
+		Service:  ServiceConfig{Name: "srv", Role: "server", Addr: "mem://ctx"},
+		Protocol: ProtocolConfig{Framing: "cmd16", Timeout: 1},
+	}, Blueprint{
+		Protocol:  testProtocol{},
+		Transport: tr,
+		Handlers: map[uint32]interaction.Handler{
+			0x01: func(c *interaction.Context) error {
+				got <- c.Ctx().Done()
+				return nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.sched.Start()
+	if err := srv.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	cli, err := Build(Config{
+		Service:  ServiceConfig{Name: "cli", Role: "client", Addr: "mem://ctx", ClientID: "c1"},
+		Protocol: ProtocolConfig{Framing: "cmd16", Timeout: 1},
+	}, Blueprint{Protocol: testProtocol{}, Transport: tr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// 客户端发一帧，拿到服务端请求上下文的 Done。
+	peer := cli.currentPeer()
+	if peer == nil {
+		t.Fatal("客户端没有建立连接")
+	}
+	_ = peer.Send(0x01, nil)
+
+	var done <-chan struct{}
+	select {
+	case done = <-got:
+	case <-time.After(3 * time.Second):
+		t.Fatal("服务端没有收到请求")
+	}
+	select {
+	case <-done:
+		t.Fatal("请求还没结束，ctx 就已被取消")
+	default:
+	}
+
+	// 断开客户端：服务端请求上下文的 Done 应关闭。
+	_ = cli.Invalidate(context.Background())
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("连接断开后 ctx.Done() 没有关闭")
+	}
+}

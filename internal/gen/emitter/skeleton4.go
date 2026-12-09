@@ -2,6 +2,7 @@ package emitter
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -20,7 +21,7 @@ import (
 //	    ├── z_handler.go          入站分发表 + Deps（每次覆盖）
 //	    ├── z_tasks.go            任务声明：Once / Tasks（每次覆盖）
 //	    ├── timer.go              默认周期（首次生成，业务可改）
-//	    ├── <group>/<msg>.go      业务方法（一报文一文件，group 建子包）
+//	    ├── <msg>.go              业务方法（一报文一文件，全部平铺）
 //	    └── <task>.go             本地周期任务（一任务一文件）
 //
 // 依赖方向：store ← handler ← api。没有环。
@@ -347,19 +348,6 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 	if len(incoming) == 0 {
 		g.L("\treturn map[uint32]%s.Handler{}", inter)
 	} else {
-		seen := map[string]bool{}
-		for _, r := range incoming {
-			d := r.Dir()
-			if d == "" || seen[d] {
-				continue
-			}
-			seen[d] = true
-			alias := g.Use(svc.Pkg(p.Module) + "/handler/" + d)
-			g.L("\t%sSvc := %s.New()", alias, alias)
-		}
-		if len(seen) > 0 {
-			g.L("")
-		}
 		g.L("\treturn %s.NewHandlers([]%s.HandlerSpec{", inter, inter)
 		for _, r := range incoming {
 			g.L("\t\t{")
@@ -367,9 +355,6 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 			g.L("\t\t\tNew: func() proto.Message { return &%s.%s{} },", pb, ir.GoIdent(r.Req))
 			g.L("\t\t\tHandle: func(c *%s.Context, m proto.Message) error {", inter)
 			recv := "h"
-			if r.Dir() != "" {
-				recv = ir.Snake(r.Group) + "Svc"
-			}
 			g.L("\t\t\t\tctx := %s.WithConn(c.Ctx(), c.Conn)", inter)
 			if r.EffectiveKind(svc.Role) == ir.KindNotify {
 				g.L("\t\t\t\treturn %s.%s(ctx, m.(*%s.%s))", recv, r.Name, pb, ir.GoIdent(r.Req))
@@ -416,23 +401,12 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 		if r.Incoming(svc.Role) {
 			fg.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
 		}
-		recv, typ := "h", "Handler"
-		if r.Dir() != "" {
-			recv, typ = "s", "Service"
-		}
-		fg.Raw(handlerMethods(recv, typ, r, r.EffectiveKind(svc.Role)))
+		fg.Raw(handlerMethods(r, r.EffectiveKind(svc.Role)))
 		fsrc, err := fg.Bytes()
 		if err != nil {
 			return nil, err
 		}
-		rel := r.FileName() + ".go"
-		pkg := "handler"
-		if d := r.Dir(); d != "" {
-			rel = d + "/" + rel
-			pkg = ir.Snake(r.Group)
-		}
-		fsrc = setPackage(fsrc, pkg)
-		out = append(out, Artifact{Path: dir + "/" + rel, Content: fsrc, Policy: CreateIfMissing})
+		out = append(out, Artifact{Path: dir + "/" + r.FileName() + ".go", Content: fsrc, Policy: CreateIfMissing})
 	}
 	for _, t := range svc.Tasks {
 		fg := goFile("handler")
@@ -445,27 +419,12 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 		out = append(out, Artifact{Path: dir + "/" + ir.Snake(t.Name) + ".go", Content: fsrc, Policy: CreateIfMissing})
 	}
 
-	// ⑥ 每个分组的类型文件：Service + New（子包内只生成一次）。
-	groups := map[string]bool{}
-	for _, r := range incoming {
-		gd := r.Dir()
-		if gd == "" || groups[gd] {
-			continue
+	// ⑥ 自写信封 codec 模板：契约声明 [codec] file 时，先在 proto 目录旁边
+	// 铺一份能跑的最小实现（首次生成，之后归业务）。
+	if svc.Codec.Custom != "" {
+		if tpl, ok := customCodecTemplate(p, svc, e.descFor(svc)); ok {
+			out = append(out, Artifact{Path: tpl.Path, Content: tpl.Content, Policy: CreateIfMissing})
 		}
-		groups[gd] = true
-		gg := goFile(ir.Snake(r.Group))
-		gg.L("// Package %s 是 %s 的业务分组。", ir.Snake(r.Group), r.Group)
-		gg.L("//")
-		gg.L("// 每个报文一个文件，方法挂在本类型的 Service 上。")
-		gg.L("type Service struct{}")
-		gg.L("")
-		gg.L("// New 构造分组服务。")
-		gg.L("func New() *Service { return &Service{} }")
-		gsrc, err := gg.Bytes()
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, Artifact{Path: dir + "/" + gd + "/" + gd + ".go", Content: gsrc, Policy: CreateIfMissing})
 	}
 
 	return out, nil
@@ -617,19 +576,19 @@ func durLit(d time.Duration) string {
 }
 
 // handlerMethods 生成一个业务方法的骨架。
-func handlerMethods(recv, typ string, r ir.Route, kind ir.Kind) string {
+func handlerMethods(r ir.Route, kind ir.Kind) string {
 	var b strings.Builder
 	switch kind {
 	case ir.KindHandle:
 		fmt.Fprintf(&b, "// %s 处理 %s（骨架：在此写业务）。\n", r.Name, r.Req)
-		fmt.Fprintf(&b, "func (%s *%s) %s(ctx context.Context, req *pb.%s) (*pb.%s, error) {\n",
-			recv, typ, r.Name, ir.GoIdent(r.Req), ir.GoIdent(r.Resp))
+		fmt.Fprintf(&b, "func (h *Handler) %s(ctx context.Context, req *pb.%s) (*pb.%s, error) {\n",
+			r.Name, ir.GoIdent(r.Req), ir.GoIdent(r.Resp))
 		fmt.Fprintf(&b, "\t_ = ctx\n\t_ = req\n")
 		fmt.Fprintf(&b, "\treturn &pb.%s{}, nil\n}\n\n", ir.GoIdent(r.Resp))
 	case ir.KindNotify:
 		fmt.Fprintf(&b, "// %s 处理 %s（骨架：只收不回）。\n", r.Name, r.Req)
-		fmt.Fprintf(&b, "func (%s *%s) %s(ctx context.Context, req *pb.%s) error {\n",
-			recv, typ, r.Name, ir.GoIdent(r.Req))
+		fmt.Fprintf(&b, "func (h *Handler) %s(ctx context.Context, req *pb.%s) error {\n",
+			r.Name, ir.GoIdent(r.Req))
 		fmt.Fprintf(&b, "\t_ = ctx\n\t_ = req\n\treturn nil\n}\n\n")
 	case ir.KindOnce, ir.KindPeriodic:
 		when := "在连接建立后调用一次"
@@ -637,7 +596,7 @@ func handlerMethods(recv, typ string, r ir.Route, kind ir.Kind) string {
 			when = "按 Timer 的周期调用"
 		}
 		fmt.Fprintf(&b, "// %s 由框架%s（骨架：构造报文并调用 ctx.Session.Send）。\n", r.Name, when)
-		fmt.Fprintf(&b, "func (%s *%s) %s(ctx context.Context) error {\n", recv, typ, r.Name)
+		fmt.Fprintf(&b, "func (h *Handler) %s(ctx context.Context) error {\n", r.Name)
 		fmt.Fprintf(&b, "\t_ = ctx\n\treturn nil\n}\n\n")
 	}
 	return b.String()
@@ -652,11 +611,6 @@ func taskMethod(t ir.LocalTask) string {
 	return b.String()
 }
 
-// setPackage 把生成文件的包名改成子包名。
-func setPackage(src []byte, pkg string) []byte {
-	return []byte(strings.Replace(string(src), "package handler", "package "+pkg, 1))
-}
-
 // emitAPI 生成 services/<svc>/api.go：对外契约。
 func (e SkeletonEmitter) emitAPI(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g := goFile(svc.Name)
@@ -666,11 +620,6 @@ func (e SkeletonEmitter) emitAPI(p *ir.Project, svc ir.Service) ([]byte, error) 
 	if len(public) > 0 {
 		pb = g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
 		g.Use("context")
-		for _, r := range public {
-			if d := r.Dir(); d != "" {
-				g.Use(svc.Pkg(p.Module) + "/handler/" + d)
-			}
-		}
 	}
 
 	g.L("// API 是服务 %s 对外暴露的能力（其他服务经 p.%s 调用）。", svc.Name, ir.GoIdent(svc.Name))
@@ -686,9 +635,6 @@ func (e SkeletonEmitter) emitAPI(p *ir.Project, svc ir.Service) ([]byte, error) 
 
 	for _, r := range public {
 		recv := "a.h"
-		if d := r.Dir(); d != "" {
-			recv = ir.Snake(r.Group) + ".New()"
-		}
 		g.L("")
 		g.L("// %s 由 public 路由生成：无入站连接，身份为空。", r.Name)
 		if r.Unary() {
@@ -703,4 +649,158 @@ func (e SkeletonEmitter) emitAPI(p *ir.Project, svc ir.Service) ([]byte, error) 
 		g.L("}")
 	}
 	return g.Bytes()
+}
+
+// customCodecTemplate 生成自写 codec 的起步实现（CreateIfMissing）。
+//
+// 这是把「信封里除 body 之外的字段」交给业务的唯一入口：
+// command / sourceTerminalId / destinationTerminalId / requestId / sentAtMs
+// 由业务在 Encode 里填、在 Decode 里读，生成器不再插手。
+func customCodecTemplate(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc) (Artifact, bool) {
+	// Project.Root 是工程根；把绝对路径换成工程内的相对路径作为产物路径。
+	rel, err := filepath.Rel(p.Root, svc.Codec.Custom)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return Artifact{}, false
+	}
+	pkg := protoStem(svc.Proto)
+	path := filepath.ToSlash(rel)
+	msg, _ := svc.Codec.Options["msg"].(string)
+	if msg == "" {
+		msg = "Packet"
+	}
+	g := goFile(pkg)
+	pb := g.Use(ProtoPkgModule(p, svc.Proto))
+	sess := g.Use("github.com/lucas-sw/prism/pkg/session")
+	g.Use("google.golang.org/protobuf/proto")
+	g.Use("errors")
+	g.Use("fmt")
+	g.Use("reflect")
+	g.Use("time")
+
+	g.L("// Package %s 是业务自写的信封编解码器。", pkg)
+	g.L("//")
+	g.L("// 契约写 [codec] file 后，生成器只负责转发到这里：")
+	g.L("// command / 终端地址 / 时间戳这些业务字段都在本文件里填。")
+	g.L("// prism gen 不会覆盖本文件。")
+	g.L("")
+	g.L("// EnvelopeCodec 返回本包实现。")
+	g.L("func EnvelopeCodec() %s.EnvelopeCodec { return codec{} }", sess)
+	g.L("")
+	g.L("type codec struct{}")
+	g.L("")
+	g.L("// Decode 把整帧解成 envelope：从这里读出业务字段。")
+	g.L("func (codec) Decode(frame []byte) (%s.Envelope, error) {", sess)
+	g.L("\tpkt := &%s.%s{}", pb, ir.GoIdent(msg))
+	g.L("\tif err := proto.Unmarshal(frame, pkt); err != nil {")
+	g.L("\t\treturn %s.Envelope{}, err", sess)
+	g.L("\t}")
+	g.L("\tenv := %s.Envelope{", sess)
+	g.L("\t\tCmd:    uint32(pkt.GetCommand()),")
+	g.L("\t\tReqID:  uint32(pkt.GetSeq()),")
+	g.L("\t\tRaw:    pkt,")
+	g.L("\t\tBody:   %s.EnvelopeBody{},", sess)
+	g.L("\t}")
+	g.L("\tif m := bodyMessage(pkt); m != nil {")
+	g.L("\t\tenv.Body.Msg = m")
+	g.L("\t\tif raw, err := proto.Marshal(m); err == nil {")
+	g.L("\t\t\tenv.Body.Raw = raw")
+	g.L("\t\t}")
+	g.L("\t}")
+	g.L("\tenv.IsResp = pkt.GetCommand() >= 0x80")
+	g.L("\treturn env, nil")
+	g.L("}")
+	g.L("")
+	g.L("// Encode 把 envelope 编回整帧：从这里填业务字段。")
+	g.L("func (codec) Encode(env %s.Envelope) ([]byte, error) {", sess)
+	g.L("\tpkt := &%s.%s{", pb, ir.GoIdent(msg))
+	g.L("\t\tProtocolVersion: 1,")
+	g.L("\t\tCommand:         %s.OpssCommand(env.Cmd),", pb)
+	g.L("\t\tSeq:             uint64(env.ReqID),")
+	g.L("\t\tSentAtMs:        time.Now().UnixMilli(),")
+	g.L("\t}")
+	g.L("\tif err := setBody(pkt, env); err != nil {")
+	g.L("\t\treturn nil, err")
+	g.L("\t}")
+	g.L("\treturn proto.Marshal(pkt)")
+	g.L("}")
+	g.L("")
+	g.L("// bodyMessage 返回信封里的业务消息；body 未设置时返回 nil。")
+	g.L("func bodyMessage(pkt *%s.%s) proto.Message {", pb, ir.GoIdent(msg))
+	g.L("\tswitch b := pkt.GetBody().(type) {")
+	for _, b := range envelopeBranches(desc, msg) {
+		g.L("\tcase *%s.%s_%s:", pb, ir.GoIdent(msg), ir.GoIdent(b.field))
+		g.L("\t\treturn b.%s", ir.GoIdent(b.field))
+	}
+	g.L("\t}")
+	g.L("\treturn nil")
+	g.L("}")
+	g.L("")
+	g.L("// setBody 把 envelope 携带的业务消息写回 oneof。")
+	g.L("func setBody(pkt *%s.%s, env %s.Envelope) error {", pb, ir.GoIdent(msg), sess)
+	g.L("\tif env.Body.Msg == nil {")
+	g.L("\t\tif len(env.Body.Raw) == 0 {")
+	g.L("\t\t\treturn nil")
+	g.L("\t\t}")
+	g.L("\t\treturn errors.New(\"envelope: empty body\")")
+	g.L("\t}")
+	g.L("\tswitch m := env.Body.Msg.(type) {")
+	for _, b := range envelopeBranches(desc, msg) {
+		g.L("\tcase *%s.%s:", pb, ir.GoIdent(b.msg))
+		g.L("\t\tpkt.Body = &%s.%s_%s{%s: m}", pb, ir.GoIdent(msg), ir.GoIdent(b.field), ir.GoIdent(b.field))
+	}
+	g.L("\tdefault:")
+	g.L("\t\treturn errors.New(\"envelope: unsupported body \" + typeOf(m))")
+	g.L("\t}")
+	g.L("\treturn nil")
+	g.L("}")
+	g.L("")
+	g.L("// typeOf 返回载荷类型名，用于错误信息。")
+	g.L("func typeOf(v any) string {")
+	g.L("\tif v == nil {")
+	g.L("\t\treturn \"<nil>\"")
+	g.L("\t}")
+	g.L("\treturn fmt.Sprint(reflect.TypeOf(v))")
+	g.L("}")
+	g.L("")
+	g.L("// BuildReply 以请求为模板构造应答：交换源/目的终端地址。")
+	g.L("func (codec) BuildReply(req %s.Envelope, payload []byte) %s.Envelope {", sess, sess)
+	g.L("\treply := req")
+	g.L("\treply.IsResp = true")
+	g.L("\treply.Body = %s.EnvelopeBody{Raw: payload}", sess)
+	g.L("\treturn reply")
+	g.L("}")
+
+	src, err := g.Bytes()
+	if err != nil {
+		return Artifact{}, false
+	}
+	return Artifact{Path: path, Content: src, Policy: CreateIfMissing}, true
+}
+
+// branchField 是信封 oneof 的一个分支。
+type branchField struct {
+	msg   string
+	field string
+}
+
+// envelopeBranches 按 oneof 声明顺序返回分支（消息名 + 字段名）。
+func envelopeBranches(desc *codec.ProtoDesc, envelope string) []branchField {
+	if desc == nil {
+		return nil
+	}
+	m, ok := desc.Messages[envelope]
+	if !ok {
+		return nil
+	}
+	var out []branchField
+	for _, fields := range m.Oneofs {
+		for _, name := range fields {
+			f, ok := m.Field(name)
+			if !ok || f.TypeName == "" {
+				continue
+			}
+			out = append(out, branchField{msg: codec.TrimPkg(f.TypeName, desc.Package), field: f.Name})
+		}
+	}
+	return out
 }
