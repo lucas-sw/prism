@@ -180,6 +180,16 @@ func normalize(raw *RawService) (Service, error) {
 	if len(svc.Routes) == 0 {
 		return Service{}, fmt.Errorf("[ir:route] %s: 没有任何 [[route]]", rel(raw.Source))
 	}
+	if err := resolveKinds(raw.Source, &svc); err != nil {
+		return Service{}, err
+	}
+	for i, t := range raw.Tasks {
+		task, err := normalizeTask(raw.Source, i, t)
+		if err != nil {
+			return Service{}, err
+		}
+		svc.Tasks = append(svc.Tasks, task)
+	}
 	if err := checkRoutes(raw.Source, svc); err != nil {
 		return Service{}, err
 	}
@@ -206,6 +216,7 @@ func normalizeRoute(path string, i int, raw RawRoute) (Route, error) {
 		BindMethod: raw.BindMethod,
 		Public:     raw.Public,
 		Group:      strings.TrimSuffix(strings.TrimSpace(raw.Group), "/"),
+		Kind:       Kind(strings.TrimSpace(raw.Kind)),
 	}
 	// 方法名与报文名严格 1:1：LoginReq → Login，不接受自定义。
 	r.Name = methodName(raw.Req)
@@ -244,6 +255,15 @@ func normalizeRoute(path string, i int, raw RawRoute) (Route, error) {
 			r.Trigger.Interval = d
 		}
 	}
+	if raw.Interval != "" {
+		d, err := time.ParseDuration(raw.Interval)
+		if err != nil || d <= 0 {
+			return Route{}, fmt.Errorf("[ir:route] %s: 第 %d 条 interval = %q 非法 -> Hint: 如 \"10s\"", rel(path), i+1, raw.Interval)
+		}
+		r.Interval = d
+	}
+	r.IntervalFrom = strings.TrimSpace(raw.IntervalFrom)
+
 	if r.Bind != "" && from != RoleClient {
 		return Route{}, fmt.Errorf("[ir:route] %s: 第 %d 条声明了 bind 但 from = %q -> Hint: 登录绑定只能由 client 发起", rel(path), i+1, raw.From)
 	}
@@ -284,48 +304,125 @@ func checkRoutes(path string, svc Service) error {
 		}
 	}
 
-	// 模型 × 属性矩阵：不同业务模型可选的键不同，配错立刻报错。
-	for i, r := range svc.Routes {
-		if err := checkModelOptions(path, i, r, svc.Role); err != nil {
+	// 本地任务不能和路由方法重名：两者都会生成同名方法。
+	for _, t := range svc.Tasks {
+		if seenName[t.Name] {
+			return fmt.Errorf("[ir:task] %s: 任务名 %q 与已有路由方法重名", rel(path), t.Name)
+		}
+		seenName[t.Name] = true
+	}
+	return nil
+}
+
+// checkModelOptions 按处理器形态校验可选属性。
+//
+//	kind       方向      resp   interval  interval_from  bind
+//	handle     入站       ✓       ✗          ✗            ✓
+//	notify     入站       ✗       ✗          ✗            ✓
+//	once       出站      任意     ✗          ✗            ✓
+//	periodic   出站      任意     ✓          ✓(需 resp)    ✓
+func checkModelOptions(path string, i int, r Route, role Role) error {
+	where := fmt.Sprintf("[ir:route] %s: 第 %d 条(%s)", rel(path), i+1, r.Name)
+	incoming := r.Incoming(role)
+
+	switch r.Kind {
+	case KindHandle:
+		if !incoming {
+			return fmt.Errorf("%s: kind = handle 只能写在本端接收的路由上 -> Hint: handle 表示「收到报文并回包」", where)
+		}
+		if r.Resp == "" {
+			return fmt.Errorf("%s: kind = handle 需要 resp -> Hint: 只收不回请用 kind = notify", where)
+		}
+	case KindNotify:
+		if !incoming {
+			return fmt.Errorf("%s: kind = notify 只能写在本端接收的路由上", where)
+		}
+		if r.Resp != "" {
+			return fmt.Errorf("%s: kind = notify 不能声明 resp -> Hint: 要回包请用 kind = handle", where)
+		}
+	case KindOnce, KindPeriodic:
+		if incoming {
+			return fmt.Errorf("%s: kind = %s 只能写在本端发起的路由上 -> Hint: 接收端由对端报文驱动", where, r.Kind)
+		}
+		if r.Kind == KindPeriodic && r.Interval <= 0 {
+			return fmt.Errorf("%s: kind = periodic 需要 interval -> Hint: interval = \"4s\"", where)
+		}
+		if r.Kind == KindOnce && r.Interval > 0 {
+			return fmt.Errorf("%s: kind = once 不能声明 interval -> Hint: 周期发送请用 kind = periodic", where)
+		}
+	default:
+		return fmt.Errorf("%s: 未知 kind %q -> Hint: handle / notify / once / periodic", where, r.Kind)
+	}
+
+	if r.IntervalFrom != "" {
+		if role != RoleClient {
+			return fmt.Errorf("%s: interval_from 只能用在客户端 -> Hint: 服务端的周期任务不归属于单台设备", where)
+		}
+		if r.Kind != KindPeriodic {
+			return fmt.Errorf("%s: interval_from 只能用于 kind = periodic", where)
+		}
+		if r.Resp == "" {
+			return fmt.Errorf("%s: interval_from 需要应答报文（resp）才能读取新周期", where)
+		}
+	}
+	if r.Public && !incoming {
+		return fmt.Errorf("%s: public 只能标在本端接收的路由上", where)
+	}
+	if r.Resp == "" && r.HasResp {
+		return fmt.Errorf("%s: 声明了 resp_cmd 却没有 resp -> Hint: 单向通知不放回包", where)
+	}
+	return nil
+}
+
+// resolveKinds 为未写 kind 的路由补默认值，并统一校验。
+//
+// 兼容旧契约：没有 kind 时按方向与 resp 推导；
+// 旧写法 [route.trigger] 里的 interval / login_after 也映射成 kind。
+func resolveKinds(path string, svc *Service) error {
+	for i := range svc.Routes {
+		r := &svc.Routes[i]
+		if r.Trigger.Enabled() && r.Incoming(svc.Role) {
+			return fmt.Errorf("[ir:route] %s: 第 %d 条(%s) 由对端发起，trigger 永远不会触发 -> Hint: 发送时机只能写在本端发起的路由上",
+				rel(path), i+1, r.Name)
+		}
+		if r.Kind == KindNone {
+			switch {
+			case r.Outgoing(svc.Role) && r.Interval > 0:
+				r.Kind = KindPeriodic
+			case r.Outgoing(svc.Role) && r.Trigger.Interval > 0:
+				r.Kind, r.Interval = KindPeriodic, r.Trigger.Interval
+			case r.Outgoing(svc.Role) && r.Trigger.LoginAfter > 0:
+				r.Kind = KindOnce
+			case r.Incoming(svc.Role) && r.Resp != "":
+				r.Kind = KindHandle
+			case r.Incoming(svc.Role):
+				r.Kind = KindNotify
+			}
+		}
+		if r.Kind == KindNone {
+			continue // 本端发起但没声明 kind：保持旧行为，不生成方法
+		}
+		if err := checkModelOptions(path, i, *r, svc.Role); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// checkModelOptions 按业务模型校验可选属性。
-//
-// 业务模型由「谁发起」× 「要不要回」决定，属性可用性如下：
-//
-//	模型         req  req_cmd  resp  resp_cmd  trigger  bind
-//	send-recv     ✓     ✓       ✓      ✓          ✓      ✓
-//	send-only     ✓     ✓       ✗      ✗          ✓      ✓
-//	recv-send     ✓     ✓       ✓      ✓          ✗      ✓
-//	recv-only     ✓     ✓       ✗      ✗          ✗      ✓
-//
-// 说明：
-//   - trigger（login_after / interval）只对「本端发起」有意义，接收端挂了永远不会触发；
-//   - bind 两端都用（发送端据此把运行时身份写进该字段、接收端按它登记）。
-func checkModelOptions(path string, i int, r Route, role Role) error {
-	m := r.Model(role)
-	where := fmt.Sprintf("[ir:route] %s: 第 %d 条(%s) 是 %s", rel(path), i+1, r.Name, m)
-
-	if r.Trigger.Enabled() && m != ModelSendRecv && m != ModelSendOnly {
-		return fmt.Errorf("%s，但 trigger 只能挂在发起端（send-recv / send-only）"+
-			" -> Hint: 接收端不会主动发送；发送时机请写在发起端的契约里", where)
+// normalizeTask 归一化一条本地周期任务。
+func normalizeTask(path string, i int, raw taskRaw) (LocalTask, error) {
+	name := strings.TrimSpace(raw.Name)
+	if name == "" {
+		return LocalTask{}, fmt.Errorf("[ir:task] %s: 第 %d 条缺少 name", rel(path), i+1)
 	}
-	if r.Trigger.Enabled() && r.From != role {
-		return fmt.Errorf("%s，由 %s 发起而本端角色是 %s -> Hint: trigger 必须写在本端发起的路由上",
-			where, r.From, role)
+	if !isIdent(name) {
+		return LocalTask{}, fmt.Errorf("[ir:task] %s: 第 %d 条 name = %q 不是合法 Go 标识符 -> Hint: 用 CleanCache 这类驼峰名", rel(path), i+1, name)
 	}
-	if r.Public && r.From == role {
-		return fmt.Errorf("%s，但 public 只能标在本端接收的路由上"+
-			" -> Hint: public 表示「其他服务可调用我的业务」，发起端路由没有可调用的处理方法", where)
+	d, err := time.ParseDuration(strings.TrimSpace(raw.Interval))
+	if err != nil || d <= 0 {
+		return LocalTask{}, fmt.Errorf("[ir:task] %s: 第 %d 条 interval 非法 -> Hint: 如 \"10m\"", rel(path), i+1)
 	}
-	if r.Resp == "" && r.HasResp {
-		return fmt.Errorf("%s，声明了 resp_cmd 却没有 resp -> Hint: 单向通知不放回包", where)
-	}
-	return nil
+	return LocalTask{Name: name, Interval: d}, nil
 }
 
 // methodName 由报文名推导方法名：去掉 Req 后缀，其余原样。

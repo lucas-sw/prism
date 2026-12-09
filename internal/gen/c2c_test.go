@@ -209,23 +209,44 @@ func hasOut(s string, want ...string) bool {
 //
 // 生成器是「一个报文一个文件」，这里统一写进 _test_impl.go：
 // 先把生成出来的骨架文件删掉，避免同名方法重复声明。
-func writeMethods(t *testing.T, root, module, svc, file string, methods string) {
+func writeMethods(t *testing.T, root, module, svc, file string, methods string, extraImports ...string) {
 	t.Helper()
 	dir := filepath.Join(root, "services", svc, "handler")
 	for _, name := range []string{"login.go", "ping.go", "kick.go", "notify.go"} {
 		_ = os.Remove(filepath.Join(dir, name))
 	}
+	var imps string
+	if strings.Contains(methods, "fmt.") {
+		imps += "\t\"fmt\"\n"
+	}
+	for _, im := range extraImports {
+		imps += "\t\"" + im + "\"\n"
+	}
 	writeFile(t, filepath.Join(dir, file), `package handler
 
 import (
-	"fmt"
-
 	pb "`+module+`/gen/pb/echo"
 	"`+module+`/services/`+svc+`/reqctx"
-)
+`+imps+`)
 
 `+methods)
 }
+
+// pingSendMethod 是客户端的周期发送实现：业务自己构造报文并 Send。
+const pingSendMethod = `// Ping 周期发送请求（客户端）。
+func (h *Handler) Ping(ctx *reqctx.ReqCtx) error {
+	var ans pb.PingAns
+	return ctx.Session.Send(pb.CmdPing, &pb.PingReq{Msg: "echo: ping@" + time.Now().Format("15:04:05")}, &ans)
+}
+`
+
+// pingSendPongMethod 是应答为 Pong 的变体。
+const pingSendPongMethod = `// Ping 周期发送请求（客户端）。
+func (h *Handler) Ping(ctx *reqctx.ReqCtx) error {
+	var ans pb.Pong
+	return ctx.Session.Send(pb.CmdPing, &pb.PingReq{Msg: "echo: ping@" + time.Now().Format("15:04:05")}, &ans)
+}
+`
 
 // pingEchoMethod 回显请求载荷。
 const pingEchoMethod = `// Ping 回显请求载荷（并打一行日志，供验收断言）。
@@ -295,6 +316,7 @@ interval = "500ms"
 	}))
 	prepare(t, root, "example.com/c2c16")
 	writeMethods(t, root, "example.com/c2c16", "echo_server", "impl_biz.go", loginEmptyMethod+pingEchoMethod)
+	writeMethods(t, root, "example.com/c2c16", "echo_client", "impl_send.go", pingSendMethod, "time")
 
 	// R5 运行时守卫：interval=500ms，必须真的调度多次。
 	// 只断言「有一次应答」会放过「任务注册了但从不调度」。
@@ -345,6 +367,7 @@ interval = "1s"
 	}))
 	prepare(t, root, "example.com/c2c32")
 	writeMethods(t, root, "example.com/c2c32", "echo_server", "impl_biz.go", pingEchoMethod)
+	writeMethods(t, root, "example.com/c2c32", "echo_client", "impl_send.go", pingSendMethod, "time")
 	runUntil(t, root, 20*time.Second, "cmd32 双端收发跑通", func(out string) bool {
 		return hasOut(out, "echo: ping@")
 	})
@@ -402,6 +425,7 @@ interval = "1s"
 	}))
 	prepare(t, root, "example.com/c2cenv")
 	writeMethods(t, root, "example.com/c2cenv", "echo_server", "impl_biz.go", pingEchoMethod)
+	writeMethods(t, root, "example.com/c2cenv", "echo_client", "impl_send.go", pingSendMethod, "time")
 	runUntil(t, root, 20*time.Second, "envelope 双端收发跑通", func(out string) bool {
 		return hasOut(out, "echo: ping@")
 	})
@@ -617,6 +641,8 @@ interval = "1s"
 	}))
 	prepare(t, root, "example.com/c2cbool")
 
+	writeMethods(t, root, "example.com/c2cbool", "echo_client", "impl_send.go", pingSendPongMethod, "time")
+
 	// 业务返回「带失败标记的应答 + 错误」：ok=false 编码为 0 字节。
 	_ = os.Remove(filepath.Join(root, "services/echo_server/handler/ping.go"))
 	writeFile(t, filepath.Join(root, "services/echo_server/handler/ping_impl.go"), `package handler
@@ -683,8 +709,10 @@ resp_cmd = 0x81
 interval = "500ms"
 `,
 	}))
-	// 不覆盖 logic.go：直接用生成的默认空实现。
 	prepare(t, root, "example.com/c2cdef")
+
+	// 服务端保持生成的默认实现；客户端补一份真实发送（骨架不再自动发包）。
+	writeMethods(t, root, "example.com/c2cdef", "echo_client", "impl_send.go", pingSendMethod, "time")
 
 	out := runUntil(t, root, 20*time.Second, "默认实现回包至少 2 次", func(out string) bool {
 		return strings.Contains(out, `"outcome":"ok"`) &&

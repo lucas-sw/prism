@@ -123,7 +123,7 @@ func TestUnarySignature(t *testing.T) {
 	skel := emit(t, emitter.SkeletonEmitter{Descs: descs}, p)
 	handlers := skel["services/echo_server/handler/z_handler.go"]
 	assertParses(t, "z_handler.go", handlers)
-	if !strings.Contains(handlers, "h.Kick(ctx, m.(*pb.KickReq))") {
+	if !strings.Contains(handlers, "h.Kick(reqctx.New(c, h.deps), m.(*pb.KickReq))") {
 		t.Fatalf("单向应直接返回 error:\n%s", handlers)
 	}
 	if strings.Contains(handlers, "*pb.KickAns") {
@@ -158,7 +158,7 @@ func TestBootHasDispatch(t *testing.T) {
 	p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{s}, Protos: []string{"/p/echo.proto"}}
 	skel := emit(t, emitter.SkeletonEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
 	h := skel["services/echo_server/handler/z_handler.go"]
-	for _, want := range []string{"interaction.NewHandlers", "Cmd: pb.CmdPing", "New: func() proto.Message { return &pb.PingReq{} }", "h.Ping(ctx, m.(*pb.PingReq))"} {
+	for _, want := range []string{"interaction.NewHandlers", "Cmd: pb.CmdPing", "New: func() proto.Message { return &pb.PingReq{} }", "h.Ping(reqctx.New(c, h.deps), m.(*pb.PingReq))"} {
 		if !strings.Contains(h, want) {
 			t.Fatalf("z_handler.go 缺少 %q:\n%s", want, h)
 		}
@@ -192,20 +192,21 @@ func TestBindGlue(t *testing.T) {
 func TestIntervalOnlyOnInitiator(t *testing.T) {
 	cli := svc(ir.RoleClient, "cmd16")
 	r := route("Ping", ir.RoleClient, false, 0x01, 0x81)
-	r.Trigger.Interval = 2 * time.Second
+	r.Kind = ir.KindPeriodic
+	r.Interval = 2 * time.Second
 	cli.Routes = []ir.Route{r}
 
 	srv := svc(ir.RoleServer, "cmd16")
 	srv.Routes = []ir.Route{route("Ping", ir.RoleClient, false, 0x01, 0x81)}
 
 	p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{cli, srv}, Protos: []string{"/p/echo.proto"}}
-	boot := emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
+	skel := emit(t, emitter.SkeletonEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
 
-	// 装配已收敛到 interaction.NewTasks：生成物只声明 TaskSpec 表。
-	if !strings.Contains(boot["gen/boot/echo_client/run.go"], "interaction.NewTasks") {
+	// 任务声明收敛到 z_tasks.go：只有发起端有周期任务。
+	if !strings.Contains(skel["services/echo_client/handler/z_tasks.go"], "NewTask(TaskPing") {
 		t.Fatal("发起端应生成周期任务")
 	}
-	if strings.Contains(boot["gen/boot/echo_server/run.go"], "NewTasks") {
+	if strings.Contains(skel["services/echo_server/handler/z_tasks.go"], "NewTask(") {
 		t.Fatal("接收端不应生成周期任务")
 	}
 }
@@ -273,6 +274,7 @@ func TestCreateIfMissingPolicy(t *testing.T) {
 		// 纯生成物（无用户内容）：每次覆盖，保证路由/身份方法能推给已有工程。
 		// handler.go 例外：它是业务自己的类型，可以加字段，只首次生成。
 		generated := strings.HasSuffix(f.Path, "/handler/z_handler.go") ||
+			strings.HasSuffix(f.Path, "/handler/z_tasks.go") ||
 			strings.HasSuffix(f.Path, "/reqctx/reqctx.go")
 		if generated {
 			if f.Policy != emitter.Overwrite {
@@ -353,9 +355,9 @@ func TestPublicAPI(t *testing.T) {
 	assertParses(t, "api.go", api)
 	for _, want := range []string{
 		"func (a *API) Ping(ctx context.Context, req *pb.PingReq) (*pb.PingAns, error)",
-		"a.h.Ping(reqctx.NewBackground(ctx, a.h.Store), req)",
+		"a.h.Ping(reqctx.NewBackground(ctx, a.h.Deps()), req)",
 		// 分组路由的方法挂在子包 Service 上
-		"order.New(a.h.Store).Order(",
+		"order.New().Order(",
 	} {
 		if !strings.Contains(api, want) {
 			t.Fatalf("api.go 缺少 %q:\n%s", want, api)
@@ -415,5 +417,91 @@ func TestProjectReadme(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Fatalf("README 缺少 %q", want)
 		}
+	}
+}
+
+// TestKindsGenerateBusinessShapes 锁定四种 kind 的生成结果。
+func TestKindsGenerateBusinessShapes(t *testing.T) {
+	cli := svc(ir.RoleClient, "cmd16")
+	cli.Routes = []ir.Route{
+		{Name: "Login", From: ir.RoleClient, Req: "LoginReq", Resp: "LoginAns", Kind: ir.KindOnce, Cmd: 0x01, HasCmd: true, RespCmd: 0x81, HasResp: true},
+		{Name: "Ping", From: ir.RoleClient, Req: "PingReq", Resp: "PingAns", Kind: ir.KindPeriodic, Interval: 4 * time.Second, Cmd: 0x02, HasCmd: true, RespCmd: 0x82, HasResp: true},
+	}
+	cli.Tasks = []ir.LocalTask{{Name: "CleanCache", Interval: 10 * time.Minute}}
+
+	srv := svc(ir.RoleServer, "cmd16")
+	srv.Routes = []ir.Route{
+		{Name: "Login", From: ir.RoleClient, Req: "LoginReq", Resp: "LoginAns", Kind: ir.KindHandle, Cmd: 0x01, HasCmd: true, RespCmd: 0x81, HasResp: true},
+		{Name: "Kick", From: ir.RoleClient, Req: "KickReq", Kind: ir.KindNotify, Cmd: 0x03, HasCmd: true},
+	}
+
+	p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{cli, srv}, Protos: []string{"/p/echo.proto"}}
+	files := emit(t, emitter.SkeletonEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
+
+	want := map[string]string{
+		"services/echo_client/handler/login.go":       "func (h *Handler) Login(ctx *reqctx.ReqCtx) error",
+		"services/echo_client/handler/ping.go":        "func (h *Handler) Ping(ctx *reqctx.ReqCtx) error",
+		"services/echo_client/handler/clean_cache.go": "func (h *Handler) CleanCache(ctx *reqctx.ReqCtx) error",
+		"services/echo_server/handler/login.go":       "func (h *Handler) Login(ctx *reqctx.ReqCtx, req *pb.LoginReq) (*pb.LoginAns, error)",
+		"services/echo_server/handler/kick.go":        "func (h *Handler) Kick(ctx *reqctx.ReqCtx, req *pb.KickReq) error",
+		"services/echo_client/handler/z_tasks.go":     "NewTask(TaskPing",
+		"services/echo_client/handler/timer.go":       "case TaskPing:",
+		"services/echo_client/reqctx/reqctx.go":       "type Deps struct",
+		"services/echo_server/reqctx/reqctx.go":       "func (s *Session) Send(clientID string, cmd uint32",
+	}
+	for path, want := range want {
+		src, ok := files[path]
+		if !ok {
+			t.Fatalf("缺少 %s", path)
+		}
+		assertParses(t, path, src)
+		if !strings.Contains(src, want) {
+			t.Fatalf("%s 缺少 %q:\n%s", path, want, src)
+		}
+	}
+
+	// 钩子与 injection 通道必须彻底消失。
+	for _, f := range []string{"on_login.go", "on_start.go", "on_reply.go", "wire.go"} {
+		if _, ok := files["services/echo_client/handler/"+f]; ok {
+			t.Fatalf("钩子文件 %s 不应再生成", f)
+		}
+	}
+	for path := range files {
+		if strings.Contains(path, "/handler/internal/") {
+			t.Fatalf("internal 自起子服务骨架不应再生成：%s", path)
+		}
+	}
+}
+
+// TestLoginFailureRetries 锁定「首次登录失败」的处理：有重连就交给重连循环，
+// 没有重连则直接失败退出。
+func TestLoginFailureRetries(t *testing.T) {
+	base := func(reconnect time.Duration) ir.Service {
+		s := svc(ir.RoleClient, "cmd16")
+		s.Reconnect = reconnect
+		s.Routes = []ir.Route{
+			{Name: "Login", From: ir.RoleClient, Req: "LoginReq", Resp: "LoginAns", Kind: ir.KindOnce, Cmd: 0x01, HasCmd: true, RespCmd: 0x81, HasResp: true},
+		}
+		return s
+	}
+	p := &ir.Project{Module: "example.com/demo", Protos: []string{"/p/echo.proto"}}
+
+	withRetry := base(2 * time.Second)
+	p.Services = []ir.Service{withRetry}
+	boot := emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
+	run := boot["gen/boot/echo_client/run.go"]
+	if !strings.Contains(run, "login failed, wait for reconnect") || !strings.Contains(run, "rt.Invalidate(ctx)") {
+		t.Fatalf("有 reconnect 时登录失败应交给重连循环：\n%s", run)
+	}
+
+	noRetry := base(0)
+	p.Services = []ir.Service{noRetry}
+	boot = emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
+	run = boot["gen/boot/echo_client/run.go"]
+	if strings.Contains(run, "login failed, wait for reconnect") {
+		t.Fatalf("没有 reconnect 时不应静默重试：\n%s", run)
+	}
+	if !strings.Contains(run, `run once tasks echo_client`) {
+		t.Fatalf("没有 reconnect 时登录失败应直接报错：\n%s", run)
 	}
 }

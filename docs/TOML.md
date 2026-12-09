@@ -104,7 +104,9 @@ msg  = "Packet"          # envelope 必填：带 oneof 的信封消息名
 | `bind_method` | string | `To` + 字段名 | 覆盖 reqctx 上的身份方法名 |
 | `group` | string | 空 | 业务分组：方法落在 `handler/<group>/<方法名>.go`；不写则平铺 |
 | `public` | bool | `false` | 生成对外 API，其他服务经 `p.<Svc>` 调用；**只能标在接收端** |
-| `trigger` | table | 空 | 发送时机，仅发起端可用，见下 |
+| `kind` | string | 按方向推导 | 处理器形态：`handle` / `notify` / `once` / `periodic` |
+| `interval` | duration | 空 | `kind = "periodic"` 的默认周期 |
+| `interval_from` | string | 空 | 应答消息里可覆盖周期的字段名（秒） |
 
 细节：
 
@@ -112,36 +114,71 @@ msg  = "Packet"          # envelope 必填：带 oneof 的信封消息名
   与报文严格 1:1，**不再有 `name` 键**。
 - **`bind`**：收到该请求时，把消息里的这个字段当作连接身份注册进去。
   `bind = "device_mac"` → 生成 `ctx.ToDeviceMac()`；服务端用
-  `ctx.To("dev-1").Send(...)` 定向推送。
+  `ctx.Session.Send("dev-1", cmd, req, ans)` 定向推送。
 - **`bind_method`**：只想改方法名、不改绑定字段时用，例如
   `bind = "devicemac"` + `bind_method = "ToDeviceMac"`。
-- **`trigger`**：子表，两个键可叠加——
+- **`kind`**：决定生成哪种业务方法——
 
-  | 键 | 含义 |
-  |---|---|
-  | `login_after` | 登录成功后延迟多久发第一包；**每次登录/重连都重新计时** |
-  | `interval` | 之后每多久发一次；不写表示只发一次 |
+  | kind | 方向 | 生成的方法 | 驱动 |
+  |---|---|---|---|
+  | `handle` | 对端发起 + 有 `resp` | `(ctx, req) (*pb.Ans, error)` | 收到报文 |
+  | `notify` | 对端发起 + 无 `resp` | `(ctx, req) error` | 收到报文 |
+  | `once` | 本端发起 | `(ctx) error` | 连接建立后一次 |
+  | `periodic` | 本端发起 | `(ctx) error` | 按 `Timer` 周期 |
+
+  不写时按方向推导：接收端有 `resp` 即 `handle`，否则 `notify`；
+  发起端不写则**不生成方法**（保持旧契约兼容）。
+
+- **`interval` / `interval_from`**：仅 `periodic` 使用。`interval` 填进生成的
+  `Timer()`；`interval_from` 指向应答消息里的字段，框架在每次应答后自动
+  `SetTimer`，业务无需处理。
 
   ```toml
-  [route.trigger]
-  login_after = "5s"
-  interval    = "30s"
+  [[route]]
+  from          = "client"
+  req           = "PingReq"
+  resp          = "PingAns"
+  kind          = "periodic"
+  interval      = "4s"
+  interval_from = "interval"   # PingAns.interval（秒）
   ```
 
-  写在接收端永远不会触发，生成期直接报错。
+- **旧写法 `[route.trigger]`** 仍然可用：`interval` 等价于
+  `kind = "periodic"`，`login_after` 等价于 `kind = "once"`（登录延迟不再单独配置，
+  一次性任务天然在登录成功后才跑）。写在接收端会直接报错。
 
-## 6. 四种业务模型 × 可用键
+## 6. 五种处理器形态 × 生成物
 
-模型由「谁发起」×「要不要回」决定：
+| 形态 | 触发条件（本端视角） | 业务方法 | 资源入口 |
+|---|---|---|---|
+| `handle` | `from` = 对端 + 有 `resp` | `(ctx, req) (*pb.Ans, error)` | `ctx.Cache` / `ctx.DB` / `ctx.Session` |
+| `notify` | `from` = 对端 + 无 `resp` | `(ctx, req) error` | 同上 |
+| `once` | `from` = 本端 + `kind = "once"` | `(ctx) error` | 同上 |
+| `periodic` | `from` = 本端 + `kind = "periodic"` | `(ctx) error` + `Timer(task)` | 同上 |
+| 本地任务 | `[[task]]` | `(ctx) error` + `Timer(task)` | 同上 |
 
-| 模型 | 触发条件（本端视角） | `resp` | `trigger` | handler 签名 |
-|---|---|---|---|---|
-| `send-recv` | `from` = 本端 + 有 `resp` | 有 | ✓ | 无（结果走 `OnReply`） |
-| `send-only` | `from` = 本端 + 无 `resp` | 无 | ✓ | 无（结果走 `OnReply`） |
-| `recv-send` | `from` = 对端 + 有 `resp` | 有 | ✗ | `(ctx, req) (*pb.Ans, error)` |
-| `recv-only` | `from` = 对端 + 无 `resp` | 无 | ✗ | `(ctx, req) error` |
+所有业务方法的第一个参数都是 `*reqctx.ReqCtx`，它实现了 `context.Context`：
 
-`bind` 两端都能用：发送端据此写入运行时身份，接收端据此登记。
+```go
+ctx.Cmd / ctx.Req      // 本次入站报文（周期任务里为空）
+ctx.Session.Send(...)  // 发请求并等应答
+ctx.Session.SendNoReply(...)
+ctx.Cache / ctx.DB     // 服务级资源，未启用时为 nil
+ctx.Done() / ctx.Err() // 标准 context
+ctx.SetTimer(task, d)  // 运行期改周期
+```
+
+## 7. `[[task]]`：本地周期任务
+
+不绑报文、只吃上下文的周期任务：
+
+```toml
+[[task]]
+name     = "CleanCache"     # 生成 handler/clean_cache.go 与 TaskCleanCache 常量
+interval = "10m"
+```
+
+任务名必须合法且不能与路由方法重名；`Timer()` 里的默认值同样来自这里。
 
 ## 7. 校验规则速查
 
@@ -158,7 +195,12 @@ msg  = "Packet"          # envelope 必填：带 oneof 的信封消息名
 | `第 N 条缺少 req` | 没写 `req` |
 | `请求消息重复` / `方法名重复` / `命令号重复` | 同一服务内冲突 |
 | `声明了 resp_cmd 但省略了 resp` | 单向通知写了回包命令号 |
-| `trigger 只能挂在发起端` | 定时路由写在了接收端 |
+| `kind = handle 需要 resp` | handle 路由没写应答 |
+| `kind = notify 不能声明 resp` | notify 路由写了应答 |
+| `kind = periodic 需要 interval` | 周期路由没写 interval |
+| `kind = once 不能声明 interval` | 一次性路由写了 interval |
+| `未知 kind` | kind 不是四种取值之一 |
+| `trigger 永远不会触发` | 发送时机写在了接收端 |
 | `声明了 bind 但 from = ...` | 绑定路由不是客户端发起 |
 | `未知编解码器` | `codec` 不是 cmd16 / cmd32 / envelope |
 | `超出 2 字节上限` | `cmd32` 下命令号 > `0xFFFF` |
@@ -221,11 +263,10 @@ public   = true                  # 生成 api.go，其他服务可经 p.DeviceSe
 
 [[route]]
 from     = "server"
-req      = "PushNotify"          # 本端发起、不回：send-only
+req      = "PushNotify"          # 本端发起、不回
 req_cmd  = 0x03
-
-[route.trigger]
-interval    = "30s"              # 每 30 秒推一次
+kind     = "periodic"
+interval = "30s"                 # 每 30 秒推一次
 ```
 
 `proto/device/device.client.toml`：
@@ -253,10 +294,8 @@ req      = "ReportReq"
 resp     = "ReportAns"
 req_cmd  = 0x02
 resp_cmd = 0x82
-
-[route.trigger]
-login_after = "5s"               # 登录后 5s 首包
-interval    = "10s"              # 之后每 10 秒一次
+kind     = "periodic"
+interval = "10s"                 # 登录成功后每 10 秒一次
 ```
 
 同一份 `.proto`，两端各写一份 TOML。**两端的命令号必须自己对齐**：框架按各自

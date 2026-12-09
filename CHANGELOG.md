@@ -5,6 +5,36 @@
 
 ## [Unreleased]
 
+### 生成器：业务层按处理器形态生成，资源只走 reqctx
+
+契约新增 `kind`（`handle` / `notify` / `once` / `periodic`）、`interval`、
+`interval_from`，以及不绑报文的 `[[task]]`。`prism gen` 据此生成五种业务形态：
+
+- `handle`：`(ctx, req) (*pb.Ans, error)`
+- `notify`：`(ctx, req) error`
+- `once`：`(ctx) error`，连接建立后调用一次
+- `periodic`：`(ctx) error` + `Timer(task) time.Duration`
+- `[[task]]`：本地周期任务，同样由 `Timer(task)` 给默认周期
+
+业务侧只认 `*reqctx.ReqCtx`：
+
+- `Deps` 承载 `Egress` / `Conn` / `Clients` / `Cache` / `DB`，由 `gen/boot` 装配；
+- `Session.Send(cmd, req, ans)` / `SendNoReply(cmd, req)`；服务端首参为 `clientID`；
+- `ReqCtx` 同时实现 `context.Context`，`ctx.Done()`/`ctx.Err()` 可直接用；
+- `ctx.SetTimer(task, d)` 运行期改周期，`d <= 0` 恢复 `Timer` 默认值。
+
+删除装配器向业务的反向注入与全部生命周期钩子：
+
+- 移除 `Handler.Store`、`To`/`Lookup`、`SetTo`/`SetLookup`、`NewWith(rt)`、`wire.go`；
+- 移除 `on_start` / `on_stop` / `on_login` / `on_offline` / `on_reply` 五个钩子；
+- 移除 `handler/internal/` 自起子服务骨架（长任务直接在方法里用 `ctx` 起 goroutine）；
+- `gen/boot` 不再把 `Outbound` 注入 `OnLogin`，登录只是一次性任务。
+
+生成物调整：新增 `handler/z_tasks.go`（任务名常量 + `Once()` / `Tasks()`）与
+`handler/timer.go`（默认周期，首次生成后归业务）；`handler.go` 只保留
+`Handler` 结构体与 `New(Deps)`。
+
+
 ### pkg：并发与网络缺陷修复
 
 - `interaction.Scheduler`：每轮 Start..Stop 使用独立 runState（ctx + WaitGroup）；`Stop` 取消 ctx，阻塞在 `c.Ctx().Done()` 的任务可立即退出；并发 `Start`/`Stop` 不再 WaitGroup 撞车

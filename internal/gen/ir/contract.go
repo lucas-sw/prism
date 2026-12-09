@@ -31,6 +31,7 @@ type RawService struct {
 	Cache     cacheRaw
 	DB        dbRaw
 	Routes    []RawRoute
+	Tasks     []taskRaw
 	UsedSpec  string
 }
 
@@ -56,8 +57,20 @@ type RawRoute struct {
 	Public bool
 	// Group 决定方法落在 handler/<group>/ 目录下。
 	Group string
-	// Trigger 是发送时机；写 [route.trigger] 子表或内联表。
+	// Trigger 是发送时机；写 [route.trigger] 子表或内联表（旧写法，已由 kind 取代）。
 	Trigger *triggerRaw
+	// Kind 是处理器形态：handle / notify / once / periodic。
+	Kind string
+	// Interval 是 periodic 的默认周期。
+	Interval string
+	// IntervalFrom 指应答消息里可覆盖周期的字段名。
+	IntervalFrom string
+}
+
+// taskRaw 是 [[task]] 的 TOML 形态：不绑报文的本地周期任务。
+type taskRaw struct {
+	Name     string `toml:"name"`
+	Interval string `toml:"interval"`
 }
 
 // triggerRaw 是 [route.trigger] 的 TOML 形态。
@@ -86,16 +99,19 @@ type dbRaw struct {
 
 // routeRaw 是 [[route]] 的 TOML 形态。
 type routeRaw struct {
-	From       string      `toml:"from"`
-	Req        string      `toml:"req"`
-	Resp       string      `toml:"resp"`
-	Cmd        any         `toml:"req_cmd"`
-	RespCmd    any         `toml:"resp_cmd"`
-	Bind       string      `toml:"bind"`
-	BindMethod string      `toml:"bind_method"`
-	Group      string      `toml:"group"`
-	Public     bool        `toml:"public"`
-	Trigger    *triggerRaw `toml:"trigger"`
+	From         string      `toml:"from"`
+	Req          string      `toml:"req"`
+	Resp         string      `toml:"resp"`
+	Cmd          any         `toml:"req_cmd"`
+	RespCmd      any         `toml:"resp_cmd"`
+	Bind         string      `toml:"bind"`
+	BindMethod   string      `toml:"bind_method"`
+	Group        string      `toml:"group"`
+	Public       bool        `toml:"public"`
+	Trigger      *triggerRaw `toml:"trigger"`
+	Kind         string      `toml:"kind"`
+	Interval     string      `toml:"interval"`
+	IntervalFrom string      `toml:"interval_from"`
 }
 
 // fileRaw 是一份 TOML 的解析形态。
@@ -112,6 +128,7 @@ type fileRaw struct {
 	Cache     cacheRaw   `toml:"cache"`
 	DB        dbRaw      `toml:"db"`
 	Route     []routeRaw `toml:"route"`
+	Task      []taskRaw  `toml:"task"`
 }
 
 // specForbidden 是被 use 的文件禁止出现的键。
@@ -143,6 +160,7 @@ func ParseService(path string) (*RawService, error) {
 		Proto:     raw.Proto,
 		Cache:     raw.Cache,
 		DB:        raw.DB,
+		Tasks:     raw.Task,
 	}
 
 	if raw.Use != "" {
@@ -228,8 +246,11 @@ func decodeFile(path string) (*fileRaw, error) {
 			continue
 		}
 		if strings.HasPrefix(name, "route.") {
-			return nil, fmt.Errorf("[contract:route] %s: 未知路由键 %q -> Hint: [[route]] 支持 from/req/resp/req_cmd/resp_cmd/name/bind/bind_method/interval/handler",
+			return nil, fmt.Errorf("[contract:route] %s: 未知路由键 %q -> Hint: [[route]] 支持 from/req/resp/req_cmd/resp_cmd/kind/interval/interval_from/bind/bind_method/group/public/trigger",
 				rel(path), name)
+		}
+		if strings.HasPrefix(name, "task.") {
+			return nil, fmt.Errorf("[contract:task] %s: 未知任务键 %q -> Hint: [[task]] 支持 name/interval", rel(path), name)
 		}
 		keys = append(keys, name)
 	}
@@ -268,6 +289,7 @@ func toRawRoute(path string, i int, raw routeRaw) RawRoute {
 		Req: raw.Req, Resp: raw.Resp,
 		Bind: raw.Bind, BindMethod: raw.BindMethod,
 		Public: raw.Public, Group: raw.Group, Trigger: raw.Trigger,
+		Kind: raw.Kind, Interval: raw.Interval, IntervalFrom: raw.IntervalFrom,
 	}
 }
 

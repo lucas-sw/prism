@@ -265,15 +265,14 @@ func checkBindField(desc *codec.ProtoDesc, svc ir.Service, r ir.Route) error {
 }
 
 // emitRun 生成 run.go：装配与启停。
+//
+// 业务侧只认 reqctx.ReqCtx：cache / db / 连接 / 出站能力都在那里，
+// 生成代码不再往 Handler 上注入任何字段，也没有生命周期钩子。
 func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g := goFile("boot")
 	svcPkg := g.Use(p.Module + "/services/" + svc.Name + "/handler")
-	pb := ""
-	// 只有「本端就是发起端」时才真的会生成周期任务，否则 pb 无人使用，
-	// 导入会变成 unused（envelope 模式下 server 端曾因此编译失败）。
-	if len(svc.TriggerRoutes()) > 0 {
-		pb = g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
-	}
+	reqctxPkg := g.Use(p.Module + "/services/" + svc.Name + "/reqctx")
+	storePkg := g.Use(p.Module + "/services/" + svc.Name + "/store")
 	g.Use("github.com/lucas-sw/prism/pkg/assembly")
 	frame := g.UseAs("github.com/lucas-sw/prism/pkg/frame", "pframe")
 	pnet := g.UseAs("github.com/lucas-sw/prism/pkg/net", "pnet")
@@ -282,6 +281,13 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.Use("fmt")
 	g.Use("log/slog")
 	g.Use("time")
+	// 客户端有一次性任务（登录）时，断线重拨后需要重新登录。
+	needReconnect := svc.Role == ir.RoleClient && len(svc.OnceRoutes()) > 0
+	// 首次连接登录失败是否重试：取决于是否启用了重连循环。
+	canRetryLogin := svc.Role == ir.RoleClient && svc.Reconnect > 0
+	if needReconnect {
+		g.Use("github.com/lucas-sw/prism/pkg/session")
+	}
 
 	g.L("// Runtime 是 Run 启动后暴露的运行时句柄。")
 	g.L("//")
@@ -320,8 +326,20 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("\t}")
 	g.L("")
 	g.L("\tvar impl *%s.Handler", svcPkg)
-	g.L("")
 	g.L("\tvar rt *assembly.Runtime")
+	g.L("\tvar err error")
+	g.L("")
+	g.L("\t// runOnce 执行一次性任务（登录属于这里）：跑完才放开周期任务。")
+	g.L("\trunOnce := func(base context.Context) error {")
+	g.L("\t\tfor _, fn := range impl.Once() {")
+	g.L("\t\t\tc := %s.NewContext(%s.WithScheduler(base, rt.Scheduler()), nil, \"\", 0, 0, nil)", interpkg, interpkg)
+	g.L("\t\t\tif err := fn(c); err != nil {")
+	g.L("\t\t\t\treturn err")
+	g.L("\t\t\t}")
+	g.L("\t\t}")
+	g.L("\t\treturn nil")
+	g.L("\t}")
+	g.L("")
 	g.L("\tbp := assembly.Blueprint{")
 	g.L("\t\tProtocol:  Protocol{},")
 	g.L("\t\tLogger:    logger,")
@@ -339,156 +357,95 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 		g.L("\t\tOnListen: func(string) { readyOnce.Do(func() { close(readyCh) }) },")
 	}
 	g.L("\t}")
-	g.L("\t// Setup 在运行时核心就绪后回调：此时 rt.Egress()/ClientConn()/Sender() 都能用，")
-	g.L("\t// 业务构造 handler 时即可注入出站能力，不必再「先 Build 再 SetNotify」打补丁。")
+	g.L("\t// Setup 只做资源装配：cache / db 归服务所有，业务通过 reqctx.Deps 拿到。")
 	g.L("\tbp.Setup = func(rt *assembly.Runtime) (map[uint32]%s.Handler, error) {", interpkg)
-	g.L("\t\timpl = %s.NewWith(rt)", svcPkg)
-	if svc.HasBind() && svc.Role == ir.RoleServer {
-		g.L("\t\timpl.SetTo(func(clientID string) %s.Conn { return rt.PeerConn(clientID) })", interpkg)
-	}
+	g.L("\t\tst := %s.New()", storePkg)
 	if svc.DB.Enabled {
-		// 数据层由契约 [db].enabled 打开；未启用的工程不生成这段，也不 import pkg/db。
-		g.L("\t\tif err := impl.Store.Open(ctx); err != nil {")
+		g.L("\t\tif err := st.Open(ctx); err != nil {")
 		g.L("\t\t\treturn nil, fmt.Errorf(%s, err)", quote("open db "+svc.Name+": %w"))
 		g.L("\t\t}")
-		g.L("\t\trt.OnClose(func() error { return impl.Store.Close() })")
+		g.L("\t\trt.OnClose(func() error { return st.Close() })")
 	}
+	g.L("\t\timpl = %s.New(%s.Deps{", svcPkg, reqctxPkg)
+	g.L("\t\t\tEgress: rt.Egress(),")
+	g.L("\t\t\tConn:   func() %s.Conn { return rt.ClientConn() },", interpkg)
+	if svc.Role == ir.RoleServer {
+		g.L("\t\t\tClients: func(id string) %s.Conn { return rt.PeerConn(id) },", interpkg)
+	}
+	g.L("\t\t\tCache: st.Cache,")
+	if len(intervalRoutes(svc)) > 0 {
+		g.L("\t\t\tSetTimer: rt.Scheduler().SetInterval,")
+	}
+	if svc.DB.Enabled {
+		g.L("\t\t\tDB: st.DB,")
+	}
+	g.L("\t\t})")
 	g.L("\t\treturn impl.Handlers(), nil")
 	g.L("\t}")
-	// 登录成功统一走 OnLogin：客户端（收到 LoginAns）与服务端（设备 bind）都触发。
-	g.L("\t// 登录成功后把出站能力交给业务；子服务在这里启动。")
-	if svc.Role == ir.RoleServer {
-		g.L("\tbp.OnOnline = func(clientID string) {")
-		g.L("\t\timpl.OnLogin(ctx, clientID, rt.Router())")
-		g.L("\t}")
-	} else {
-		g.L("\tbp.OnOnline = func(clientID string) {")
-		g.L("\t\timpl.OnLogin(ctx, clientID, rt.Sender())")
+	if needReconnect {
+		g.L("\t// 断线重拨后重新登录：一次性的 Login 先跑，周期任务再继续。")
+		g.L("\tbp.OnReconnect = func(ctx context.Context, _ *session.Peer) error {")
+		g.L("\t\trt.Scheduler().Pause()")
+		g.L("\t\tif err := runOnce(ctx); err != nil {")
+		g.L("\t\t\treturn err")
+		g.L("\t\t}")
+		g.L("\t\trt.Scheduler().Resume()")
+		g.L("\t\treturn nil")
 		g.L("\t}")
 	}
-	g.L("\tbp.OnOffline = func(clientID string) {")
-	g.L("\t\timpl.OnOffline(clientID)")
-	g.L("\t}")
 	g.L("")
-	g.L("\trt, err := assembly.Build(cfg, bp)")
+	g.L("\trt, err = assembly.Build(cfg, bp)")
 	g.L("\tif err != nil {")
 	g.L("\t\treturn fmt.Errorf(%s, err)", quote("build "+svc.Name+": %w"))
 	g.L("\t}")
 	g.L("\tRuntime = rt")
 	g.L("\tdefer func() { Runtime = nil }()")
-	// 注入本服务的跨服务门面：public 路由生成的方法在这里生效。
 	if serviceHasPublic(p, svc.Name) {
 		apiPkg := g.Use(svc.Pkg(p.Module))
 		facadePkg := g.Use(p.Module + "/gen/p")
 		g.L("\t%s.%s = %s.NewAPI(impl)", facadePkg, ir.GoIdent(svc.Name), apiPkg)
 	}
-	// 周期任务：生成物只声明数据，装配交给 interaction.NewTasks。
-	if routes := svc.TriggerRoutes(); len(routes) > 0 {
-		inter := interpkg
-		g.Use("google.golang.org/protobuf/proto")
-		g.L("\t// onReply 是统一应答回调；客户端把 LoginAns 当作「登录成功」。")
-		g.L("\t// 服务端由 bind 触发，见 bp.OnOnline。")
-		g.L("\tonReply := func(cmd uint32, resp proto.Message, err error) {")
-		if bind, ok := svc.BindRoute(); ok && svc.Role == ir.RoleClient {
-			g.L("\t\tif cmd == %s.Cmd%s && err == nil {", pb, ir.GoIdent(bind.Name))
-			g.L("\t\t\trt.Scheduler().Resume() // 登录成功，定时任务从这里开始计时")
-			g.L("\t\t\timpl.OnLogin(ctx, rt.ClientID(), rt.Sender())")
-			g.L("\t\t\tgo func() { _, _, _ = rt.TryResumeJobs(ctx, rt.ClientID()) }()")
-			g.L("\t\t}")
-		}
-		g.L("\t\timpl.OnReply(cmd, resp, err)")
-		g.L("\t}")
-		g.L("")
-		g.L("\t// 周期任务：命令号、间隔、构造与应答容器，装配由运行时完成。")
-		// send：客户端走自身连接，服务端逐连接广播。
-		if svc.Role == ir.RoleServer {
-			g.L("\tsend := func(c *%s.Context, cmd uint32, req, resp proto.Message) error {", inter)
-			g.L("\t\tfor _, peer := range rt.Peers() {")
-			g.L("\t\t\tif resp == nil {")
-			g.L("\t\t\t\t_ = rt.Egress().Send(c.Ctx(), peer, cmd, req)")
-			g.L("\t\t\t} else {")
-			g.L("\t\t\t\t_ = rt.Egress().Call(c.Ctx(), peer, cmd, req, resp)")
-			g.L("\t\t\t}")
-			g.L("\t\t}")
-			g.L("\t\treturn nil")
-			g.L("\t}")
-		} else {
-			g.L("\tsend := func(c *%s.Context, cmd uint32, req, resp proto.Message) error {", inter)
-			g.L("\t\tif resp == nil {")
-			g.L("\t\t\treturn rt.Egress().Send(c.Ctx(), rt.ClientConn(), cmd, req)")
-			g.L("\t\t}")
-			g.L("\t\treturn rt.Egress().Call(c.Ctx(), rt.ClientConn(), cmd, req, resp)")
-			g.L("\t}")
-		}
-		g.L("\tif err := rt.RegisterTasks(%s.NewTasks([]%s.TaskSpec{", inter, inter)
-		for _, r := range routes {
-			g.L("\t\t{")
-			g.L("\t\t\tLabel: %s, Cmd: %s.Cmd%s, Every: %d, LoginAfter: %d,",
-				quote(r.Name), pb, ir.GoIdent(r.Name), int64(r.Trigger.Interval), int64(r.Trigger.LoginAfter))
-			g.L("\t\t\tBuild: func() proto.Message {")
-			g.L("\t\t\t\treq := &%s.%s{", pb, ir.GoIdent(r.Req))
-			for _, f := range stringFields(e.descFor(svc), r.Req) {
-				if r.Bind != "" && strings.EqualFold(f, r.Bind) {
-					// 身份来自运行时（可用 SetClientID 改），不写死进契约。
-					g.L("\t\t\t\t\t%s: rt.ClientID(),", ir.GoIdent(f))
-					continue
-				}
-				if !descriptiveField(f) {
-					continue
-				}
-				g.L("\t\t\t\t\t%s: %s + time.Now().Format(\"15:04:05\"),", ir.GoIdent(f), quote("ping@"))
-			}
-			g.L("\t\t\t\t}")
-			g.L("\t\t\t\treturn req")
-			g.L("\t\t\t},")
-			if !r.Unary() {
-				g.L("\t\t\tNewResp: func() proto.Message { return &%s.%s{} },", pb, ir.GoIdent(r.Resp))
-			}
-			g.L("\t\t},")
-		}
-		g.L("\t}, send, onReply)...); err != nil {")
-		g.L("\t\treturn err")
-		g.L("\t}")
-		g.L("")
-	}
-	g.L("\tif impl.OnStart != nil {")
-	g.L("\t\tif err := impl.OnStart(ctx); err != nil {")
-	g.L("\t\t\treturn err")
-	g.L("\t\t}")
-	g.L("\t}")
-	// 可持久化任务：业务实现了 Jobs() 才接线，老工程无需改动。
-	g.L("\t// 可持久化任务：实现了 Jobs() 才接线（启动与登录各扫一次）。")
-	g.L("\tif j, ok := any(impl).(interface{ Jobs() *%s.JobRunner }); ok {", interpkg)
-	g.L("\t\tif runner := j.Jobs(); runner != nil {")
-	g.L("\t\t\trt.SetJobs(runner)")
-	g.L("\t\t}")
+	g.L("")
+	g.L("\t// 调度器先暂停：一次性任务跑完再放开，保证登录先于周期发送。")
+	g.L("\trt.Scheduler().Pause()")
+	g.L("\tif err := rt.RegisterTasks(impl.Tasks()...); err != nil {")
+	g.L("\t\treturn err")
 	g.L("\t}")
 	g.L("\tif err := rt.Start(ctx); err != nil {")
 	g.L("\t\treturn fmt.Errorf(%s, err)", quote("start "+svc.Name+": %w"))
 	g.L("\t}")
-	if _, hasBind := svc.BindRoute(); svc.Role == ir.RoleClient && !hasBind {
-		// 没有登录流程的客户端：拨号成功即视为「身份已确立」，
-		// 在这里触发 OnLogin 并放开定时任务。
-		g.L("\trt.Scheduler().Resume()")
-		g.L("\timpl.OnLogin(ctx, rt.ClientID(), rt.Sender())")
-	} else if len(svc.TriggerRoutes()) > 0 && !(svc.Role == ir.RoleClient && hasBind) {
-		g.L("\trt.Scheduler().Resume()")
+	g.L("")
+	g.L("\tif err := runOnce(ctx); err != nil {")
+	if canRetryLogin {
+		g.L("\t\t// 登录失败（对端未就绪、被拒、超时）：断开当前连接交给重连循环，")
+		g.L("\t\t// 退避重拨后会再跑一次 Once；周期任务保持暂停。")
+		g.L("\t\trt.Scheduler().Pause()")
+		g.L("\t\tif invErr := rt.Invalidate(ctx); invErr != nil {")
+		g.L("\t\t\tlogger.Warn(%s, \"err\", err, \"invalidate\", invErr)", quote("login failed, wait for reconnect"))
+		g.L("\t\t} else {")
+		g.L("\t\t\tlogger.Warn(%s, \"err\", err)", quote("login failed, wait for reconnect"))
+		g.L("\t\t}")
+	} else {
+		g.L("\t\treturn fmt.Errorf(%s, err)", quote("run once tasks "+svc.Name+": %w"))
 	}
+	g.L("\t} else {")
+	// 服务端有登录绑定时，由第一台设备 bind 成功后再放开周期任务。
+	if !(svc.Role == ir.RoleServer && svc.HasBind()) {
+		g.L("\t\t// 一次性任务成功：放开周期任务。")
+		g.L("\t\trt.Scheduler().Resume()")
+	}
+	g.L("\t}")
+	g.L("")
 	g.L("\tdefer func() {")
 	g.L("\t\ts, cancel := context.WithTimeout(context.Background(), 3*time.Second)")
 	g.L("\t\tdefer cancel()")
 	g.L("\t\t_ = rt.Shutdown(s)")
-	g.L("\t\tif impl.OnStop != nil {")
-	g.L("\t\t\t_ = impl.OnStop(context.Background())")
-	g.L("\t\t}")
 	g.L("\t}()")
 	g.L("")
 	g.L("\t<-ctx.Done()")
 	g.L("\treturn nil")
 	g.L("}")
 	g.L("")
-
-	// 传输/外壳/定位器：按 scheme + codec 选择。
 	g.L("// transportFor 按 scheme 选择传输层。")
 	g.L("func transportFor(scheme string) %s.Transport {", pnet)
 	g.L("\tif scheme == \"udp\" {")

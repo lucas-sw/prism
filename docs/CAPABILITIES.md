@@ -50,7 +50,8 @@
 
 ```toml
 name use listen dial reconnect timeout proto codec cache db route   # 顶层
-from req resp req_cmd resp_cmd bind bind_method group public trigger  # [[route]]
+from req resp req_cmd resp_cmd bind bind_method group public kind interval interval_from  # [[route]]
+name interval                                                                                # [[task]]
 ```
 
 | 键 | 作用 | 备注 |
@@ -64,21 +65,29 @@ from req resp req_cmd resp_cmd bind bind_method group public trigger  # [[route]
 `bind_method` | 覆盖身份方法名 | 连写字段用（`devicemac` → `ToDeviceMac`） |
 `group` | 业务分组 | 落 `handler/<group>/<msg>.go`；不写则平铺 |
 `public` | 暴露给其他服务 | 生成 `api.go`，经 `p.<Svc>` 调用 |
-`trigger` | 发送时机 | 子表：`login_after` + `interval`，可叠加 |
+`kind` | 处理器形态 | `handle` / `notify` / `once` / `periodic`，不写按方向推导 |
+`interval` / `interval_from` | 周期 | 默认间隔 / 应答里可改周期的字段（秒） |
+`[[task]]` | 本地周期任务 | `name` + `interval`，不绑报文 |
+
+旧写法 `[route.trigger]` 仍兼容：`interval` → `periodic`，`login_after` → `once`。
 
 严格解析：未知键、递归 `use`、端口冲突、重复命令号、模型与属性不匹配，
 全部在 `prism gen/check` 阶段报错并给 Hint。
 
-## 三、四种业务模型
+## 三、五种处理器形态
 
-模型 = 谁发起 × 要不要回；`trigger` 与模型正交。
+形态由「方向」×「kind」决定，与资源注入无关——所有方法都吃同一个 `*reqctx.ReqCtx`。
 
-| 模型 | 何时产生 | handler 签名 | interval |
+| 形态 | 何时产生 | 业务方法 | 谁驱动 |
 |---|---|---|---|
-`send-recv` | 本端发起、等应答 | 无（走 `OnReply`） | ✅ |
-`send-only` | 本端发起、不等应答 | 无（走 `OnReply`） | ✅ |
-`recv-send` | 对端发来、要回 | `(ctx, req) (*pb.Ans, error)` | ✗ |
-`recv-only` | 对端发来、不回 | `(ctx, req) error` | ✗ |
+| `handle` | 对端发起 + `resp` | `(ctx, req) (*pb.Ans, error)` | 入站报文 |
+| `notify` | 对端发起 + 无 `resp` | `(ctx, req) error` | 入站报文 |
+| `once` | 本端发起 + `kind=once` | `(ctx) error` | 连接建立后一次 |
+| `periodic` | 本端发起 + `kind=periodic` | `(ctx) error` + `Timer(task)` | 调度器 |
+| 本地任务 | `[[task]]` | `(ctx) error` + `Timer(task)` | 调度器 |
+
+`Timer(task)` 给默认周期，`ctx.SetTimer(task, d)` 运行期覆盖；
+周期任务在一次性任务（登录）成功后才开始计时。
 
 ## 四、线格式与传输
 

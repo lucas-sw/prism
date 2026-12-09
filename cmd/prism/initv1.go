@@ -80,6 +80,9 @@ func initProjectV1(dir, module string) error {
 		"proto/echo/echo.proto":       echoProtoV1(),
 		"proto/echo/echo.server.toml": echoServerV1(),
 		"proto/echo/echo.client.toml": echoClientV1(),
+		// 预置客户端发送实现：生成器的空骨架不自动发包，
+		// 这份文件让 demo 开箱即有流量（同名方法，gen 不会覆盖）。
+		"services/echo_client/handler/ping.go": echoClientPingV1(module),
 	}
 	// 已存在的文件一律跳过（不覆盖任何用户内容）。
 	var created []string
@@ -184,6 +187,27 @@ func main() {
 `
 }
 
+// echoClientPingV1 生成客户端的周期发送实现（demo 开箱即可通信）。
+func echoClientPingV1(module string) string {
+	return `package handler
+
+import (
+	"time"
+
+	pb "` + module + `/gen/pb/echo"
+	"` + module + `/services/echo_client/reqctx"
+)
+
+// Ping 每 2 秒发一次（周期见 Timer，默认值来自契约的 interval）。
+//
+// 业务自己构造报文、自己发送：应答就在 Send 的返回值里，不需要额外回调。
+func (h *Handler) Ping(ctx *reqctx.ReqCtx) error {
+	var ans pb.PingAns
+	return ctx.Session.Send(pb.CmdPing, &pb.PingReq{Msg: "ping@" + time.Now().Format("15:04:05")}, &ans)
+}
+`
+}
+
 // echoProtoV1 生成示例协议。
 func echoProtoV1() string {
 	return `syntax = "proto3";
@@ -233,15 +257,14 @@ timeout   = "5s"
 codec     = "cmd16"
 proto     = "echo.proto"
 
-# 每 2s 发一次 Ping
+# 每 2s 发一次 Ping（kind = periodic 生成 Ping(ctx) error + Timer）
 [[route]]
 from     = "client"
 req      = "PingReq"
 resp     = "PingAns"
 req_cmd  = 0x01
 resp_cmd = 0x81
-
-[route.trigger]
+kind     = "periodic"
 interval = "2s"
 `
 }

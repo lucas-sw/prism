@@ -42,8 +42,8 @@ prism gen && go mod tidy && go run .
 | **三种线格式** | `cmd16` / `cmd32` / `envelope(Packet+oneof)`，改一行 `codec` 即可切换 |
 | **两种传输** | `tcp://` 与 `udp://`，业务代码完全无感（UDP 一报文一帧，不加长度前缀） |
 | **报文按分组装配** | 一个 `.proto` 一个包：`gen/pb/<group>/`，同名消息跨组不冲突 |
-| **四种业务模型** | 收发 / 只发不收 / 收进来再回 / 只收不发，由「谁发起 × 要不要回」决定 |
-| **发送时机可叠加** | `trigger.login_after` 管首包、`trigger.interval` 管节奏，可同时写 |
+| **五种处理器形态** | `handle` 收+回 / `notify` 只收 / `once` 一次 / `periodic` 周期 / 本地 `[[task]]` |
+| **资源只在 ctx 上** | cache / db / 连接 / 出站全部经 `reqctx.ReqCtx` 注入，`Handler` 不持有依赖 |
 | **一报文一文件** | 每条路由一个文件，文件名 = 方法名；`group` 建目录归组 |
 | **public 暴露业务** | 标了 `public` 的路由自动生成 `api.go`，其他服务经 `p.<Svc>` 调用 |
 | **服务级资源** | `[cache]` / `[db]` 按服务装配，每服务一份实例，经 `reqctx` 注入 handler |
@@ -105,7 +105,9 @@ interval   = "2s"                 # 周期发送（仅发起端）
 `bind_method` | `To`+字段 | 覆盖身份方法名 |
 `group` | — | 业务分组 → `handler/<group>/<msg>.go` |
 `public` | `false` | 生成 `api.go`，其他服务经 `p.<Svc>` 调用 |
-`trigger` | — | 子表：`login_after`（登录后首包）、`interval`（周期） |
+`kind` | 按方向推导 | `handle` / `notify` / `once` / `periodic` |
+`interval` / `interval_from` | — | 周期默认值 / 应答里可改周期的字段 |
+`[[task]]` | — | 独立表：`name` + `interval`，不绑报文的本地周期任务 |
 
 方法名固定为报文名去掉 `Req` 后缀（`CheckOTAReq` → `CheckOTA`），不能自定义。
 
@@ -115,46 +117,52 @@ interval   = "2s"                 # 周期发送（仅发起端）
 proto/<group>/                 *.proto + *.{server,client}.toml + 可选 *.spec.toml（手写）
 gen/pb/<group>/                消息代码 + 命令号常量（生成）
 gen/p/                         p.Log 与跨服务门面 p.<Service>（生成）
-gen/boot/<service>/            编解码装配、启停编排、周期任务（生成）
+gen/boot/<service>/            编解码装配、启停编排（生成）
 services/<service>/            手写，只首次生成骨架
 ├── api.go                     对外契约（有 public 路由时自动生成）
-├── reqctx/reqctx.go           请求上下文：Context + Store + To + 身份方法（覆盖）
+├── reqctx/reqctx.go           请求上下文：ReqCtx + Session + Deps（覆盖）
 ├── store/store.go             服务独占的 cache / db（首次生成，之后你改）
 └── handler/
-    ├── handler.go             结构体 + New + Outbound（手写，可加字段）
-    ├── z_handler.go           注册表 + 定向查找（每次覆盖）
-    ├── wire.go                构造期注入接缝
-    ├── on_start.go             生命周期钩子：一个函数一个文件
-    ├── on_stop.go
-    ├── on_login.go
-    ├── on_offline.go
-    ├── on_reply.go
-    ├── login.go                未分组报文：方法在 Handler 上
-    ├── <group>/<msg>.go        分组报文：子包 Service
-    └── internal/               自起子服务（sender.go + example/ + .gitkeep）
+    ├── handler.go             结构体 + New(Deps)（手写，可加字段）
+    ├── z_handler.go           入站分发表 + Deps()（每次覆盖）
+    ├── z_tasks.go             任务声明：Once() / Tasks()（每次覆盖）
+    ├── timer.go               每条周期任务的默认间隔（首次生成）
+    ├── login.go               未分组报文：方法在 Handler 上
+    ├── <group>/<msg>.go       分组报文：子包 Service
+    └── <task>.go              本地周期任务（[[task]]）
 main.go                        入口，只调用 boot.MustRun(ctx)
 ```
 
-## 四种业务模型
+## 五种处理器形态
 
-模型由「谁发起」×「要不要回」决定，与 `trigger` 正交：
-
-| 模型 | 触发 | handler 签名 |
-|---|---|---|
-`send-recv` | 本端发起、等应答 | 无（由生成任务驱动，结果走 `OnReply`） |
-`send-only` | 本端发起、不等应答 | 无（同上） |
-`recv-send` | 对端发来、要回 | `(ctx, req) (*pb.Ans, error)` |
-`recv-only` | 对端发来、不回 | `(ctx, req) error` |
-
-`trigger` 只能挂在发起端（`send-recv` / `send-only`）：`login_after` 管首包时机、`interval` 管节奏，两者可叠加；不写 `interval` 即只发一次。
+| 形态 | 契约 | 业务方法 | 驱动 |
+|---|---|---|---|
+| `handle` | 对端发起 + `resp` | `(ctx, req) (*pb.Ans, error)` | 收到报文，返回值回包 |
+| `notify` | 对端发起 + 无 `resp` | `(ctx, req) error` | 收到报文，不回包 |
+| `once` | 本端发起 + `kind = "once"` | `(ctx) error` | 连接建立后一次（登录） |
+| `periodic` | 本端发起 + `kind = "periodic"` | `(ctx) error` + `Timer(task)` | 按周期（心跳、上报） |
+| 本地任务 | `[[task]]` | `(ctx) error` + `Timer(task)` | 按周期，不绑报文 |
 
 ```go
-// recv-send
-func (h *Handler) Login(ctx *reqctx.ReqCtx, req *pb.LoginReq) (*pb.LoginAns, error)
-// recv-only
-func (h *Handler) OnPush(ctx *reqctx.ReqCtx, req *pb.PushNotify) error
-// 本端发出的结果统一在这里收
-func (h *Handler) OnReply(cmd uint32, resp proto.Message, err error)
+// handle：收 + 回
+func (h *Handler) Login(ctx *reqctx.ReqCtx, req *pb.LoginReq) (*pb.LoginAns, error) {
+    return &pb.LoginAns{Ok: true}, nil
+}
+
+// periodic：自己构造报文、自己发
+func (h *Handler) Ping(ctx *reqctx.ReqCtx) error {
+    var ans pb.PingAns
+    return ctx.Session.Send(pb.CmdPing, &pb.PingReq{Ts: time.Now().Unix()}, &ans)
+}
+
+// 默认周期；运行期可用 ctx.SetTimer(TaskPing, d) 改
+func (h *Handler) Timer(task string) time.Duration {
+    switch task {
+    case TaskPing:
+        return 4 * time.Second
+    }
+    return 0
+}
 ```
 
 ## public：把业务暴露给其他服务
@@ -174,11 +182,11 @@ resp_cmd = 0x82
 
 ```go
 func (a *API) CheckOTA(ctx context.Context, req *pb.CheckOTAReq) (*pb.CheckOTAAns, error) {
-    return a.h.CheckOTA(reqctx.NewBackground(ctx, a.h.Store), req)
+    return a.h.CheckOTA(reqctx.NewBackground(ctx, a.h.Deps()), req)
 }
 ```
 
-其他服务或自起子服务直接调用：
+其他服务直接调用：
 
 ```go
 ans, err := p.Srv.CheckOTA(ctx, &pb.CheckOTAReq{Version: "1.0.0"})
@@ -186,62 +194,24 @@ ans, err := p.Srv.CheckOTA(ctx, &pb.CheckOTAReq{Version: "1.0.0"})
 
 跨服务调用没有入站连接：`ClientID` 为空、`Conn` 为 nil，不要在其中做定向推送。
 
-## 自起子服务（handler/internal）
-
-```
-handler/internal/
-├── sender.go            最小出站接口 Sender（Send / Call）
-├── example/example.go   骨架：New(sender) / Start(ctx) / Stop()
-└── .gitkeep
-```
-
-`Outbound` 按角色不同（生成时自动选择）：
-
-| 角色 | `OnLogin` 的 `out` | 用法 |
-|---|---|---|
-客户端 | `interaction.Sender` | `out.Send(ctx, cmd, req)` —— 就是自己那条连接 |
-服务端 | `interaction.Router` | `out.To(clientID).Send(...)` 定向 / `out.Broadcast().Send(...)` 广播 |
-
-客户端接线：
-
-```go
-func (h *Handler) OnLogin(ctx context.Context, clientID string, out Outbound) {
-    if h.example == nil {
-        h.example = example.New(out)   // out 满足 internal.Sender
-    }
-    h.example.Start(ctx)
-}
-```
-
-服务端接线（先选定设备，再取 Sender）：
-
-```go
-func (h *Handler) OnLogin(ctx context.Context, clientID string, out Outbound) {
-    // 定向推给刚登录的设备
-    _ = out.To(clientID).Send(ctx, pb.CmdGreetNotify, &pb.GreetNotify{Text: "hello"})
-    // 或广播给全部在线设备
-    _ = out.Broadcast().Send(ctx, pb.CmdGreetNotify, &pb.GreetNotify{Text: "broadcast"})
-}
-```
-
-> 服务端调 `rt.Sender()` 没有意义（它指向客户端连接，恒返回离线错误），
-> 所以生成器在服务端注入的是 `Router`。
-
 ## 业务里能拿到什么
+
+所有资源都在 `*reqctx.ReqCtx` 上，`Handler` 不持有 cache / db / 连接：
 
 ```go
 func (h *Handler) Report(ctx *reqctx.ReqCtx, req *pb.ReportReq) (*pb.ReportAns, error) {
-    // 本服务的缓存（Cache 为 nil 表示契约未启用 [cache]）
-    if v, ok := ctx.Store.Cache.GetString("lot:" + req.GetClientId()); ok {
-        _ = v
-    }
-    // 本服务的数据库（契约未启用 [db] 时 Store.DB 字段根本不存在）
-    _, _ = ctx.Store.DB.ExecContext(ctx.Context.Ctx(),
-        `INSERT INTO samples (client_id) VALUES (?)`, req.GetClientId())
-    // 本次请求的来源身份（契约 bind = "device_mac" → ToDeviceMac）
+    // 本服务的缓存（nil 表示契约未启用 [cache]）
+    v, _ := ctx.Cache.GetString("lot:" + req.GetClientId())
+    // 本服务的数据库（契约未启用 [db] 时 ReqCtx 上根本没有 DB 字段）
+    _, _ = ctx.DB.Exec("INSERT INTO samples (client_id) VALUES (?)", req.GetClientId())
+    // 本次请求的来源身份（bind = "device_mac" → ToDeviceMac）
     id := ctx.ToDeviceMac()
-    // 定向发给指定终端（需该终端先 bind 完成身份注册）
-    _ = ctx.To(id).Send(pb.CmdPush, body)
+    // 请求-应答 / 单向 / 服务端定向
+    var ack pb.PushAns
+    _ = ctx.Session.Send(pb.CmdPush, &pb.PushReq{Text: v}, &ack)
+    _ = ctx.Session.SendNoReply(id, pb.CmdNotify, &pb.Notify{Text: "hi"})
+    // ctx 本身实现 context.Context
+    _, _ = ctx.DB.ExecContext(ctx, "UPDATE dev SET seen=1 WHERE mac=?", id)
     return &pb.ReportAns{Ok: true}, nil
 }
 ```

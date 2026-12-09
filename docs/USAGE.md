@@ -82,22 +82,43 @@ type = "envelope"
 msg  = "Packet"   # oneof 信封只填 msg
 ```
 
-### 路由（8 键）
+### 路由：`kind` 决定生成什么方法
 
 ```toml
 [[route]]
-from     = "client"        # client | server（发起方）
-req      = "LoginReq"      # 必填；方法名固定为 Login（与报文 1:1）
-resp     = "LoginAns"      # 省略即单向通知
-req_cmd  = 0x01
-resp_cmd = 0x81
-bind     = "device_id"     # 收到后自动绑定连接身份
-group    = "session"       # 业务分组 → handler/session/login.go
-public   = true            # 生成 api.go，其他服务经 p.<Svc> 调用
+from          = "client"       # client | server（发起方）
+req           = "LoginReq"     # 必填；方法名固定为 Login（与报文 1:1）
+resp          = "LoginAns"
+kind          = "handle"       # 接收端：收 + 回
+bind          = "device_id"    # 收到后自动绑定连接身份
+group         = "session"      # 业务分组 → handler/session/login.go
+public        = true           # 生成 api.go，其他服务经 p.<Svc> 调用
 
-[route.trigger]            # 发送时机（仅发起端），两键可叠加
-login_after = "5s"         # 登录成功后 5s 首包
-interval    = "10s"        # 之后每 10s 一次
+[[route]]
+from          = "client"
+req           = "PingReq"
+resp          = "PingAns"
+kind          = "periodic"     # 发起端：周期发
+interval      = "4s"           # Timer() 的默认值
+interval_from = "interval"     # 应答里可改周期（秒）
+```
+
+| kind | 方向 | 生成的方法 |
+|---|---|---|
+| `handle` | 对端发起 + 有 `resp` | `(ctx, req) (*pb.Ans, error)` |
+| `notify` | 对端发起 + 无 `resp` | `(ctx, req) error` |
+| `once` | 本端发起 | `(ctx) error`，连接建立后一次 |
+| `periodic` | 本端发起 | `(ctx) error` + `Timer(task)` |
+
+不写 `kind` 时按方向推导（接收端有 `resp` 即 `handle`、否则 `notify`）；
+发起端不写则不生成方法。旧写法 `[route.trigger]` 仍然兼容。
+
+本地周期任务用独立的表：
+
+```toml
+[[task]]
+name     = "CleanCache"
+interval = "10m"
 ```
 
 ### 三种线格式
@@ -141,13 +162,14 @@ func (h *Handler) Ping(ctx *reqctx.ReqCtx, req *pb.PingReq) (*pb.PingAns, error)
 
 | 文件 | 职责 | 谁维护 |
 |---|---|---|
-`handler/handler.go` | Handler 结构体、`New()`、`Outbound` 接口 | 你（可加字段） |
-`handler/z_handler.go` | 命令号注册表、`SetTo` / `SetLookup` | 生成（覆盖） |
-`handler/on_login.go` 等 | 生命周期：启动、登录、断线、应答 | 你 |
-`handler/<group>/<msg>.go` | 业务方法，`group` 决定目录 | 你 |
-`handler/internal/` | 自起子服务（sender.go + example/） | 你 |
-`reqctx/reqctx.go` | 请求上下文 + 身份方法 `ToXxx()` | 生成（覆盖） |
-`api.go` | 对外门面；有 `public` 路由时由生成器产出 | 生成或你 |
+| `handler/handler.go` | `Handler` 结构体 + `New(Deps)` | 你（可加字段） |
+| `handler/z_handler.go` | 入站分发表 + `Deps()` | 生成（覆盖） |
+| `handler/z_tasks.go` | 任务名常量、`Once()`、`Tasks()` | 生成（覆盖） |
+| `handler/timer.go` | 每条周期任务的默认间隔 | 你（首次生成） |
+| `handler/<msg>.go` | 业务方法，一报文一文件 | 你 |
+| `handler/<group>/<msg>.go` | 分组业务方法，`group` 决定目录 | 你 |
+| `reqctx/reqctx.go` | `ReqCtx` / `Session` / `Deps` | 生成（覆盖） |
+| `api.go` | 对外门面；有 `public` 路由时由生成器产出 | 生成或你 |
 
 ## 5. 跨服务调用
 
@@ -161,40 +183,39 @@ p.EchoServer.Version()
 
 `gen/p` 只声明纯接口，永不 import `services/*`，因此不存在循环依赖。
 
-## 6. 出站：构造期注入（Setup）
+## 6. 出站：`ctx.Session`
 
-业务要主动往外发东西时，**不需要**先造 handler、再等运行时出来打补丁。
-
-`gen/boot` 生成的是这一段：
+业务**不持有**连接、缓存、数据库——所有资源都在 `*reqctx.ReqCtx` 上：
 
 ```go
-bp.Setup = func(rt *assembly.Runtime) (map[uint32]interaction.Handler, error) {
-    impl = handler.NewWith(rt)   // 此刻 Egress / ClientConn / Sender 都可用
-    return impl.Handlers(), nil
+// 发请求并等待应答（客户端）
+func (h *Handler) Ping(ctx *reqctx.ReqCtx) error {
+    var ans pb.PingAns
+    return ctx.Session.Send(pb.CmdPing, &pb.PingReq{Ts: time.Now().Unix()}, &ans)
 }
-rt, err := assembly.Build(cfg, bp)
+
+// 单向发送
+func (h *Handler) Upload(ctx *reqctx.ReqCtx) error {
+    return ctx.Session.SendNoReply(pb.CmdUpload, &pb.UploadReq{Payload: "..."})
+}
+
+// 服务端定向：第一个参数是 clientID
+func (h *Handler) Kick(ctx *reqctx.ReqCtx, req *pb.KickReq) (*pb.KickAns, error) {
+    _ = ctx.Session.SendNoReply(req.DeviceMac, pb.CmdKicked, &pb.Kicked{Reason: req.Reason})
+    return &pb.KickAns{Ok: true}, nil
+}
 ```
 
-`services/<svc>/handler/wire.go` 是留给你的接缝（只首次生成，之后随便改）：
-
-```go
-func NewWith(rt *assembly.Runtime) *Handler {
-    h := New()
-    h.notifier = senderNotifier{rt.Sender()} // 出站能力在构造期注入
-    return h
-}
-```
-
-三个要点：
-
-| 能力 | 用途 |
+| 能力 | 用法 |
 |---|---|
-| `bp.Setup(rt)` | 运行时核心就绪、尚未收包时回调；与 `bp.Handlers` 互斥 |
-| `rt.Sender()` | 绑定本端连接的 `Send`/`Call`，业务不用持有 `Conn`/`Runtime` |
-| `rt.OnClose(fn)` | Setup 里拉起的后台任务随 `Shutdown` 逆序关闭；Setup 失败也会执行 |
+| 请求-应答 | `ctx.Session.Send(cmd, req, ans)` |
+| 单向 | `ctx.Session.SendNoReply(cmd, req)` |
+| 定向（服务端） | `ctx.Session.Send(clientID, cmd, req, ans)` |
+| 改周期 | `ctx.SetTimer(TaskPing, 10*time.Second)` |
+| 缓存 / 数据库 | `ctx.Cache` / `ctx.DB` |
+| 上下文 | `ctx` 本身实现 `context.Context` |
 
-`Handler` 结构体在 `handler.go`（只首次生成），可以自由加字段；
-`z_handler.go` 才是每次覆盖的注册表。
+调用方不需要处理“对端回了什么”：应答就是 `Send` 的返回值，没有额外回调。
 
 ## 7. 日常命令
 

@@ -46,6 +46,16 @@ type Service struct {
 	DB DBRef
 	// Routes 是合并后的完整路由表（含经驱动的规范化结果）。
 	Routes []Route
+	// Tasks 是不绑报文的本地周期任务（[[task]]）。
+	Tasks []LocalTask
+}
+
+// LocalTask 是一条本地周期任务：只吃上下文，不上报文。
+type LocalTask struct {
+	// Name 是生成的方法名与任务名。
+	Name string
+	// Interval 是默认周期。
+	Interval time.Duration
 }
 
 // CacheSpec 是一个服务的缓存装配参数。
@@ -130,7 +140,29 @@ func (s Service) PublicRoutes() []Route {
 func (s Service) TriggerRoutes() []Route {
 	var out []Route
 	for _, r := range s.Routes {
-		if r.From == s.Role && r.Trigger.Enabled() {
+		if r.From == s.Role && r.IsTask() {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// OnceRoutes 返回本端发起、连接建立后只调一次的路由。
+func (s Service) OnceRoutes() []Route {
+	var out []Route
+	for _, r := range s.Routes {
+		if r.From == s.Role && r.Kind == KindOnce {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// PeriodicRoutes 返回本端发起的周期路由。
+func (s Service) PeriodicRoutes() []Route {
+	var out []Route
+	for _, r := range s.Routes {
+		if r.From == s.Role && r.Kind == KindPeriodic {
 			out = append(out, r)
 		}
 	}
@@ -166,6 +198,22 @@ type CodecSpec struct {
 	// Options 是 [codec] 块里除 type 外的参数，原样透传给驱动。
 	Options map[string]any
 }
+
+// Kind 是处理器形态：框架据此生成不同的方法签名与驱动方式。
+type Kind string
+
+const (
+	// KindNone 表示该路由不生成客户端发起方法（旧行为，保持兼容）。
+	KindNone Kind = ""
+	// KindHandle 是入站「收 + 回」：handler 返回应答报文。
+	KindHandle Kind = "handle"
+	// KindNotify 是入站「只收」：handler 返回 error，不回包。
+	KindNotify Kind = "notify"
+	// KindOnce 是出站「一次性发收」：连接建立后调用一次。
+	KindOnce Kind = "once"
+	// KindPeriodic 是出站「周期性发收」：按 Timer 周期调用。
+	KindPeriodic Kind = "periodic"
+)
 
 // Trigger 是一条路由的发送时机（登录后延迟 + 周期）。
 //
@@ -203,9 +251,41 @@ type Route struct {
 	Public bool
 	// Group 是业务分组，决定方法落在 handler/<group>/ 目录下；空表示平铺。
 	Group string
-	// Trigger 是发送时机，仅发起端有意义。
+	// Trigger 是发送时机，仅发起端有意义（旧写法，恒等于 Kind 的推导来源）。
 	Trigger Trigger
+	// Kind 是处理器形态。
+	Kind Kind
+	// Interval 是 periodic 的默认周期。
+	Interval time.Duration
+	// IntervalFrom 指应答消息里可覆盖周期的字段名；空表示不可覆盖。
+	IntervalFrom string
 }
+
+// Incoming 报告该路由是否由对端发起（本端接收）。
+func (r Route) Incoming(role Role) bool { return r.From != role }
+
+// Outgoing 报告该路由是否由本端发起。
+func (r Route) Outgoing(role Role) bool { return r.From == role }
+
+// EffectiveKind 返回实际生效的处理器形态。
+//
+// 契约里没写 kind 的入站路由按 resp 推导（有回包 = handle，无回包 = notify），
+// 这让手写 IR 与旧契约都能产出同样的方法。
+func (r Route) EffectiveKind(role Role) Kind {
+	if r.Kind != KindNone {
+		return r.Kind
+	}
+	if r.Incoming(role) {
+		if r.Resp != "" {
+			return KindHandle
+		}
+		return KindNotify
+	}
+	return KindNone
+}
+
+// IsTask 报告该路由是否由调度器驱动（once / periodic）。
+func (r Route) IsTask() bool { return r.Kind == KindOnce || r.Kind == KindPeriodic }
 
 // Model 是一条路由的收发模型。
 type Model int

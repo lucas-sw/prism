@@ -6,9 +6,17 @@ package interaction
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 )
+
+// ErrNoScheduler 表示当前上下文没有挂调度器（不在运行时里）。
+var ErrNoScheduler = errors.New("prism/interaction: scheduler not attached")
+
+// ErrOffline 表示目标连接不在线。
+var ErrOffline = errors.New("prism/interaction: peer offline")
 
 // Conn 是单播收发能力，由 L3 连接实现；Device 提供该连接的身份。
 type Conn interface {
@@ -71,4 +79,15 @@ func (c *Context) Set(key string, v any) {
 func (c *Context) Get(key string) (any, bool) {
 	v, ok := c.Values[key]
 	return v, ok
+}
+
+// SetTimer 运行期调整某条周期任务的间隔；d <= 0 表示恢复任务自身的默认值。
+//
+// 任务名就是生成的路由方法名（如 "Ping"）。
+func (c *Context) SetTimer(task string, d time.Duration) error {
+	s, ok := SchedulerFrom(c.Base)
+	if !ok {
+		return ErrNoScheduler
+	}
+	return s.SetInterval(task, d)
 }

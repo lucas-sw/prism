@@ -66,7 +66,7 @@ func (e SkeletonEmitter) emitServiceTree(p *ir.Project, svc ir.Service) ([]Artif
 	if err != nil {
 		return nil, err
 	}
-	reqctx, err := emitReqCtx(p, svc)
+	reqctx, err := emitReqCtx(p, svc, e.descFor(svc))
 	if err != nil {
 		return nil, err
 	}
@@ -151,18 +151,25 @@ go run .       # 同时拉起全部服务
 	for _, svc := range sortedService(p) {
 		b.WriteString(fmt.Sprintf("| `services/%s/handler/<msg>.go` | %s 的业务方法（一报文一文件） | 你 |\n", svc.Name, svc.Name))
 	}
-	b.WriteString(`| ` + "`services/<svc>/handler/on_login.go`" + ` 等 | 生命周期：启动、登录、断线、应答 | 你 |
-| ` + "`services/<svc>/handler/internal/`" + ` | 自起子服务（登录后启动） | 你 |
+	b.WriteString(`| ` + "`services/<svc>/handler/timer.go`" + ` | 每条周期任务的默认间隔 | 你 |
+| ` + "`services/<svc>/handler/handler.go`" + ` | ` + "`Handler`" + ` 结构体（可加业务字段） | 你 |
 | ` + "`services/<svc>/api.go`" + ` | 对外门面（` + "`public`" + ` 路由自动生成） | 你或生成器 |
 | ` + "`services/<svc>/reqctx/reqctx.go`" + ` | 请求上下文与身份方法 | 生成器（勿改） |
 | ` + "`gen/**`" + ` | 编解码、注册表、启动编排 | 生成器（勿改，可随时删除重建） |
 | ` + "`proto/**`" + ` | 契约（消息 + 路由 + 端口） | 你 |
 
 最简接入：在 ` + "`services/<svc>/handler/`" + ` 下补方法体即可。
+**所有资源都从 ` + "`ctx`" + ` 拿**：` + "`ctx.Cache`" + ` / ` + "`ctx.DB`" + ` / ` + "`ctx.Session`" + `，` + "`Handler`" + ` 上不持有它们。
 
-` + "```go\n" + `// 已有文件，只改方法体
+` + "```go\n" + `// 入站：收 + 回
 func (h *Handler) Login(ctx *reqctx.ReqCtx, req *pb.LoginReq) (*pb.LoginAns, error) {
     return &pb.LoginAns{Ok: true}, nil
+}
+
+// 出站：周期发送（Timer 决定间隔）
+func (h *Handler) Ping(ctx *reqctx.ReqCtx) error {
+    var ans pb.PingAns
+    return ctx.Session.Send(pb.CmdPing, &pb.PingReq{Ts: time.Now().Unix()}, &ans)
 }
 ` + "```\n" + `
 新增一条消息：改 ` + "`proto/`" + ` 里的 ` + "`[[route]]`" + ` 后重跑 ` + "`prism gen`" + `，
@@ -182,7 +189,9 @@ func (h *Handler) Login(ctx *reqctx.ReqCtx, req *pb.LoginReq) (*pb.LoginAns, err
 | ` + "`[[route]] from/req/resp`" + ` | 谁发起、请求与应答消息；省略 ` + "`resp`" + ` 即单向 |
 | ` + "`req_cmd` / `resp_cmd`" + ` | 命令号（` + "`envelope`" + ` 可省略） |
 | ` + "`group`" + ` | 业务分组 → ` + "`handler/<group>/`" + ` 目录 |
-| ` + "`[route.trigger]`" + ` | ` + "`login_after`" + `（登录后首包）+ ` + "`interval`" + `（周期），可叠加 |
+| ` + "`kind`" + ` | 处理器形态：` + "`handle`" + `（收+回）/` + "`notify`" + `（只收）/` + "`once`" + `（一次性发）/` + "`periodic`" + `（周期发） |
+| ` + "`interval` / `interval_from`" + ` | 周期默认值与「应答里可改周期」的字段名 |
+| ` + "`[[task]] name/interval`" + ` | 不绑报文的本地周期任务 |
 | ` + "`[cache]` / `[db]`" + ` | 服务级缓存与 SQLite；未启用则不生成代码 |
 
 其余键与默认值见框架文档《TOML 关键字参考》。
@@ -195,7 +204,7 @@ func (h *Handler) Login(ctx *reqctx.ReqCtx, req *pb.LoginReq) (*pb.LoginAns, err
 ` + "```bash\ngo run .          # 前台运行（Ctrl-C 优雅退出）\n" + `go build -o app . && ./app &   # 后台运行
 ` + "```\n\n" + `- 日志：stdout，结构化 ` + "`slog`" + `（` + "`banner`" + ` / ` + "`listen`" + ` / ` + "`online`" + ` / ` + "`frame`" + ` / ` + "`serve`" + `）
 - 退出信号：` + "`SIGINT` / `SIGTERM`" + `，框架按「停止收包 → 等待在途 → 停调度 → 关连接」有序关闭
-- 设备在线状态：` + "`online`" + ` / ` + "`offline`" + ` 日志；业务可在 ` + "`on_login.go`" + ` 自建健康检查
+- 设备在线状态：` + "`online`" + ` / ` + "`offline`" + ` 日志；业务用 ` + "`ctx.Session.Send`" + ` 的返回错误感知断线
 
 `)
 
