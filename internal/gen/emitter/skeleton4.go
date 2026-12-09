@@ -300,24 +300,16 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 	if needsTimer(svc) {
 		hf.Use("time")
 	}
-	hcache := hf.Use("github.com/lucas-sw/prism/pkg/cache")
-	hdb := ""
-	if svc.DB.Enabled {
-		hdb = hf.Use("github.com/lucas-sw/prism/pkg/db")
-	}
 	hf.L("// Handler 承载本服务的全部业务方法与依赖（一个报文 / 一个任务一个文件）。")
 	hf.L("//")
 	hf.L("// 这个类型归业务所有：prism gen 只在文件缺失时生成，之后可以自由加字段。")
 	hf.L("//")
 
+	hf.L("// 缓存与数据库不在这里：用包级单例 store.Store() 取。")
 	hf.L("type Handler struct {")
 	hf.L("	Session *Session")
-	hf.L("	Cache   *%s.Store // nil 表示契约未启用 [cache]", hcache)
-	if svc.DB.Enabled {
-		hf.L("	DB      *%s.DB // nil 表示契约未启用 [db]", hdb)
-	}
 	hf.L("")
-	hf.L("	// 以下由 gen/boot 注入，业务不要直接改。")
+	hf.L("	// 以下由 app/boot 注入，业务不要直接改。")
 	hf.L("	egress   *%s.Egress", hinter)
 	hf.L("	conn     func() %s.Conn // 本端连接（客户端断线重连后自动指向新连接）", hinter)
 	if svc.Role == ir.RoleServer {

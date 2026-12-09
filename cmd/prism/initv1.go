@@ -176,7 +176,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"` + module + `/gen/boot"
+	"` + module + `/app/boot"
 )
 
 func main() {
@@ -195,7 +195,7 @@ import (
 	"context"
 	"time"
 
-	pb "` + module + `/gen/pb/echo"
+	pb "` + module + `/app/pb/echo"
 )
 
 // Ping 每 2 秒发一次（周期见 Timer，默认值来自契约的 interval）。
@@ -214,7 +214,7 @@ func echoProtoV1() string {
 
 package echo;
 
-// 不必写 option go_package：prism gen 会自动注入 gen/pb。
+// 不必写 option go_package：prism gen 会自动注入 app/pb。
 
 message PingReq {
   uint64 seq = 1;

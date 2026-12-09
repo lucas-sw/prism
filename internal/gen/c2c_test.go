@@ -63,7 +63,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"`+module+`/gen/boot"
+	"`+module+`/app/boot"
 )
 
 func main() {
@@ -156,7 +156,7 @@ func run(t *testing.T, dir, name string, args ...string) {
 // 也能拿到完整日志（固定 sleep 超时只能看到空输出）。
 func runUntil(t *testing.T, root string, timeout time.Duration, desc string, pred func(string) bool) string {
 	t.Helper()
-	bin := filepath.Join(root, "app")
+	bin := filepath.Join(root, "bin/app")
 	run(t, root, "go", "build", "-o", bin, ".")
 	cmd := exec.Command(bin)
 	cmd.Dir = root
@@ -228,7 +228,7 @@ func writeMethods(t *testing.T, root, module, svc, file string, methods string, 
 	writeFile(t, filepath.Join(dir, file), `package handler
 
 import (
-	pb "`+module+`/gen/pb/echo"
+	pb "`+module+`/app/pb/echo"
 `+imps+`)
 
 `+methods)
@@ -484,17 +484,17 @@ func NewAPI() *API {
 // Version 返回服务版本。
 func (a *API) Version() string { return "v1" }
 
-// Notify 无返回值方法：必须能进入 gen/p 的接口。
+// Notify 无返回值方法：必须能进入 app/service 的接口。
 func (a *API) Notify(id string) {}
 `,
-		// client 通过 gen/p 调用 server，并并发读写 p.Cache。
+		// client 通过 app/service 调用 server，并并发读写 p.Cache。
 		"services/echo_client/api.go": `package echo_client
 
 import (
 	"fmt"
 	"sync"
 
-	"example.com/c2cfa/gen/p"
+	"example.com/c2cfa/app/service"
 	"example.com/c2cfa/services/echo_client/store"
 )
 
@@ -544,7 +544,7 @@ import (
 	"syscall"
 	"time"
 
-	"example.com/c2cfa/gen/boot"
+	"example.com/c2cfa/app/boot"
 	echoclient "example.com/c2cfa/services/echo_client"
 )
 
@@ -649,7 +649,7 @@ import (
 	"context"
 	"errors"
 
-	pb "example.com/c2cbool/gen/pb/echo"
+	pb "example.com/c2cbool/app/pb/echo"
 )
 
 // Ping 返回 bool-only 失败应答。

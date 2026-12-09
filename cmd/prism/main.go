@@ -98,9 +98,9 @@ func usage() {
   proto/<group>/*.proto       消息定义（手写）
   proto/<group>/*.toml        契约：1 个 TOML = 1 个服务（含 listen 或 dial）
   proto/<group>/*.spec.toml   纯契约（不含端点），供端点契约 use 复用
-  gen/pb/                     消息代码与命令号常量（生成）
-  gen/p/                      跨服务门面 p.Log / p.Cache / p.DB / p.<Service>（生成）
-  gen/boot/<service>/         编解码装配、路由分发、启停编排（生成）
+  app/pb/                     消息代码与命令号常量（生成）
+  app/service/                      跨服务门面 p.Log / p.Cache / p.DB / p.<Service>（生成）
+  app/boot/<service>/         编解码装配、路由分发、启停编排（生成）
   services/<service>/         handler.go / api.go / logic.go / store.go（手写，gen 不覆盖）
 
 契约顶层键:

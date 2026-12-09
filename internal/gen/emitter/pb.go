@@ -28,7 +28,7 @@ func (e PbEmitter) Emit(p *ir.Project) ([]Artifact, error) {
 
 // emitPBCommands 按协议分组产出命令号常量（每组一个文件、一个包）。
 //
-// 报文按分组装配：gen/pb/<stem>/prism_pb.go，package <stem>。
+// 报文按分组装配：app/pb/<stem>/prism_pb.go，package <stem>。
 // 分组之间互不干扰，同名消息/命令不会冲突。
 func (PbEmitter) emitPBCommands(p *ir.Project) ([]Artifact, error) {
 	byProto := map[string][]ir.Service{}
@@ -66,7 +66,7 @@ func (PbEmitter) emitPBCommands(p *ir.Project) ([]Artifact, error) {
 			return nil, err
 		}
 		out = append(out, Artifact{
-			Path:    "gen/pb/" + stem + "/prism_pb.go",
+			Path:    "app/pb/" + stem + "/prism_pb.go",
 			Content: src,
 			Policy:  Overwrite,
 		})
@@ -75,11 +75,11 @@ func (PbEmitter) emitPBCommands(p *ir.Project) ([]Artifact, error) {
 }
 
 // ProtoModule 返回消息包的 import 路径。
-func ProtoModule(p *ir.Project) string { return p.Module + "/gen/pb" }
+func ProtoModule(p *ir.Project) string { return p.Module + "/app/pb" }
 
 // ProtoPkgModule 返回某个协议分组的 pb 包导入路径。
 //
-// 报文按分组装配：一个 .proto 一个包（gen/pb/<stem>），
+// 报文按分组装配：一个 .proto 一个包（app/pb/<stem>），
 // 否则多组同名消息会在同一个包里 redeclare。
 func ProtoPkgModule(p *ir.Project, protoPath string) string {
 	return ProtoModule(p) + "/" + protoStem(protoPath)
@@ -87,9 +87,9 @@ func ProtoPkgModule(p *ir.Project, protoPath string) string {
 
 // CompileProto 用 protoc 生成 .pb.go。
 func CompileProto(root, module, protoPath string) error {
-	// 一个分组一个包：gen/pb/<stem>，包名同为 <stem>。
+	// 一个分组一个包：app/pb/<stem>，包名同为 <stem>。
 	stem := protoStem(protoPath)
-	out := filepath.Join(root, "gen", "pb", stem)
+	out := filepath.Join(root, "app", "pb", stem)
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return err
 	}
@@ -97,7 +97,7 @@ func CompileProto(root, module, protoPath string) error {
 		"-I", filepath.Dir(protoPath),
 		"--go_out=" + out,
 		"--go_opt=paths=source_relative",
-		"--go_opt=M" + filepath.Base(protoPath) + "=" + module + "/gen/pb/" + stem + ";" + stem,
+		"--go_opt=M" + filepath.Base(protoPath) + "=" + module + "/app/pb/" + stem + ";" + stem,
 		protoPath,
 	}
 	if o, err := exec.Command("protoc", args...).CombinedOutput(); err != nil {

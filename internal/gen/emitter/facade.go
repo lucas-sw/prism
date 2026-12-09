@@ -7,7 +7,7 @@ import (
 	"github.com/lucas-sw/prism/internal/gen/ir"
 )
 
-// FacadeEmitter 生成 gen/p：跨服务门面。
+// FacadeEmitter 生成 app/service：跨服务门面。
 //
 // 红线（零循环依赖）：gen/p 只声明纯接口与全局指针，
 // 严禁 import services/* 或 gen/boot —— 实现由 boot 注入。
@@ -24,27 +24,27 @@ func (FacadeEmitter) Emit(p *ir.Project) ([]Artifact, error) {
 	if err != nil {
 		return nil, err
 	}
-	out = append(out, Artifact{Path: "gen/p/base.go", Content: base, Policy: Overwrite})
+	out = append(out, Artifact{Path: "app/service/base.go", Content: base, Policy: Overwrite})
 
 	if len(p.Facades) > 0 {
 		global, err := emitPGlobal(p)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, Artifact{Path: "gen/p/global.go", Content: global, Policy: Overwrite})
+		out = append(out, Artifact{Path: "app/service/global.go", Content: global, Policy: Overwrite})
 	}
 	return out, nil
 }
 
-// emitPBase 生成 gen/p 的基础组件槽。
+// emitPBase 生成 app/service 的基础组件槽。
 //
 // 只保留进程级日志：cache 与 db 是服务级资源，由每个服务在自己的
-// gen/boot/<svc> 里装配，生成器不再在 gen/p 里伪造内存实现。
+// app/boot/<svc> 里装配，生成器不再在 gen/p 里伪造内存实现。
 func emitPBase() ([]byte, error) {
 	g := goFile("p")
 	g.Use("log/slog")
 
-	g.L("// Log 是进程级日志；各服务的 cache / db 由 gen/boot/<svc> 独立装配。")
+	g.L("// Log 是进程级日志；各服务的 cache / db 由 app/boot/<svc> 独立装配。")
 	g.L("var Log *slog.Logger = slog.Default()")
 	return g.Bytes()
 }

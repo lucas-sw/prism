@@ -9,7 +9,7 @@ import (
 	"github.com/lucas-sw/prism/internal/gen/ir"
 )
 
-// BootEmitter 生成 gen/boot：编解码装配、路由分发与启停编排。
+// BootEmitter 生成 app/boot：编解码装配、路由分发与启停编排。
 //
 // 设计约束（薄生成、厚运行时）：
 //   - 生成代码不写连接循环、重连、ticker、goroutine 调度——这些在 pkg/session；
@@ -44,13 +44,13 @@ func (e BootEmitter) Emit(p *ir.Project) ([]Artifact, error) {
 	if err != nil {
 		return nil, err
 	}
-	out = append(out, Artifact{Path: "gen/boot/boot.go", Content: entry, Policy: Overwrite})
+	out = append(out, Artifact{Path: "app/boot/boot.go", Content: entry, Policy: Overwrite})
 	return out, nil
 }
 
 // emitService 生成单个服务的 boot 包。
 func (e BootEmitter) emitService(p *ir.Project, svc ir.Service) ([]Artifact, error) {
-	dir := "gen/boot/" + svc.Name
+	dir := "app/boot/" + svc.Name
 	var out []Artifact
 
 	// ① codec.go：命令表 + Matcher + Codec（由驱动产出固定部分，此处补 Protocol）。
@@ -391,7 +391,7 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("")
 	if svc.Role == ir.RoleServer {
 		g.Use("sync")
-		g.L("// ready 在监听成功后关闭：pkg/app 据此先起 server、再起依赖它的 client。")
+		g.L("// ready 在监听成功后关闭：pkg/launcher 据此先起 server、再起依赖它的 client。")
 		g.L("var (")
 		g.L("\treadyOnce sync.Once")
 		g.L("\treadyCh   = make(chan struct{})")
@@ -493,8 +493,8 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 	g.L("\tdefer func() { Runtime = nil }()")
 	if serviceHasPublic(p, svc.Name) {
 		apiPkg := g.Use(svc.Pkg(p.Module))
-		facadePkg := g.Use(p.Module + "/gen/p")
-		g.L("\t%s.%s = %s.NewAPI(impl)", facadePkg, ir.GoIdent(svc.Name), apiPkg)
+		svcAlias := g.UseAs(p.Module+"/app/service", facadeAlias(""))
+		g.L("\t%s.%s = %s.NewAPI(impl)", svcAlias, ir.GoIdent(svc.Name), apiPkg)
 	}
 	g.L("")
 	g.L("\t// 调度器先暂停：一次性任务跑完再放开，保证登录先于周期发送。")
@@ -573,7 +573,7 @@ func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
 // customCodecImport 返回自写 codec 的导入路径；未声明时返回空串。
 //
 // 契约里写 [codec] file = "codec.go"（相对 proto 目录），
-// 生成的 boot 包按 gen/pb/<stem> 的同一套规则推导包路径。
+// 生成的 boot 包按 app/pb/<stem> 的同一套规则推导包路径。
 func customCodecImport(p *ir.Project, svc ir.Service) string {
 	if svc.Codec.Custom == "" {
 		return ""
@@ -607,15 +607,15 @@ func emitCodecAdapter(svc ir.Service, importPath string) ([]byte, error) {
 	return g.Bytes()
 }
 
-// emitBootEntry 生成 gen/boot/boot.go：按契约拉起全部服务。
+// emitBootEntry 生成 app/boot/boot.go：按契约拉起全部服务。
 func emitBootEntry(p *ir.Project) ([]byte, error) {
 	g := goFile("boot")
 	g.Use("context")
 	g.Use("log/slog")
 	g.Use("os")
-	g.UseAs("github.com/lucas-sw/prism/pkg/app", "app")
+	g.UseAs("github.com/lucas-sw/prism/pkg/launcher", "launcher")
 	for _, svc := range sortedService(p) {
-		g.UseAs(p.Module+"/gen/boot/"+svc.Name, bootAlias(svc.Name))
+		g.UseAs(p.Module+"/app/boot/"+svc.Name, bootAlias(svc.Name))
 	}
 	// 门面注入分两路：
 	//   - 声明了 public 路由的服务：由它自己的 run.go 用 handler 实例注入；
@@ -626,8 +626,9 @@ func emitBootEntry(p *ir.Project) ([]byte, error) {
 			handFacades = append(handFacades, f)
 		}
 	}
+	facadePkg := ""
 	if len(handFacades) > 0 {
-		g.Use(p.Module + "/gen/p")
+		facadePkg = g.UseAs(p.Module+"/app/service", facadeAlias(""))
 		for _, f := range handFacades {
 			g.UseAs(p.Module+"/services/"+f.Service, facadeAlias(f.Service))
 		}
@@ -635,7 +636,7 @@ func emitBootEntry(p *ir.Project) ([]byte, error) {
 
 	g.L("// RegisterAll 注入手写门面并注册全部服务。")
 	g.L("//")
-	g.L("// 顺序不在这里决定：pkg/app 按 order → 角色（server 先）→ 名字排序，")
+	g.L("// 顺序不在这里决定：pkg/launcher 按 order → 角色（server 先）→ 名字排序，")
 	g.L("// 并在 server 就绪（Ready 关闭）后才拉起下一个服务。")
 	g.L("func RegisterAll() {")
 	if len(handFacades) > 0 {
@@ -644,9 +645,9 @@ func emitBootEntry(p *ir.Project) ([]byte, error) {
 		for _, f := range handFacades {
 			switch f.NewAPIArgs {
 			case 0:
-				g.L("\tp.%s = %s.NewAPI()", ir.GoIdent(f.Service), facadeAlias(f.Service))
+				g.L("\t%s.%s = %s.NewAPI()", facadePkg, ir.GoIdent(f.Service), facadeAlias(f.Service))
 			case 1:
-				g.L("\tp.%s = %s.NewAPI(nil)", ir.GoIdent(f.Service), facadeAlias(f.Service))
+				g.L("\t%s.%s = %s.NewAPI(nil)", facadePkg, ir.GoIdent(f.Service), facadeAlias(f.Service))
 			default:
 				// 签名未知或参数多于 1 个：交给业务自己在 main 里注入。
 			}
@@ -654,7 +655,7 @@ func emitBootEntry(p *ir.Project) ([]byte, error) {
 		g.L("")
 	}
 	for _, svc := range sortedService(p) {
-		g.L("\tapp.Register(app.Spec{")
+		g.L("\tlauncher.Register(launcher.Spec{")
 		g.L("\t\tName: %s, Role: %s, Order: %d,", quote(svc.Name), quote(string(svc.Role)), svc.Order)
 		g.L("\t\tRun: %s.Run, Ready: %s.Ready(),", bootAlias(svc.Name), bootAlias(svc.Name))
 		g.L("\t})")
@@ -664,7 +665,7 @@ func emitBootEntry(p *ir.Project) ([]byte, error) {
 	g.L("// Run 拉起注册的服务：默认全部，可用 -services=a,b 或 PRISM_SERVICES 只起一部分。")
 	g.L("func Run(ctx context.Context, logger *slog.Logger) error {")
 	g.L("\tRegisterAll()")
-	g.L("\treturn app.Run(ctx, logger, app.Only(app.ServicesFromArgs(os.Args[1:])...))")
+	g.L("\treturn launcher.Run(ctx, logger, launcher.Only(launcher.ServicesFromArgs(os.Args[1:])...))")
 	g.L("}")
 	g.L("")
 	g.L("// MustRun 是 main 的极简入口：失败直接退出。")
@@ -695,13 +696,16 @@ func clientID(svc ir.Service) string {
 	return ""
 }
 
-// bootAlias 返回 gen/boot/<svc> 的 import 别名。
+// bootAlias 返回 app/boot/<svc> 的 import 别名。
 func bootAlias(name string) string {
 	return "svc" + ir.GoIdent(name)
 }
 
-// facadeAlias 返回 services/<svc> 的 import 别名。
+// facadeAlias 返回 services/<svc> 的 import 别名；name 为空时返回门面包的别名。
 func facadeAlias(name string) string {
+	if name == "" {
+		return "facade"
+	}
 	return "svcapi" + ir.GoIdent(name)
 }
 
@@ -723,7 +727,7 @@ func stringFields(desc *codec.ProtoDesc, msg string) []string {
 	return out
 }
 
-// emitEnvelope 生成 gen/boot/<svc>/envelope.go：信封 codec。
+// emitEnvelope 生成 app/boot/<svc>/envelope.go：信封 codec。
 //
 // 仅在 codec = envelope 时产出。命令号来自 oneof 分支字段号。
 func (e BootEmitter) emitEnvelope(p *ir.Project, svc ir.Service) ([]byte, bool, error) {

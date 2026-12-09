@@ -106,13 +106,13 @@ name interval                                                                   
 
 | 路径 | 内容 | 策略 |
 |---|---|---|
-`gen/pb/<group>/<group>.pb.go` | 消息代码 | protoc |
-`gen/pb/<group>/prism_pb.go` | 命令号常量 | 覆盖 |
-`gen/p/` | `p.Log` + 跨服务门面 `p.<Service>` | 覆盖 |
-`gen/boot/boot.go` | 拉起全部服务 | 覆盖 |
-`gen/boot/<svc>/codec.go` | 命令表 + 配对 + 消息工厂 | 覆盖 |
-`gen/boot/<svc>/bind.go` | 身份提取 | 覆盖 |
-`gen/boot/<svc>/run.go` | 装配：Config / 任务表 / 启停 | 覆盖 |
+`app/pb/<group>/<group>.pb.go` | 消息代码 | protoc |
+`app/pb/<group>/prism_pb.go` | 命令号常量 | 覆盖 |
+`app/service/` | `p.Log` + 跨服务门面 `p.<Service>` | 覆盖 |
+`app/boot/boot.go` | 拉起全部服务 | 覆盖 |
+`app/boot/<svc>/codec.go` | 命令表 + 配对 + 消息工厂 | 覆盖 |
+`app/boot/<svc>/bind.go` | 身份提取 | 覆盖 |
+`app/boot/<svc>/run.go` | 装配：Config / 任务表 / 启停 | 覆盖 |
 `services/<svc>/handler/z_session.go` | `Session.Send` / `SendNoReply` | 覆盖 |
 `services/<svc>/handler/z_handler.go` | 统一注册表 `Handlers()` | 覆盖 |
 `services/<svc>/handler/<msg>.go` | 业务方法（一报文一文件，全部平铺） | 首次生成

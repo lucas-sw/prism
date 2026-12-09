@@ -170,7 +170,7 @@ func (h *Handler) Ping(ctx context.Context, req *pb.PingReq) (*pb.PingAns, error
 
 ## 5. 跨服务调用
 
-`services/A` **禁止**直接 import `services/B`（`prism check` 会拦截）。一律经 `gen/p`：
+`services/A` **禁止**直接 import `services/B`（`prism check` 会拦截）。一律经 `app/service`：
 
 ```go
 p.Log.Info("...")
@@ -178,7 +178,7 @@ p.Cache.Set("k", "v")
 p.EchoServer.Version()
 ```
 
-`gen/p` 只声明纯接口，永不 import `services/*`，因此不存在循环依赖。
+`app/service` 只声明纯接口，永不 import `services/*`，因此不存在循环依赖。
 
 ## 6. 出站：`h.Session`
 

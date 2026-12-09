@@ -1,6 +1,6 @@
-// Package app 是服务装配的「启动顺序层」：每个服务把 Run 注册进来，app 统一拉起。
+// Package launcher 是服务装配的「启动顺序层」：每个服务把 Run 注册进来，launcher 统一拉起。
 //
-// 生成的 gen/boot/boot.go 只负责注册（RegisterAll），启动语义（谁先谁后、失败是否
+// 生成的 app/boot/boot.go 只负责注册（RegisterAll），启动语义（谁先谁后、失败是否
 // 拖垮整体、只起哪几个）集中在这里，避免散落在生成物里。
 //
 // 顺序规则（与生成物解耦，运行时也成立）：
@@ -11,7 +11,7 @@
 //
 // server 的 Run 会阻塞到 ctx 取消，所以顺序靠 Ready 通道保证：server 的
 // assembly 监听成功后才关闭 Ready，app 等到它关闭再拉起下一个服务。
-package app
+package launcher
 
 import (
 	"context"

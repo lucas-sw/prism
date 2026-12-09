@@ -41,14 +41,14 @@ prism gen && go mod tidy && go run .
 | **1 个 TOML = 1 个服务** | 含 `listen` 或 `dial` 即一个服务；不含端点的 `.spec.toml` 供 `use` 复用（仅 1 层） |
 | **三种线格式** | `cmd16` / `cmd32` / `envelope(Packet+oneof)`，改一行 `codec` 即可切换 |
 | **两种传输** | `tcp://` 与 `udp://`，业务代码完全无感（UDP 一报文一帧，不加长度前缀） |
-| **报文按分组装配** | 一个 `.proto` 一个包：`gen/pb/<group>/`，同名消息跨组不冲突 |
+| **报文按分组装配** | 一个 `.proto` 一个包：`app/pb/<group>/`，同名消息跨组不冲突 |
 | **五种处理器形态** | `handle` 收+回 / `notify` 只收 / `once` 一次 / `periodic` 周期 / 本地 `[[task]]` |
 | **依赖挂在 handler 上** | `h.Session` / `h.Cache` / `h.DB` / `h.SetTimer`；业务方法第一个参数是标准 `context.Context` |
 | **一报文一文件** | 每条路由一个文件，文件名 = 方法名，全部平铺在 `handler/` |
 | **public 暴露业务** | 标了 `public` 的路由自动生成 `api.go`，其他服务经 `p.<Svc>` 调用 |
 | **服务级资源** | `[cache]` / `[db]` 按服务装配，每服务一份实例，注入到 handler（`h.Cache` / `h.DB`） |
 | **身份在运行时** | 契约只说「哪个字段是身份」，值取运行时 `ClientID`，可用 `SetClientID` 换 |
-| **零循环依赖** | `services/A` 禁止 import `services/B`，跨服务只经 `gen/p` 的 `p.<Service>` |
+| **零循环依赖** | `services/A` 禁止 import `services/B`，跨服务只经 `app/service` 的 `p.<Service>` |
 
 ## 契约
 
@@ -114,9 +114,9 @@ interval   = "2s"                 # 周期发送（仅发起端）
 
 ```text
 proto/<group>/                 *.proto + *.{server,client}.toml + 可选 *.spec.toml（手写）
-gen/pb/<group>/                消息代码 + 命令号常量（生成）
-gen/p/                         p.Log 与跨服务门面 p.<Service>（生成）
-gen/boot/<service>/            编解码装配、启停编排（生成）
+app/pb/<group>/                消息代码 + 命令号常量（生成）
+app/service/                         p.Log 与跨服务门面 p.<Service>（生成）
+app/boot/<service>/            编解码装配、启停编排（生成）
 services/<service>/            手写，只首次生成骨架
 ├── api.go                     对外契约（有 public 路由时自动生成）
 ├── store/store.go             服务独占的 cache / db（首次生成，之后你改）

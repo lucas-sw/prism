@@ -16,10 +16,10 @@ import (
 // 本文件实现 V1 的领域隔离红线检查（prism check 与 prism gen 共用）。
 //
 // 规则（单向 DAG）：
-//  1. services/A 不得直接 import services/B —— 跨服务一律经 gen/p（p.<Service>）。
-//  2. gen/p 不得 import services/* 或 gen/boot —— 这条是「零循环依赖」的根。
-//  3. services/* 不得 import gen/boot（装配只能由 main.go 发起）。
-//  4. 其余目录（gen/pb、gen/boot）不受限。
+//  1. services/A 不得直接 import services/B —— 跨服务一律经 app/service（service.<Service>）。
+//  2. app/service 不得 import services/* 或 app/boot —— 这条是「零循环依赖」的根。
+//  3. services/* 不得 import app/boot（装配只能由 main.go 发起）。
+//  4. 其余目录（app/pb、app/boot）不受限。
 
 // cmdCheckV1 实现 prism check：契约校验 + 领域隔离红线。
 func cmdCheckV1(args []string) int {
@@ -82,7 +82,7 @@ func collectImportsV1(root, module string) ([]importRefV1, error) {
 	fset := token.NewFileSet()
 	prefix := module + "/"
 
-	for _, base := range []string{"services", "gen"} {
+	for _, base := range []string{"services", "app"} {
 		dir := filepath.Join(root, base)
 		err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 			if err != nil || info.IsDir() || !strings.HasSuffix(path, ".go") {
@@ -116,27 +116,27 @@ func collectImportsV1(root, module string) ([]importRefV1, error) {
 
 // isolationViolation 返回单条 import 的违规说明；合法返回空串。
 func isolationViolation(owner, target string) string {
-	// 规则 2：gen/p 是叶子，不得反向依赖服务与装配。
-	if owner == "gen/p" || strings.HasPrefix(owner, "gen/p/") {
+	// 规则 2：app/service 是叶子，不得反向依赖服务与装配。
+	if strings.HasPrefix(owner, "app/service/") {
 		if target == "services" || strings.HasPrefix(target, "services/") {
-			return "gen/p 不得 import services/*（否则 services → gen/p → services 形成循环依赖）"
+			return "app/service 不得 import services/*（否则 services → app/service → services 形成循环依赖）"
 		}
-		if target == "gen/boot" || strings.HasPrefix(target, "gen/boot/") {
-			return "gen/p 不得 import gen/boot（装配只能由 main.go 发起）"
+		if target == "app/boot" || strings.HasPrefix(target, "app/boot/") {
+			return "app/service 不得 import app/boot（装配只能由 main.go 发起）"
 		}
 		return ""
 	}
 
-	// 规则 3：服务层不得 import 装配层（gen/boot 自身互相引用是正常的）。
-	if (target == "gen/boot" || strings.HasPrefix(target, "gen/boot/")) && strings.HasPrefix(owner, "services/") {
-		return "services/* 不得 import gen/boot（服务只暴露 Handler/API，装配由 boot 完成）"
+	// 规则 3：服务层不得 import 装配层（app/boot 自身互相引用是正常的）。
+	if (target == "app/boot" || strings.HasPrefix(target, "app/boot/")) && strings.HasPrefix(owner, "services/") {
+		return "services/* 不得 import app/boot（服务只暴露 Handler/API，装配由 boot 完成）"
 	}
 
-	// 规则 1：服务之间一律经 gen/p。
+	// 规则 1：服务之间一律经 app/service。
 	if strings.HasPrefix(owner, "services/") {
 		ownerSvc := serviceOf(owner)
 		if svc, ok := serviceOfImport(target); ok && svc != ownerSvc {
-			return fmt.Sprintf("服务 %s 不得直接 import 服务 %s（跨服务只能经 gen/p 的 p.%s）",
+			return fmt.Sprintf("服务 %s 不得直接 import 服务 %s（跨服务只能经 app/service 的 service.%s）",
 				ownerSvc, svc, goIdentOf(svc))
 		}
 	}
@@ -164,7 +164,7 @@ func serviceOfImport(target string) (string, bool) {
 	return rest, rest != ""
 }
 
-// goIdentOf 把服务名转 PascalCase（与 gen/p 的门面变量名一致）。
+// goIdentOf 把服务名转 PascalCase（与 app/service 的门面变量名一致）。
 func goIdentOf(s string) string {
 	parts := strings.Split(s, "_")
 	var b strings.Builder

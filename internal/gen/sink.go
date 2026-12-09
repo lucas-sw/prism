@@ -94,7 +94,7 @@ func scanFacades(root string, services []ir.Service, overlay map[string][]byte) 
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			// 不再过滤无返回值的方法：api.go 里 func (a *API) Notify(id string)
-			// 这类方法同样要进入 gen/p 的接口定义。
+			// 这类方法同样要进入 app/service 的接口定义。
 			if !ok || !fn.Name.IsExported() {
 				continue
 			}
@@ -176,7 +176,7 @@ func pruneStale(root string, proj *ir.Project, files []emitter.Artifact) error {
 	}
 	// .pb.go 由 protoc 产出，也要保留。
 	for _, protoPath := range proj.Protos {
-		produced["gen/pb/"+stem(protoPath)+".pb.go"] = true
+		produced["app/pb/"+stem(protoPath)+".pb.go"] = true
 	}
 
 	// services/<svc>/handler 下的历史生成物重命名（session.go → z_session.go 等）。
@@ -199,7 +199,14 @@ func pruneStale(root string, proj *ir.Project, files []emitter.Artifact) error {
 		}
 	}
 
-	for _, dir := range []string{filepath.Join(root, "gen", "boot"), filepath.Join(root, "gen", "p")} {
+	// 旧布局 gen/ 已改名为 app/：整目录清理（全是生成物）。
+	if legacy := filepath.Join(root, "gen"); legacyExists(legacy) {
+		if err := os.RemoveAll(legacy); err != nil {
+			return err
+		}
+	}
+
+	for _, dir := range []string{filepath.Join(root, "app", "boot"), filepath.Join(root, "app", "service")} {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue
@@ -223,6 +230,12 @@ func pruneStale(root string, proj *ir.Project, files []emitter.Artifact) error {
 		}
 	}
 	return nil
+}
+
+// legacyExists 判断旧布局目录是否存在。
+func legacyExists(dir string) bool {
+	_, err := os.Stat(dir)
+	return err == nil
 }
 
 // pruneDetector 递归清理子目录里的残留生成物。

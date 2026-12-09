@@ -41,6 +41,11 @@
   业务任意位置 `store.Store().Cache()` / `store.Store().DB()`；未 Init 取用即 panic；
 - `handler` 去掉 `Cache` / `DB` 字段；`[db]` 不再注入 handler；
 - 手写 `api.go` 的门面按实际 `NewAPI` 签名注入，不再盲传 `nil`；
+- 目录/包名重新梳理：
+  - 生成目录 `gen/` → `app/`：`gen/p → app/service`（门面）、`gen/pb → app/pb`、`gen/boot → app/boot`；
+  - 框架包 `pkg/app` → `pkg/launcher`（它只做启动顺序编排，不再与生成目录 `app/` 撞名）；
+  - 旧 `gen/` 目录在 gen 时自动删除；
+- `Handler` 去掉 `Cache` / `DB` 字段：缓存与数据统一走 `store.Store()`；
 - 生成物统一加 `z_` 前缀，让「不该改的文件」在目录里一眼可辨：
   `session.go → z_session.go`、`timer.go → z_timer.go`（包名仍是 handler）；
   升级时自动清理旧名字的生成物（只删带 DO NOT EDIT 头、且未被手改的）；

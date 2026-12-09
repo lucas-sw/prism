@@ -99,7 +99,7 @@ func TestCodecAssembly(t *testing.T) {
 			}
 			p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{s}, Protos: []string{"/p/echo.proto"}}
 			files := emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
-			run := files["gen/boot/echo_server/run.go"]
+			run := files["app/boot/echo_server/run.go"]
 			if run == "" {
 				t.Fatal("缺少 run.go")
 			}
@@ -173,7 +173,7 @@ func TestBindGlue(t *testing.T) {
 	s.Routes = []ir.Route{r}
 	p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{s}, Protos: []string{"/p/echo.proto"}}
 	boot := emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
-	bind := boot["gen/boot/echo_server/bind.go"]
+	bind := boot["app/boot/echo_server/bind.go"]
 	if bind == "" {
 		t.Fatal("声明 bind 后应生成 bind.go")
 	}
@@ -183,7 +183,7 @@ func TestBindGlue(t *testing.T) {
 			t.Fatalf("bind.go 缺少 %q:\n%s", want, bind)
 		}
 	}
-	if !strings.Contains(boot["gen/boot/echo_server/run.go"], "LoginKey:  LoginKey") {
+	if !strings.Contains(boot["app/boot/echo_server/run.go"], "LoginKey:  LoginKey") {
 		t.Fatal("run.go 应注入 LoginKey")
 	}
 }
@@ -211,7 +211,7 @@ func TestIntervalOnlyOnInitiator(t *testing.T) {
 	}
 }
 
-// TestFacadeNoServicesImport 验证 gen/p 不 import services，且 memCache 有锁。
+// TestFacadeNoServicesImport 验证 app/service 不 import services，且 memCache 有锁。
 func TestFacadeNoServicesImport(t *testing.T) {
 	p := &ir.Project{
 		Module:   "example.com/demo",
@@ -226,26 +226,26 @@ func TestFacadeNoServicesImport(t *testing.T) {
 	}
 	files := emit(t, emitter.FacadeEmitter{}, p)
 
-	// gen/p 只保留进程级日志：cache/db 已改为按服务装配，
+	// app/service 只保留进程级日志：cache/db 已改为按服务装配，
 	// 生成器不再在这里伪造内存实现。
-	base := files["gen/p/base.go"]
+	base := files["app/service/base.go"]
 	assertParses(t, "base.go", base)
 	if !strings.Contains(base, "var Log *slog.Logger") {
 		t.Fatalf("base.go 应保留进程级日志:\n%s", base)
 	}
 	for _, forbidden := range []string{"memCache", "noopDB", "CacheAPI", "DBAPI"} {
 		if strings.Contains(base, forbidden) {
-			t.Fatalf("gen/p 不得再伪造 %q（应由各服务装配）:\n%s", forbidden, base)
+			t.Fatalf("app/service 不得再伪造 %q（应由各服务装配）:\n%s", forbidden, base)
 		}
 	}
 
-	global := files["gen/p/global.go"]
+	global := files["app/service/global.go"]
 	assertParses(t, "global.go", global)
 	// 只检查 import 块（注释里会出现 services/* 字样）。
 	if f, err := parser.ParseFile(token.NewFileSet(), "global.go", global, parser.ImportsOnly); err == nil {
 		for _, imp := range f.Imports {
 			if strings.Contains(imp.Path.Value, "/services/") {
-				t.Fatalf("gen/p 不得 import services: %s", imp.Path.Value)
+				t.Fatalf("app/service 不得 import services: %s", imp.Path.Value)
 			}
 		}
 	} else {
@@ -321,7 +321,7 @@ func TestTransportPerEnd(t *testing.T) {
 	}
 	boot := emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
 
-	srvRun, cliRun := boot["gen/boot/echo_server/run.go"], boot["gen/boot/echo_client/run.go"]
+	srvRun, cliRun := boot["app/boot/echo_server/run.go"], boot["app/boot/echo_client/run.go"]
 	if !strings.Contains(srvRun, `transportFor("tcp")`) || !strings.Contains(srvRun, `wirerFor("tcp", "cmd16")`) {
 		t.Fatalf("server 应使用 tcp:\n%s", srvRun)
 	}
@@ -374,8 +374,8 @@ func TestPublicAPI(t *testing.T) {
 		{Name: "Ping", Params: "ctx context.Context, req *pb.PingReq", Results: "*pb.PingAns, error"},
 	}}}
 	pg := emit(t, emitter.FacadeEmitter{}, p)
-	if !strings.Contains(pg["gen/p/global.go"], "Ping(ctx context.Context, req *pbEcho.PingReq) (*pbEcho.PingAns, error)") {
-		t.Fatalf("gen/p 应暴露 public 方法:\n%s", pg["gen/p/global.go"])
+	if !strings.Contains(pg["app/service/global.go"], "Ping(ctx context.Context, req *pbEcho.PingReq) (*pbEcho.PingAns, error)") {
+		t.Fatalf("app/service 应暴露 public 方法:\n%s", pg["app/service/global.go"])
 	}
 }
 
@@ -409,7 +409,7 @@ func TestProjectReadme(t *testing.T) {
 	}
 	// 目录树/分层原理不应出现在正文前半段。
 	firstH2 := strings.Index(text, "## 快速启动")
-	if strings.Contains(text[:firstH2], "分层") || strings.Contains(text[:firstH2], "gen/pb") {
+	if strings.Contains(text[:firstH2], "分层") || strings.Contains(text[:firstH2], "app/pb") {
 		t.Fatal("首屏不应堆砌分层说明或完整目录树")
 	}
 	// 必须点到「改哪里」与业务示例。
@@ -492,7 +492,7 @@ func TestLoginFailureRetries(t *testing.T) {
 	withRetry := base(2 * time.Second)
 	p.Services = []ir.Service{withRetry}
 	boot := emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
-	run := boot["gen/boot/echo_client/run.go"]
+	run := boot["app/boot/echo_client/run.go"]
 	if !strings.Contains(run, "login failed, wait for reconnect") || !strings.Contains(run, "rt.Invalidate(ctx)") {
 		t.Fatalf("有 reconnect 时登录失败应交给重连循环：\n%s", run)
 	}
@@ -500,7 +500,7 @@ func TestLoginFailureRetries(t *testing.T) {
 	noRetry := base(0)
 	p.Services = []ir.Service{noRetry}
 	boot = emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
-	run = boot["gen/boot/echo_client/run.go"]
+	run = boot["app/boot/echo_client/run.go"]
 	if strings.Contains(run, "login failed, wait for reconnect") {
 		t.Fatalf("没有 reconnect 时不应静默重试：\n%s", run)
 	}

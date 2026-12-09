@@ -18,15 +18,15 @@
 
 | 键 | 类型 | 默认 | 作用 | 影响产物 |
 |---|---|---|---|---|
-| `name` | string | 由文件名推导 | 服务名，同时是 Go 包名 | `services/<name>/`、`gen/boot/<name>/` |
+| `name` | string | 由文件名推导 | 服务名，同时是 Go 包名 | `services/<name>/`、`app/boot/<name>/` |
 | `use` | string | 空 | 复用一份 `*.spec.toml`（**只支持 1 层**） | 合并进来的指标与路由 |
-| `listen` | string | 空 | `tcp://host:port` / `udp://host:port`，本端监听 | `gen/boot/<name>/run.go` 的 Listen |
-| `dial` | string | 空 | 同上，本端拨号 | `gen/boot/<name>/run.go` 的 Dial |
+| `listen` | string | 空 | `tcp://host:port` / `udp://host:port`，本端监听 | `app/boot/<name>/run.go` 的 Listen |
+| `dial` | string | 空 | 同上，本端拨号 | `app/boot/<name>/run.go` 的 Dial |
 | `reconnect` | duration | `2s` | 客户端断线重拨间隔 | 重拨循环 |
 | `timeout` | duration | `5s` | 发起请求的默认超时 | `assembly.Config.Protocol.Timeout` |
-| `order` | int | `0`（未指定） | 启动次序，越小越先 | `gen/boot/boot.go` 注册的 `app.Spec.Order` |
-| `proto` | string | 同 stem 的 `.proto` | 协议文件（相对当前 TOML） | `gen/pb/<group>/` |
-| `codec` | string 或 table | `cmd16` | 线格式，见 §2 | `gen/boot/<name>/codec.go` |
+| `order` | int | `0`（未指定） | 启动次序，越小越先 | `app/boot/boot.go` 注册的 `app.Spec.Order` |
+| `proto` | string | 同 stem 的 `.proto` | 协议文件（相对当前 TOML） | `app/pb/<group>/` |
+| `codec` | string 或 table | `cmd16` | 线格式，见 §2 | `app/boot/<name>/codec.go` |
 
 细节：
 
