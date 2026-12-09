@@ -275,7 +275,7 @@ func TestCreateIfMissingPolicy(t *testing.T) {
 		// handler.go 例外：它是业务自己的类型，可以加字段，只首次生成。
 		generated := strings.HasSuffix(f.Path, "/handler/z_handler.go") ||
 			strings.HasSuffix(f.Path, "/handler/z_tasks.go") ||
-			strings.HasSuffix(f.Path, "/handler/session.go") ||
+			strings.HasSuffix(f.Path, "/handler/z_session.go") ||
 			strings.HasSuffix(f.Path, "/store/store.go") ||
 			strings.Contains(f.Path, "/model/")
 		if generated {
@@ -445,9 +445,9 @@ func TestKindsGenerateBusinessShapes(t *testing.T) {
 		"services/echo_server/handler/login.go":       "func (h *Handler) Login(ctx context.Context, req *pb.LoginReq) (*pb.LoginAns, error)",
 		"services/echo_server/handler/kick.go":        "func (h *Handler) Kick(ctx context.Context, req *pb.KickReq) error",
 		"services/echo_client/handler/z_tasks.go":     "NewTask(TaskPing",
-		"services/echo_client/handler/timer.go":       "case TaskPing:",
+		"services/echo_client/handler/z_timer.go":     "case TaskPing:",
 		"services/echo_client/handler/handler.go":     "func (h *Handler) SetTimer(task string, d time.Duration) error",
-		"services/echo_server/handler/session.go":     "func (s *Session) Send(ctx context.Context, clientID string, cmd uint32",
+		"services/echo_server/handler/z_session.go":   "func (s *Session) Send(ctx context.Context, clientID string, cmd uint32",
 	}
 	for path, want := range want {
 		src, ok := files[path]

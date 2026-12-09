@@ -14,7 +14,7 @@
 ```text
                     ┌──────────────────────────────────────────────┐
    L7  业务         │ services/<svc>/handler/<file>.go             │  手写
-                    │        api.go   store/   handler/session.go  │
+                    │        api.go   store/   handler/z_session.go  │
                     └───────────────┬──────────────────────────────┘
                                     │ 只依赖生成物与运行时
                     ┌───────────────▼──────────────────────────────┐
@@ -113,7 +113,7 @@ name interval                                                                   
 `gen/boot/<svc>/codec.go` | 命令表 + 配对 + 消息工厂 | 覆盖 |
 `gen/boot/<svc>/bind.go` | 身份提取 | 覆盖 |
 `gen/boot/<svc>/run.go` | 装配：Config / 任务表 / 启停 | 覆盖 |
-`services/<svc>/handler/session.go` | `Session.Send` / `SendNoReply` | 覆盖 |
+`services/<svc>/handler/z_session.go` | `Session.Send` / `SendNoReply` | 覆盖 |
 `services/<svc>/handler/z_handler.go` | 统一注册表 `Handlers()` | 覆盖 |
 `services/<svc>/handler/<msg>.go` | 业务方法（一报文一文件，全部平铺） | 首次生成
 `services/<svc>/handler/on_*.go` | 生命周期钩子（一函数一文件） | 首次生成

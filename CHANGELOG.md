@@ -41,6 +41,10 @@
   业务任意位置 `store.Store().Cache()` / `store.Store().DB()`；未 Init 取用即 panic；
 - `handler` 去掉 `Cache` / `DB` 字段；`[db]` 不再注入 handler；
 - 手写 `api.go` 的门面按实际 `NewAPI` 签名注入，不再盲传 `nil`；
+- 生成物统一加 `z_` 前缀，让「不该改的文件」在目录里一眼可辨：
+  `session.go → z_session.go`、`timer.go → z_timer.go`（包名仍是 handler）；
+  升级时自动清理旧名字的生成物（只删带 DO NOT EDIT 头、且未被手改的）；
+- 门面扫描优先用本次生成的 api.go：有 public 路由时不会再出现 `p` 里 `var ()`；
 - 新增 `kind = "emit"`：只生成发送方法，框架不注册任何调度，由业务按需推送
   （如 OTA 进度上报）；`emit` 可以加 `public = true`，把发送能力暴露到 `api.go`；
 - SQL 解析支持 SQLite 风格的 `--` 行注释（含行尾注释）、列内联 `PRIMARY KEY`、

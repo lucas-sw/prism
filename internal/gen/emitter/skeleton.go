@@ -83,7 +83,7 @@ func (e SkeletonEmitter) emitServiceTree(p *ir.Project, svc ir.Service) ([]Artif
 		// store 是纯生成物（单例 + Init）：必须随框架版本覆盖，
 		// 否则升级后 gen/boot 用到新 API 而 store 还停在旧版。
 		{Path: dir + "/store/store.go", Content: store, Policy: Overwrite},
-		{Path: dir + "/handler/session.go", Content: session, Policy: Overwrite},
+		{Path: dir + "/handler/z_session.go", Content: session, Policy: Overwrite},
 		{Path: dir + "/api.go", Content: api, Policy: apiPolicy(svc)},
 	}
 	out = append(out, hFiles...)
@@ -160,10 +160,10 @@ go run .       # 同时拉起全部服务
 	for _, svc := range sortedService(p) {
 		b.WriteString(fmt.Sprintf("| `services/%s/handler/<msg>.go` | %s 的业务方法（一报文一文件） | 你 |\n", svc.Name, svc.Name))
 	}
-	b.WriteString(`| ` + "`services/<svc>/handler/timer.go`" + ` | 每条周期任务的默认间隔 | 你 |
+	b.WriteString(`| ` + "`services/<svc>/handler/z_session.go`" + ` | 出站会话 Send / SendNoReply | 生成器（勿改） |
+| ` + "`services/<svc>/handler/z_timer.go`" + ` | 每条周期任务的默认间隔 | 你 |
 | ` + "`services/<svc>/handler/handler.go`" + ` | ` + "`Handler`" + ` 结构体（可加业务字段） | 你 |
 | ` + "`services/<svc>/api.go`" + ` | 对外门面（` + "`public`" + ` 路由自动生成） | 你或生成器 |
-| ` + "`services/<svc>/handler/session.go`" + ` | 出站会话 Send / SendNoReply | 生成器（勿改） |
 | ` + "`gen/**`" + ` | 编解码、注册表、启动编排 | 生成器（勿改，可随时删除重建） |
 | ` + "`proto/**`" + ` | 契约（消息 + 路由 + 端口） | 你 |
 

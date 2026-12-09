@@ -66,7 +66,7 @@ enabled = true
 dsn     = "data/device.db"
 
 [[route]]
-handler    = "session"            # 归属文件：handler/session.go；不写则 default
+handler    = "session"            # 归属文件：handler/z_session.go；不写则 default
 from       = "client"
 req        = "LoginReq"
 resp       = "LoginAns"           # 省略 resp 即单向通知，不回包
@@ -122,10 +122,10 @@ services/<service>/            手写，只首次生成骨架
 ├── store/store.go             服务独占的 cache / db（首次生成，之后你改）
 └── handler/
     ├── handler.go              Handler 结构体 + Session/SetTimer（手写，可加字段）
-    ├── session.go              出站会话 Send / SendNoReply（每次覆盖）
+    ├── z_session.go              出站会话 Send / SendNoReply（每次覆盖）
     ├── z_handler.go           入站分发表 + Deps()（每次覆盖）
     ├── z_tasks.go             任务声明：Once() / Tasks()（每次覆盖）
-    ├── timer.go               每条周期任务的默认间隔（首次生成）
+    ├── z_timer.go               每条周期任务的默认间隔（首次生成）
     ├── login.go               业务方法：全部平铺在 Handler 上
     └── <task>.go              本地周期任务（[[task]]）
 main.go                        入口，只调用 boot.MustRun(ctx)

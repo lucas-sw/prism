@@ -163,6 +163,12 @@ func formatNode(buf *bytes.Buffer, fset *token.FileSet, node ast.Node) error {
 }
 
 // pruneStale 删除不再产出的 prism 生成物（保留手写文件）。
+// legacyGenerated 是「旧文件名 → 新文件名」，用于升级时清理历史产物。
+var legacyGenerated = map[string]string{
+	"session.go": "z_session.go",
+	"timer.go":   "z_timer.go",
+}
+
 func pruneStale(root string, proj *ir.Project, files []emitter.Artifact) error {
 	produced := map[string]bool{}
 	for _, f := range files {
@@ -171,6 +177,26 @@ func pruneStale(root string, proj *ir.Project, files []emitter.Artifact) error {
 	// .pb.go 由 protoc 产出，也要保留。
 	for _, protoPath := range proj.Protos {
 		produced["gen/pb/"+stem(protoPath)+".pb.go"] = true
+	}
+
+	// services/<svc>/handler 下的历史生成物重命名（session.go → z_session.go 等）。
+	// 旧文件带着 DO NOT EDIT 头，删掉不会误伤手写代码。
+	for _, svc := range proj.Services {
+		dir := filepath.Join(root, "services", svc.Name, "handler")
+		for old, renamed := range legacyGenerated {
+			oldPath := filepath.Join(dir, old)
+			newPath := filepath.Join(dir, renamed)
+			// 新文件已落盘（CreateIfMissing 的在，覆盖式的也在）才删旧文件。
+			if _, err := os.Stat(newPath); err != nil {
+				continue
+			}
+			if !isGenerated(oldPath) {
+				continue // 用户改过的旧文件，保留
+			}
+			if err := os.Remove(oldPath); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
 	}
 
 	for _, dir := range []string{filepath.Join(root, "gen", "boot"), filepath.Join(root, "gen", "p")} {

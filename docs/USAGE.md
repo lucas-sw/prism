@@ -38,7 +38,7 @@ demo/
 │   └── boot/<service>/        codec.go / bind.go / envelope.go / run.go
 ├── services/<service>/        ★ 你维护：业务实现
 │   ├── api.go                 public 路由生成；否则手写对外门面
-│   ├── handler/session.go     出站会话 Send / SendNoReply（生成，覆盖）
+│   ├── handler/z_session.go     出站会话 Send / SendNoReply（生成，覆盖）
 │   ├── store/store.go         cache / db（首次生成）
 │   └── handler/
 │       ├── handler.go         结构体 + New + Outbound（首次生成）
@@ -49,7 +49,7 @@ demo/
 └── go.mod
 ```
 
-**所有权**：`gen/` 下全部会被重写；`services/` 与 `proto/` 只在缺失时创建，**永不覆盖**（`z_handler.go`、`z_tasks.go`、`session.go` 例外，它们随契约覆盖）。
+**所有权**：`gen/` 下全部会被重写；`services/` 与 `proto/` 只在缺失时创建，**永不覆盖**（`z_handler.go`、`z_tasks.go`、`z_session.go` 例外，它们随契约覆盖）。
 
 ## 3. 契约关键字
 
@@ -161,10 +161,10 @@ func (h *Handler) Ping(ctx context.Context, req *pb.PingReq) (*pb.PingAns, error
 | 文件 | 职责 | 谁维护 |
 |---|---|---|
 | `handler/handler.go` | `Handler` 结构体、`New`、`SetTimer` | 你（可加字段） |
-| `handler/session.go` | 出站会话 `Send` / `SendNoReply` | 生成（覆盖） |
+| `handler/z_session.go` | 出站会话 `Send` / `SendNoReply` | 生成（覆盖） |
 | `handler/z_handler.go` | 入站分发表 | 生成（覆盖） |
 | `handler/z_tasks.go` | 任务名常量、`Once()`、`Tasks()` | 生成（覆盖） |
-| `handler/timer.go` | 每条周期任务的默认间隔 | 你（首次生成） |
+| `handler/z_timer.go` | 每条周期任务的默认间隔 | 你（首次生成） |
 | `handler/<msg>.go` | 业务方法，一报文一文件 | 你 |
 | `api.go` | 对外门面；有 `public` 路由时由生成器产出 | 生成或你 |
 

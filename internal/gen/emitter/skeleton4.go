@@ -14,13 +14,14 @@ import (
 //
 //	services/<svc>/
 //	├── api.go                    package <svc>    对外契约（public 路由生成）
-//	├── session.go                出站会话：Send / SendNoReply
+//	├── z_session.go              出站会话：Send / SendNoReply
 //	├── store/store.go            package store    服务独占的 cache / db
 //	└── handler/                  package handler  业务层
 //	    ├── handler.go            结构体 + New（手写，可加字段）
 //	    ├── z_handler.go          入站分发表 + Deps（每次覆盖）
 //	    ├── z_tasks.go            任务声明：Once / Tasks（每次覆盖）
-//	    ├── timer.go              默认周期（首次生成，业务可改）
+//	    ├── z_session.go          出站会话 Session（每次覆盖）
+//	    ├── z_timer.go            默认周期（首次生成，业务可改）
 //	    ├── <msg>.go              业务方法（一报文一文件，全部平铺）
 //	    └── <task>.go             本地周期任务（一任务一文件）
 //
@@ -165,7 +166,7 @@ func (e SkeletonEmitter) emitStorePkg(p *ir.Project, svc ir.Service) ([]byte, er
 	return g.Bytes()
 }
 
-// emitSession 生成 services/<svc>/session.go：出站会话。
+// emitSession 生成 services/<svc>/z_session.go：出站会话。
 //
 // Session 由 handler 持有，入站请求与周期任务共用同一份实现：
 // 发送时从 ctx 里取「本次请求的来源连接」，取不到就回落到本端连接。
@@ -285,7 +286,7 @@ func emitSession(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc) ([]byte, 
 //   - 一个函数一个文件：每条生成方法一个文件；
 //   - handler.go 归业务（结构体 + 构造器），首次生成后不再覆盖；
 //   - z_handler.go / z_tasks.go 是纯生成胶水，每次覆盖；
-//   - timer.go 首次生成（默认周期），之后归业务。
+//   - z_session.go 每次覆盖；z_timer.go 首次生成（默认周期），之后归业务。
 func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifact, error) {
 	dir := "services/" + svc.Name + "/handler"
 	incoming := svc.IncomingRoutes()
@@ -412,13 +413,13 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 	}
 	out = append(out, Artifact{Path: dir + "/z_tasks.go", Content: tasksFile, Policy: Overwrite})
 
-	// ④ timer.go：默认周期，首次生成后归业务。
+	// ④ z_timer.go：默认周期，首次生成后归业务。
 	if needsTimer(svc) {
 		tsrc, err := emitTimerFile(svc)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, Artifact{Path: dir + "/timer.go", Content: tsrc, Policy: CreateIfMissing})
+		out = append(out, Artifact{Path: dir + "/z_timer.go", Content: tsrc, Policy: CreateIfMissing})
 	}
 
 	// ⑤ 业务方法：一个报文 / 一个任务一个文件。
@@ -529,12 +530,12 @@ func emitTaskDecl(p *ir.Project, svc ir.Service) ([]byte, error) {
 	return g.Bytes()
 }
 
-// needsTimer 报告是否需要生成 timer.go。
+// needsTimer 报告是否需要生成 z_timer.go。
 func needsTimer(svc ir.Service) bool {
 	return len(svc.PeriodicRoutes()) > 0 || len(svc.Tasks) > 0
 }
 
-// emitTimerFile 生成 timer.go：每个周期任务的默认间隔。
+// emitTimerFile 生成 z_timer.go：每个周期任务的默认间隔。
 func emitTimerFile(svc ir.Service) ([]byte, error) {
 	g := goFile("handler")
 	g.Use("time")
