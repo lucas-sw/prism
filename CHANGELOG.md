@@ -41,6 +41,8 @@
   业务任意位置 `store.Store().Cache()` / `store.Store().DB()`；未 Init 取用即 panic；
 - `handler` 去掉 `Cache` / `DB` 字段；`[db]` 不再注入 handler；
 - 手写 `api.go` 的门面按实际 `NewAPI` 签名注入，不再盲传 `nil`；
+- 新增 `kind = "emit"`：只生成发送方法，框架不注册任何调度，由业务按需推送
+  （如 OTA 进度上报）；`emit` 可以加 `public = true`，把发送能力暴露到 `api.go`；
 - SQL 解析支持 SQLite 风格的 `--` 行注释（含行尾注释）、列内联 `PRIMARY KEY`、
   表级 `CHECK` 约束忽略不计；主键在 struct tag 标为 `primary_key:"true"`；
 - `store/store.go` 改为每次覆盖（纯生成物），升级后不会再出现

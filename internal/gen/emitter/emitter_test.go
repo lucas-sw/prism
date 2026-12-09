@@ -529,3 +529,38 @@ func TestSessionSelfReference(t *testing.T) {
 		t.Fatalf("Handler.New 必须把 Session 回指到 handler：\n%s", h)
 	}
 }
+
+// TestEmitKind 验证 kind = emit：生成发送方法、不注册调度，且可 public 暴露。
+func TestEmitKind(t *testing.T) {
+	s := svc(ir.RoleClient, "cmd16")
+	notify := route("OtaTaskNotify", ir.RoleClient, false, 0x22, 0xA2)
+	notify.Kind = ir.KindEmit
+	notify.Public = true
+	s.Routes = []ir.Route{notify}
+
+	p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{s}, Protos: []string{"/p/echo.proto"}}
+	files := emit(t, emitter.SkeletonEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
+
+	h := files["services/echo_client/handler/ota_task_notify.go"]
+	if h == "" {
+		t.Fatal("emit 路由应生成方法文件")
+	}
+	if !strings.Contains(h, "func (h *Handler) OtaTaskNotify(ctx context.Context, req *pb.OtaTaskNotifyReq) (*pb.OtaTaskNotifyAns, error)") {
+		t.Fatalf("emit 方法签名不对：\n%s", h)
+	}
+
+	// 不注册任何调度。
+	tasks := files["services/echo_client/handler/z_tasks.go"]
+	if strings.Contains(tasks, "NewTask(TaskOtaTaskNotify") {
+		t.Fatalf("emit 不应注册周期任务：\n%s", tasks)
+	}
+	if strings.Contains(tasks, "h.OtaTaskNotify(") {
+		t.Fatalf("emit 不应进入 Once/Tasks：\n%s", tasks)
+	}
+
+	// public 暴露到 api.go。
+	api := files["services/echo_client/api.go"]
+	if !strings.Contains(api, "func (a *API) OtaTaskNotify(") {
+		t.Fatalf("emit + public 应生成门面方法：\n%s", api)
+	}
+}

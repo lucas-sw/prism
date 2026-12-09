@@ -428,7 +428,7 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 		}
 		fg := goFile("handler")
 		fg.Use("context")
-		if r.Incoming(svc.Role) {
+		if r.Incoming(svc.Role) || r.EffectiveKind(svc.Role) == ir.KindEmit {
 			fg.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
 		}
 		fg.Raw(handlerMethods(r, r.EffectiveKind(svc.Role)))
@@ -625,9 +625,25 @@ func handlerMethods(r ir.Route, kind ir.Kind) string {
 		if r.Kind == ir.KindPeriodic {
 			when = "按 Timer 的周期调用"
 		}
-		fmt.Fprintf(&b, "// %s 由框架%s（骨架：构造报文并调用 ctx.Session.Send）。\n", r.Name, when)
+		fmt.Fprintf(&b, "// %s 由框架%s（骨架：构造报文并调用 h.Session.Send）。\n", r.Name, when)
 		fmt.Fprintf(&b, "func (h *Handler) %s(ctx context.Context) error {\n", r.Name)
 		fmt.Fprintf(&b, "\t_ = ctx\n\treturn nil\n}\n\n")
+	case ir.KindEmit:
+		// 按需推送：框架不调度，只提供一个签名统一的发送入口。
+		fmt.Fprintf(&b, "// %s 由业务按需推送（kind = emit，框架不会主动调用）。\n", r.Name)
+		fmt.Fprintf(&b, "//\n")
+		fmt.Fprintf(&b, "// 发送 %s 并等待 %s。\n", r.Req, r.Resp)
+		if r.Resp == "" {
+			fmt.Fprintf(&b, "func (h *Handler) %s(ctx context.Context, req *pb.%s) error {\n",
+				r.Name, ir.GoIdent(r.Req))
+			fmt.Fprintf(&b, "\treturn h.Session.SendNoReply(ctx, pb.Cmd%s, req)\n}\n\n", ir.GoIdent(r.Name))
+		} else {
+			fmt.Fprintf(&b, "func (h *Handler) %s(ctx context.Context, req *pb.%s) (*pb.%s, error) {\n",
+				r.Name, ir.GoIdent(r.Req), ir.GoIdent(r.Resp))
+			fmt.Fprintf(&b, "\tans := &pb.%s{}\n", ir.GoIdent(r.Resp))
+			fmt.Fprintf(&b, "\tif err := h.Session.Send(ctx, pb.Cmd%s, req, ans); err != nil {\n", ir.GoIdent(r.Name))
+			fmt.Fprintf(&b, "\t\treturn nil, err\n\t}\n\treturn ans, nil\n}\n\n")
+		}
 	}
 	return b.String()
 }
@@ -664,10 +680,23 @@ func (e SkeletonEmitter) emitAPI(p *ir.Project, svc ir.Service) ([]byte, error) 
 	g.L("func NewAPI(h *%s.Handler) *API { return &API{h: h} }", handlerPkg)
 
 	for _, r := range public {
+		kind := r.EffectiveKind(svc.Role)
 		recv := "a.h"
 		g.L("")
-		g.L("// %s 由 public 路由生成：无入站连接，身份为空。", r.Name)
-		if r.Unary() {
+		if kind == ir.KindEmit {
+			g.L("// %s 由 public + emit 生成：把本服务的发送能力暴露给其他模块。", r.Name)
+		} else {
+			g.L("// %s 由 public 路由生成：无入站连接，身份为空。", r.Name)
+		}
+		// 入站单向（notify）：(ctx, req) error
+		if kind == ir.KindNotify {
+			g.L("func (a *API) %s(ctx context.Context, req *%s.%s) error {", r.Name, pb, ir.GoIdent(r.Req))
+			g.L("\treturn %s.%s(ctx, req)", recv, r.Name)
+			g.L("}")
+			continue
+		}
+		// 其余（handle / emit）都返回 (ans, error)；emit 无 resp 时返回 error
+		if kind == ir.KindEmit && r.Resp == "" {
 			g.L("func (a *API) %s(ctx context.Context, req *%s.%s) error {", r.Name, pb, ir.GoIdent(r.Req))
 			g.L("\treturn %s.%s(ctx, req)", recv, r.Name)
 			g.L("}")

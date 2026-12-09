@@ -134,7 +134,11 @@ func (s Service) BindRoute() (Route, bool) {
 func (s Service) PublicRoutes() []Route {
 	var out []Route
 	for _, r := range s.Routes {
-		if r.Public && r.From == s.Incoming() {
+		if !r.Public {
+			continue
+		}
+		// 入站路由暴露处理能力；emit 路由暴露发送能力。
+		if r.From == s.Incoming() || r.Kind == KindEmit {
 			out = append(out, r)
 		}
 	}
@@ -224,6 +228,9 @@ const (
 	KindOnce Kind = "once"
 	// KindPeriodic 是出站「周期性发收」：按 Timer 周期调用。
 	KindPeriodic Kind = "periodic"
+	// KindEmit 是出站「按需推送」：只生成方法，不注册任何调度，
+	// 由业务在合适时机自行调用（如 OTA 进度上报）。
+	KindEmit Kind = "emit"
 )
 
 // Trigger 是一条路由的发送时机（登录后延迟 + 周期）。
@@ -291,6 +298,17 @@ func (r Route) EffectiveKind(role Role) Kind {
 		return KindNotify
 	}
 	return KindNone
+}
+
+// EmitRoutes 返回本端发起的、由业务手动推送的路由。
+func (s Service) EmitRoutes() []Route {
+	var out []Route
+	for _, r := range s.Routes {
+		if r.From == s.Role && r.Kind == KindEmit {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // IsTask 报告该路由是否由调度器驱动（once / periodic）。

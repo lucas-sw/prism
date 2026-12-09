@@ -353,18 +353,21 @@ func checkModelOptions(path string, i int, r Route, role Role) error {
 		if r.Resp != "" {
 			return fmt.Errorf("%s: kind = notify 不能声明 resp -> Hint: 要回包请用 kind = handle", where)
 		}
-	case KindOnce, KindPeriodic:
+	case KindOnce, KindPeriodic, KindEmit:
 		if incoming {
 			return fmt.Errorf("%s: kind = %s 只能写在本端发起的路由上 -> Hint: 接收端由对端报文驱动", where, r.Kind)
 		}
 		if r.Kind == KindPeriodic && r.Interval <= 0 {
 			return fmt.Errorf("%s: kind = periodic 需要 interval -> Hint: interval = \"4s\"", where)
 		}
+		if r.Kind == KindEmit && r.Interval > 0 {
+			return fmt.Errorf("%s: kind = emit 不能声明 interval -> Hint: 周期发送请用 kind = periodic", where)
+		}
 		if r.Kind == KindOnce && r.Interval > 0 {
 			return fmt.Errorf("%s: kind = once 不能声明 interval -> Hint: 周期发送请用 kind = periodic", where)
 		}
 	default:
-		return fmt.Errorf("%s: 未知 kind %q -> Hint: handle / notify / once / periodic", where, r.Kind)
+		return fmt.Errorf("%s: 未知 kind %q -> Hint: handle / notify / once / periodic / emit", where, r.Kind)
 	}
 
 	if r.IntervalFrom != "" {
@@ -378,8 +381,11 @@ func checkModelOptions(path string, i int, r Route, role Role) error {
 			return fmt.Errorf("%s: interval_from 需要应答报文（resp）才能读取新周期", where)
 		}
 	}
-	if r.Public && !incoming {
-		return fmt.Errorf("%s: public 只能标在本端接收的路由上", where)
+	// public 表示「其他模块可经 p.<Svc> 调用」：
+	//   - 入站路由：暴露处理能力；
+	//   - emit 路由：暴露发送能力（由业务手动推送，天然没有接收冲突）。
+	if r.Public && !incoming && r.Kind != KindEmit {
+		return fmt.Errorf("%s: public 只能标在本端接收或 kind = emit 的路由上 -> Hint: 本端发起的周期/一次性任务不对外暴露", where)
 	}
 	if r.Resp == "" && r.HasResp {
 		return fmt.Errorf("%s: 声明了 resp_cmd 却没有 resp -> Hint: 单向通知不放回包", where)
