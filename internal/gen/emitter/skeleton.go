@@ -80,7 +80,9 @@ func (e SkeletonEmitter) emitServiceTree(p *ir.Project, svc ir.Service) ([]Artif
 	}
 
 	out := []Artifact{
-		{Path: dir + "/store/store.go", Content: store, Policy: CreateIfMissing},
+		// store 是纯生成物（单例 + Init）：必须随框架版本覆盖，
+		// 否则升级后 gen/boot 用到新 API 而 store 还停在旧版。
+		{Path: dir + "/store/store.go", Content: store, Policy: Overwrite},
 		{Path: dir + "/handler/session.go", Content: session, Policy: Overwrite},
 		{Path: dir + "/api.go", Content: api, Policy: apiPolicy(svc)},
 	}

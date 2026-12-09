@@ -275,7 +275,9 @@ func TestCreateIfMissingPolicy(t *testing.T) {
 		// handler.go 例外：它是业务自己的类型，可以加字段，只首次生成。
 		generated := strings.HasSuffix(f.Path, "/handler/z_handler.go") ||
 			strings.HasSuffix(f.Path, "/handler/z_tasks.go") ||
-			strings.HasSuffix(f.Path, "/handler/session.go")
+			strings.HasSuffix(f.Path, "/handler/session.go") ||
+			strings.HasSuffix(f.Path, "/store/store.go") ||
+			strings.Contains(f.Path, "/model/")
 		if generated {
 			if f.Policy != emitter.Overwrite {
 				t.Fatalf("%s 的策略应为 Overwrite（注册表须随路由更新），实际 %v", f.Path, f.Policy)

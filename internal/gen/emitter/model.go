@@ -90,7 +90,11 @@ func emitModelFile(p *ir.Project, svc ir.Service, t sqlmodel.Table) ([]byte, err
 	g.L("// %s 对应表 %s。%s", typ, t.Name, t.Comment)
 	g.L("type %s struct {", typ)
 	for _, c := range t.Columns {
-		g.L("\t%s %s `col:%q` // %s", fieldName(c.Name), c.GoType, c.Name, c.Comment)
+		tag := fmt.Sprintf(`col:"%s"`, c.Name)
+		if c.Name == t.PK {
+			tag += ` primary_key:"true"`
+		}
+		g.L("\t%s %s `%s` // %s", fieldName(c.Name), c.GoType, tag, c.Comment)
 	}
 	g.L("}")
 	g.L("")

@@ -41,6 +41,10 @@
   业务任意位置 `store.Store().Cache()` / `store.Store().DB()`；未 Init 取用即 panic；
 - `handler` 去掉 `Cache` / `DB` 字段；`[db]` 不再注入 handler；
 - 手写 `api.go` 的门面按实际 `NewAPI` 签名注入，不再盲传 `nil`；
+- SQL 解析支持 SQLite 风格的 `--` 行注释（含行尾注释）、列内联 `PRIMARY KEY`、
+  表级 `CHECK` 约束忽略不计；主键在 struct tag 标为 `primary_key:"true"`；
+- `store/store.go` 改为每次覆盖（纯生成物），升级后不会再出现
+  `undefined: store.Init` 这种新旧产物混用；
 - 删除 `[[route]] group` 关键字：它生成的是子包里的另一个 `Service` 类型，
   而非同一个 `Handler`，抽象有误；现在所有业务方法平铺在 `handler/<msg>.go`；
 - `bind` 支持整数标量（如 `uint32 terminalId`）：运行时 ClientID 是十进制字符串；

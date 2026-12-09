@@ -40,6 +40,8 @@ type Column struct {
 	Default string
 	// AutoInc 为真时 Create 不写该列，由数据库自增。
 	AutoInc bool
+	// InlinePK 表示主键写在列定义里（SQLite 风格）。
+	InlinePK bool
 }
 
 // ParseDir 解析目录下所有 *.sql（不递归），返回按表名排序的表。
@@ -83,7 +85,7 @@ func ParseDir(dir string) ([]Table, error) {
 	return out, nil
 }
 
-var createRe = regexp.MustCompile("(?is)CREATE\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?`?([A-Za-z0-9_]+)`?\\s*\\((.*?)\\)\\s*(?:ENGINE[^;]*)?;")
+var createRe = regexp.MustCompile("(?is)CREATE\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?[`\"']?([A-Za-z0-9_]+)[`\"']?\\s*\\((.*?)\\)\\s*(?:ENGINE[^;]*)?;")
 
 // Parse 解析一段 SQL 里的全部 CREATE TABLE。
 func Parse(sqlText string) ([]Table, error) {
@@ -99,10 +101,15 @@ func Parse(sqlText string) ([]Table, error) {
 }
 
 // parseTable 解析列定义与主键。
+//
+// 先剥离 `--` 行注释再按顶层逗号切分，否则注释里的逗号
+// （如 CHECK (stage IN (1, 2))）会把一条列定义切成两半。
 func parseTable(name, body string) (Table, error) {
 	t := Table{Name: name}
-	for _, line := range splitColumns(body) {
-		line = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(line), ","))
+
+	clean, comments := stripLineComments(body)
+	for _, raw := range splitColumns(clean) {
+		line := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), ","))
 		if line == "" {
 			continue
 		}
@@ -113,7 +120,8 @@ func parseTable(name, body string) (Table, error) {
 			continue
 		case strings.HasPrefix(upper, "UNIQUE KEY"), strings.HasPrefix(upper, "UNIQUE INDEX"),
 			strings.HasPrefix(upper, "KEY "), strings.HasPrefix(upper, "INDEX "),
-			strings.HasPrefix(upper, "CONSTRAINT"), strings.HasPrefix(upper, "FOREIGN KEY"):
+			strings.HasPrefix(upper, "CONSTRAINT"), strings.HasPrefix(upper, "FOREIGN KEY"),
+			strings.HasPrefix(upper, "CHECK"):
 			if strings.HasPrefix(upper, "UNIQUE") {
 				if cols := keyColumns(line); len(cols) > 0 {
 					t.Indexes = append(t.Indexes, cols)
@@ -125,8 +133,13 @@ func parseTable(name, body string) (Table, error) {
 		if err != nil {
 			return Table{}, fmt.Errorf("表 %s: %w", name, err)
 		}
+		if col.Comment == "" {
+			if c, ok := comments[col.Name]; ok {
+				col.Comment = c
+			}
+		}
 		t.Columns = append(t.Columns, col)
-		if col.AutoInc && t.PK == "" {
+		if (col.AutoInc || col.InlinePK) && t.PK == "" {
 			t.PK = col.Name
 		}
 	}
@@ -136,7 +149,50 @@ func parseTable(name, body string) (Table, error) {
 	return t, nil
 }
 
+// stripLineComments 去掉 `--` 行注释，并返回「列名 → 该列行尾注释」。
+//
+// 行尾注释（`col TEXT, -- 说明`）按下一行的首个标识符归属到对应列。
+func stripLineComments(body string) (string, map[string]string) {
+	comments := map[string]string{}
+	var out []string
+	pending := "" // 上一行的尾注
+	for _, raw := range strings.Split(body, "\n") {
+		code, comment := splitLineComment(raw)
+		trimmed := strings.TrimSpace(code)
+		if trimmed == "" {
+			// 纯注释行：留给下一行（下一列）作为说明
+			if comment != "" {
+				pending = comment
+			}
+			continue
+		}
+		// 行尾注释属于本行；单独注释行属于本行（若本行还没有说明）。
+		name := firstFieldName(trimmed)
+		if name != "" {
+			if comment != "" {
+				comments[name] = comment
+			} else if pending != "" {
+				comments[name] = pending
+			}
+		}
+		pending = ""
+		out = append(out, code)
+	}
+	return strings.Join(out, "\n"), comments
+}
+
+// firstFieldName 取一行开头的列名（去掉引号）。
+func firstFieldName(line string) string {
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return ""
+	}
+	return strings.Trim(fields[0], "`\"")
+}
+
 // parseColumn 解析一列。
+//
+// CHECK 约束不参与建模：SQLite 建表时也不携带（见 sqliteDDL）。
 func parseColumn(line string) (Column, error) {
 	fields := strings.Fields(line)
 	if len(fields) < 2 {
@@ -145,10 +201,11 @@ func parseColumn(line string) (Column, error) {
 	name := strings.Trim(fields[0], "`\"")
 	upper := strings.ToUpper(line)
 	col := Column{
-		Name:    name,
-		Comment: commentOf(line),
-		NotNull: strings.Contains(upper, "NOT NULL"),
-		AutoInc: strings.Contains(upper, "AUTO_INCREMENT") || strings.Contains(upper, "AUTOINCREMENT"),
+		Name:     name,
+		Comment:  commentOf(line),
+		NotNull:  strings.Contains(upper, "NOT NULL") || strings.Contains(upper, "PRIMARY KEY"),
+		AutoInc:  strings.Contains(upper, "AUTO_INCREMENT") || strings.Contains(upper, "AUTOINCREMENT"),
+		InlinePK: strings.Contains(upper, "PRIMARY KEY"),
 	}
 	col.GoType, col.SQLType = goTypeFor(upper)
 	if def := defaultOf(line); def != "" {
@@ -203,6 +260,10 @@ func defaultOf(line string) string {
 		return "'" + rest[1:end+1] + "'"
 	case strings.HasPrefix(rest, "NULL"):
 		return ""
+	}
+	// DEFAULT 1 CHECK (...) —— 只取前面的字面量
+	if i := strings.Index(strings.ToUpper(rest), " CHECK"); i > 0 {
+		rest = strings.TrimSpace(rest[:i])
 	}
 	f := strings.Fields(rest)
 	if len(f) == 0 {
@@ -284,6 +345,22 @@ func keyColumns(line string) []string {
 		}
 	}
 	return out
+}
+
+// splitLineComment 拆出 `--` 行注释（不处理字符串里的 --，DDL 里极少见）。
+func splitLineComment(s string) (code, comment string) {
+	inSingle := false
+	for i := 0; i+1 < len(s); i++ {
+		switch s[i] {
+		case '\'':
+			inSingle = !inSingle
+		case '-':
+			if !inSingle && s[i+1] == '-' {
+				return s[:i], strings.TrimSpace(s[i+2:])
+			}
+		}
+	}
+	return s, ""
 }
 
 // splitColumns 按顶层逗号切分列定义（忽略括号内的逗号）。
