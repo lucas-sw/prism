@@ -75,7 +75,8 @@ func fieldName(col string) string { return modelType(col) }
 
 // emitModelFile 生成单表文件。
 func emitModelFile(p *ir.Project, svc ir.Service, t sqlmodel.Table) ([]byte, error) {
-	g := goFile("db")
+	// 表结构首次生成、之后归用户（可加方法 / 业务字段），因此不带生成器头。
+	g := goFileUser("db")
 
 	typ := modelType(t.Name)
 	infraPkg := g.Use(svc.Pkg(p.Module) + "/infra")

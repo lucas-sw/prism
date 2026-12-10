@@ -432,7 +432,7 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 	out := []Artifact{}
 
 	// ① handler.go：结构体 + 构造器。资源全部挂在 Handler 上。
-	hf := goFile("handler")
+	hf := goFileUser("handler")
 	hf.Use("context")
 	hinter := hf.Use("github.com/lucas-sw/prism/pkg/interaction")
 	if needsTimer(svc) {
@@ -557,7 +557,7 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 		if r.EffectiveKind(svc.Role) == ir.KindNone {
 			continue
 		}
-		fg := goFile("handler")
+		fg := goFileUser("handler")
 		fg.Use("context")
 		if r.Incoming(svc.Role) || r.EffectiveKind(svc.Role) == ir.KindEmit {
 			fg.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
@@ -570,7 +570,7 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 		out = append(out, Artifact{Path: dir + "/" + r.FileName() + ".go", Content: fsrc, Policy: CreateIfMissing})
 	}
 	for _, t := range svc.Tasks {
-		fg := goFile("handler")
+		fg := goFileUser("handler")
 		fg.Use("context")
 		fg.Raw(taskMethod(t))
 		fsrc, err := fg.Bytes()
@@ -667,7 +667,7 @@ func needsTimer(svc ir.Service) bool {
 
 // emitTimerFile 生成 z_timer.go：每个周期任务的默认间隔。
 func emitTimerFile(svc ir.Service) ([]byte, error) {
-	g := goFile("handler")
+	g := goFileUser("handler")
 	g.Use("time")
 	g.L("// Timer 返回每个周期任务的默认间隔；0 表示不周期调度。")
 	g.L("//")
@@ -824,8 +824,14 @@ func taskMethod(t ir.LocalTask) string {
 }
 
 // emitAPI 生成 services/<svc>/api.go：对外契约。
+//
+// 有 public 路由时是每次覆盖的纯生成物（带生成器头）；
+// 没有时只铺一次骨架，之后归业务（不带头）。
 func (e SkeletonEmitter) emitAPI(p *ir.Project, svc ir.Service) ([]byte, error) {
-	g := goFile(svc.Name)
+	g := goFileUser(svc.Name)
+	if len(svc.PublicRoutes()) > 0 {
+		g = goFile(svc.Name)
+	}
 	handlerPkg := g.Use(svc.Pkg(p.Module) + "/handler")
 	public := svc.PublicRoutes()
 	id, idOK := identityOf(e.descFor(svc), svc)
@@ -905,7 +911,8 @@ func customFrameTemplate(p *ir.Project, svc ir.Service) (Artifact, bool) {
 		return Artifact{}, false
 	}
 	pkg := protoStem(svc.Proto)
-	g := goFile(pkg)
+	// 业务自写的线格式：首次生成、之后归业务，不带头。
+	g := goFileUser(pkg)
 	wirePkg := g.Use("github.com/lucas-sw/prism/pkg/wire")
 	g.Use("encoding/binary")
 	g.Use("errors")

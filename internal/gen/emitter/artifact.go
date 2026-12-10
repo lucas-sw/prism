@@ -55,9 +55,18 @@ func Emitters() []Emitter {
 	}
 }
 
-// goFile 创建一个带标准头的 GoFile。
+// goFile 创建一个带标准头的 GoFile（每次覆盖的纯生成物）。
 func goFile(pkg string) *codegen.GoFile {
 	return codegen.NewGoFile(pkg, Header)
+}
+
+// goFileUser 创建一个不带生成器头的 GoFile。
+//
+// 用于「首次生成、之后归用户」的文件（handler.go、业务方法、z_timer、
+// 自定义线格式骨架、db 表结构）。这些文件允许业务修改，写 DO NOT EDIT 头
+// 会自相矛盾，也会让 editor / lint 把它们当只读产物。
+func goFileUser(pkg string) *codegen.GoFile {
+	return codegen.NewGoFile(pkg, "")
 }
 
 // sortedService 返回按名字排序的服务（保证生成物稳定）。
