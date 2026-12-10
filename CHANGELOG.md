@@ -5,7 +5,64 @@
 
 ## [Unreleased]
 
-### 生成器：依赖挂在 handler 上，业务方法只吃 context.Context
+### BREAKING：重划 L1–L4 分层，移除信封（envelope）编解码
+
+- 新增 **L2 `pkg/wire`**：`Frame` / `Codec` / `CodecFactory` 与内置 `LenCmdCodec`
+  （`cmd16` / `cmd32` 即它的两个预设）。分帧、魔数、长度、CRC、加解密
+  全部收口到 `Codec`，`session.Peer` 只认 `wire.Frame`。
+- **删除信封双轨**：`pkg/session` 的 `envelope.go` / `header.go` / `wirecodec.go`、
+  `interaction.EnvelopeMeta`、`pkg/frame` 整体移除；契约 `codec = "envelope"`
+  与 `[codec] file` 的信封语义不再支持。
+- **L1 抹平 TCP/UDP**：`pkg/net.FrameIO` 提供「一帧的读写作用域」——
+  TCP 用缓冲流，UDP 一次读整包再交给 L2；同时修掉 UDP 读缓冲不足时的静默截断。
+- **关联号语义收紧**：`wire.Frame.Seq` 是字符串，空串表示线格式没有关联号槽位，
+  与「关联号为 0」「解析失败」区分开，不再折叠。
+- **按连接状态**：`CodecFactory` 每连接创建实例，`Peer.Codec()` 交给 L4，
+  密钥协商后可直接更新（CISS 用例即此路径）。
+- 生成器：`cmd16` / `cmd32` 装配 `wire.Cmd16` / `wire.Cmd32`；
+  `[codec] type = "custom"` 的业务文件改为实现 `WireCodec() wire.CodecFactory`，
+  生成的 `New` 直接采用。
+- 验收：DCPS（TCP + 魔数 + CRC32）与 CISS（UDP + AES-ECB + 动态密钥）两个
+  真实协议端到端通过。
+
+
+### 生成器：`codec = "custom"` 支持自定义帧格式
+
+协议自带帧头（魔数、长度字段、CRC、加密标志）时，不再需要改生成物：
+契约写 `[codec] type = "custom"` + `file`，业务文件实现
+`FrameWirer() pnet.Wirer` 与 `FrameCodec(p *session.Peer) session.WireCodec`，
+生成器把它注入 `Blueprint` 并把 Framer 固定为 `WholeBodyFramer`。
+
+- 新增 `session.Peer.SetWireCodec` 与 `Blueprint.WireCodec`：按连接注入线格式，
+  可基于对端身份绑定密钥等连接级状态；
+- 首次生成铺一份可编译的骨架（魔数 + 长度 + 命令号 + 载荷 + CRC32，即 DCPS 布局），
+  业务改骨架即可，`prism gen` 不覆盖；
+- `assembly` 允许 `framing = "custom"`（外壳由 Blueprint 显式提供）；
+- 新增集成测试：生成 → 编译 → 真实 TCP 上跑通登录与周期心跳。
+
+
+### 生成器：服务可持有句柄（Service Handle）
+
+`app/boot/<svc>/run.go` 不再只有 `Run`，而是同时生成可持有的句柄，
+**对外只有 `Run` 与 `Stop` 两个方法**：
+
+```go
+svc, err := boot.New(logger)   // 只装配，不监听
+go svc.Run(ctx)                // 唯一的网络副作用入口，阻塞运行
+_ = svc.Stop(ctx)              // 幂等停止，随后 Run 返回 nil
+ans, err := svc.API.Notify(ctx, req)  // 有 public 路由时可用
+```
+
+- 新增生成：`Service` 句柄（`Runtime` / `Handler` / `API` 字段）、
+  `New`、`(*Service).Run`、`(*Service).Stop`；
+- 包级 `Run(ctx, logger)` 改为 `New` + `svc.Run`，日志与错误前缀不变，
+  `launcher` / `main.go` / `facade.<Service>` 无需改动；
+- `New` 不产生本服务的 Listen/Dial；例外是契约启用 `[fileproxy]` 时
+  其 HTTP 监听仍在装配阶段启动（既有行为）；
+- `Stop` 幂等，重复调用返回同一结果，并清理包级 `Runtime` 与门面；
+- 新增测试：生成器结构断言 + 生成工程内真实 `New/Run/Stop` 集成用例。
+
+## 生成器：依赖挂在 handler 上，业务方法只吃 context.Context
 
 契约新增 `kind`（`handle` / `notify` / `once` / `periodic`）、`interval`、
 `interval_from`，以及不绑报文的 `[[task]]`。`prism gen` 据此生成五种形态：

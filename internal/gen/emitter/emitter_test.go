@@ -85,21 +85,16 @@ func TestCodecAssembly(t *testing.T) {
 		codec string
 		want  []string
 	}{
-		{"cmd16", []string{`wirerFor("tcp", "cmd16")`, `framerFor("cmd16")`, `pnet.LengthPrefixWirer{}`, `pframe.CmdPrefixFramer{}`}},
-		{"cmd32", []string{`wirerFor("tcp", "cmd32")`, `pnet.LengthPrefix32Wirer{}`, `pframe.FixedHeaderFramer{}`}},
-		{"envelope", []string{`framerFor("envelope")`, `pframe.WholeBodyFramer{}`, `Envelope:  EnvelopeCodec()`}},
+		{"cmd16", []string{`Wire:      wire.Cmd16,`}},
+		{"cmd32", []string{`Wire:      wire.Cmd32,`}},
 	}
 	for _, c := range cases {
 		t.Run(c.codec, func(t *testing.T) {
 			s := svc(ir.RoleServer, c.codec)
 			s.Routes = []ir.Route{route("Ping", ir.RoleClient, false, 0x01, 0x81)}
-			if c.codec == "envelope" {
-				// envelope 需要信封消息名才能生成 codec。
-				s.Codec.Options = map[string]any{"msg": "Packet"}
-			}
 			p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{s}, Protos: []string{"/p/echo.proto"}}
 			files := emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
-			run := files["app/boot/echo_server/run.go"]
+			run := files["internal/boot/echo_server/z_run.go"]
 			if run == "" {
 				t.Fatal("缺少 run.go")
 			}
@@ -173,7 +168,7 @@ func TestBindGlue(t *testing.T) {
 	s.Routes = []ir.Route{r}
 	p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{s}, Protos: []string{"/p/echo.proto"}}
 	boot := emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
-	bind := boot["app/boot/echo_server/bind.go"]
+	bind := boot["internal/boot/echo_server/z_bind.go"]
 	if bind == "" {
 		t.Fatal("声明 bind 后应生成 bind.go")
 	}
@@ -183,8 +178,12 @@ func TestBindGlue(t *testing.T) {
 			t.Fatalf("bind.go 缺少 %q:\n%s", want, bind)
 		}
 	}
-	if !strings.Contains(boot["app/boot/echo_server/run.go"], "LoginKey:  LoginKey") {
-		t.Fatal("run.go 应注入 LoginKey")
+	// 字段对齐随新增键（如 RequireLogin）变化，这里只断言键值对本身。
+	run := boot["internal/boot/echo_server/z_run.go"]
+	for _, want := range []string{"LoginCmd:", "LoginKey:", "RequireLogin:"} {
+		if !strings.Contains(run, want) {
+			t.Fatalf("run.go 缺少 %q:\n%s", want, run)
+		}
 	}
 }
 
@@ -226,12 +225,15 @@ func TestFacadeNoServicesImport(t *testing.T) {
 	}
 	files := emit(t, emitter.FacadeEmitter{}, p)
 
-	// app/service 只保留进程级日志：cache/db 已改为按服务装配，
-	// 生成器不再在这里伪造内存实现。
-	base := files["app/service/base.go"]
-	assertParses(t, "base.go", base)
+	// app/common 只保留进程级日志：cache/db 按服务装配，
+	// 生成器不再在任何地方伪造内存实现。
+	base := files["app/common/log.go"]
+	assertParses(t, "log.go", base)
 	if !strings.Contains(base, "var Log *slog.Logger") {
-		t.Fatalf("base.go 应保留进程级日志:\n%s", base)
+		t.Fatalf("app/common/log.go 应保留进程级日志:\n%s", base)
+	}
+	if !strings.Contains(base, "package common") {
+		t.Fatalf("app/common 的包名应为 common:\n%s", base)
 	}
 	for _, forbidden := range []string{"memCache", "noopDB", "CacheAPI", "DBAPI"} {
 		if strings.Contains(base, forbidden) {
@@ -276,7 +278,7 @@ func TestCreateIfMissingPolicy(t *testing.T) {
 		generated := strings.HasSuffix(f.Path, "/handler/z_handler.go") ||
 			strings.HasSuffix(f.Path, "/handler/z_tasks.go") ||
 			strings.HasSuffix(f.Path, "/handler/z_session.go") ||
-			strings.HasSuffix(f.Path, "/store/store.go") ||
+			strings.HasSuffix(f.Path, "/infra/store.go") ||
 			strings.Contains(f.Path, "/model/")
 		if generated {
 			if f.Policy != emitter.Overwrite {
@@ -321,16 +323,18 @@ func TestTransportPerEnd(t *testing.T) {
 	}
 	boot := emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
 
-	srvRun, cliRun := boot["app/boot/echo_server/run.go"], boot["app/boot/echo_client/run.go"]
-	if !strings.Contains(srvRun, `transportFor("tcp")`) || !strings.Contains(srvRun, `wirerFor("tcp", "cmd16")`) {
+	srvRun, cliRun := boot["internal/boot/echo_server/z_run.go"], boot["internal/boot/echo_client/z_run.go"]
+	if !strings.Contains(srvRun, `transportFor("tcp")`) {
 		t.Fatalf("server 应使用 tcp:\n%s", srvRun)
 	}
-	if !strings.Contains(cliRun, `transportFor("udp")`) || !strings.Contains(cliRun, `wirerFor("udp", "cmd16")`) {
+	if !strings.Contains(cliRun, `transportFor("udp")`) {
 		t.Fatalf("client 应使用 udp，不得被 server 覆盖:\n%s", cliRun)
 	}
-	// UDP 必须走一报文一帧，不能套长度前缀。
-	if !strings.Contains(cliRun, "UnsizedDatagramWirer") {
-		t.Fatalf("UDP 应使用 UnsizedDatagramWirer:\n%s", cliRun)
+	// 线格式由 pkg/wire 统一提供：UDP 也复用同一个 Codec（读作用域不同）。
+	for _, run := range []string{srvRun, cliRun} {
+		if !strings.Contains(run, "wire.Cmd16") {
+			t.Fatalf("run.go 应装配 wire.Cmd16:\n%s", run)
+		}
 	}
 }
 
@@ -492,7 +496,7 @@ func TestLoginFailureRetries(t *testing.T) {
 	withRetry := base(2 * time.Second)
 	p.Services = []ir.Service{withRetry}
 	boot := emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
-	run := boot["app/boot/echo_client/run.go"]
+	run := boot["internal/boot/echo_client/z_run.go"]
 	if !strings.Contains(run, "login failed, wait for reconnect") || !strings.Contains(run, "rt.Invalidate(ctx)") {
 		t.Fatalf("有 reconnect 时登录失败应交给重连循环：\n%s", run)
 	}
@@ -500,7 +504,7 @@ func TestLoginFailureRetries(t *testing.T) {
 	noRetry := base(0)
 	p.Services = []ir.Service{noRetry}
 	boot = emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
-	run = boot["app/boot/echo_client/run.go"]
+	run = boot["internal/boot/echo_client/z_run.go"]
 	if strings.Contains(run, "login failed, wait for reconnect") {
 		t.Fatalf("没有 reconnect 时不应静默重试：\n%s", run)
 	}

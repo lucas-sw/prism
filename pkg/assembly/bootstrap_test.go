@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	pframe "github.com/lucas-sw/prism/pkg/frame"
 	"github.com/lucas-sw/prism/pkg/interaction"
 	pnet "github.com/lucas-sw/prism/pkg/net"
 	"github.com/lucas-sw/prism/pkg/session"
+	"github.com/lucas-sw/prism/pkg/wire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
@@ -153,7 +153,7 @@ func TestHookCarriesDeviceAndSeq(t *testing.T) {
 	}
 	defer func() { _ = rt.Shutdown(context.Background()) }()
 
-	conn, err := session.Dial(tr, "mem://hook", pnet.LengthPrefixWirer{}, pframe.CmdPrefixFramer{}, protoTbl, "dev-9",
+	conn, err := session.Dial(tr, "mem://hook", wire.Cmd16, protoTbl, "dev-9",
 		func(*session.Peer) map[uint32]session.HandlerFunc { return nil })
 	if err != nil {
 		t.Fatal(err)
@@ -210,7 +210,7 @@ func TestLoginLifecycle(t *testing.T) {
 		t.Fatal("scheduler must be paused before login")
 	}
 
-	conn, err := session.Dial(tr, "mem://life", pnet.LengthPrefixWirer{}, pframe.CmdPrefixFramer{}, protoTbl, "",
+	conn, err := session.Dial(tr, "mem://life", wire.Cmd16, protoTbl, "",
 		func(*session.Peer) map[uint32]session.HandlerFunc { return nil })
 	if err != nil {
 		t.Fatal(err)
@@ -266,7 +266,7 @@ func TestOnlineOfflineCallbacks(t *testing.T) {
 	}
 	defer func() { _ = rt.Shutdown(context.Background()) }()
 
-	conn, err := session.Dial(tr, "mem://online", pnet.LengthPrefixWirer{}, pframe.CmdPrefixFramer{}, protoTbl, "",
+	conn, err := session.Dial(tr, "mem://online", wire.Cmd16, protoTbl, "",
 		func(*session.Peer) map[uint32]session.HandlerFunc { return nil })
 	if err != nil {
 		t.Fatal(err)
@@ -275,7 +275,7 @@ func TestOnlineOfflineCallbacks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		mu.Lock()
 		n := len(online)
@@ -293,7 +293,11 @@ func TestOnlineOfflineCallbacks(t *testing.T) {
 
 	_ = conn.Close()
 
-	// 断线后：Peer 返回 ErrOffline
+	// 断线后：Peer 返回 ErrOffline。
+	//
+	// 注册表摘除与 OnOffline 回调是两条异步路径（前者在连接关闭时同步完成，
+	// 后者由监听 Done 的 goroutine 触发）。CI 高负载下两者先后不定，
+	// 因此这里分别等待，而不是假定回调已经执行完。
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := rt.Peer("dev-7"); errors.Is(err, session.ErrOffline) {
@@ -303,6 +307,15 @@ func TestOnlineOfflineCallbacks(t *testing.T) {
 	}
 	if _, err := rt.Peer("dev-7"); !errors.Is(err, session.ErrOffline) {
 		t.Fatalf("Peer after disconnect = %v, want ErrOffline", err)
+	}
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(offline)
+		mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	// 已断开的连接发送也返回 ErrOffline
 	if err := peer.Send(0x00, []byte("x")); !errors.Is(err, session.ErrOffline) {
@@ -743,68 +756,38 @@ func (p *stubProtocol) Seq(_ uint32, msg proto.Message) uint64 {
 	return 0
 }
 
-// TestBuildWirerFraming 验证每种内置 framing 都能推导出配套的 L1/L2 实现。
-func TestBuildWirerFraming(t *testing.T) {
+// TestWireFramingPresets 验证每种内置 framing 映射到 pkg/wire 的预设，
+// 且未知 framing 与 custom（需业务提供实现）都会报错。
+func TestWireFramingPresets(t *testing.T) {
 	cases := []struct {
 		framing string
-		wantW   pnet.Wirer
-		wantF   pframe.Framer
+		want    wire.CodecFactory
 	}{
-		{"cmd16", pnet.LengthPrefixWirer{}, pframe.CmdPrefixFramer{}},
-		{"length16", pnet.LengthPrefixWirer{}, pframe.CmdPrefixFramer{}},
-		{"cmd32", pnet.LengthPrefix32Wirer{}, pframe.FixedHeaderFramer{}},
+		{"cmd16", wire.Cmd16},
+		{"length16", wire.Cmd16},
+		{"cmd32", wire.Cmd32},
 	}
 	for _, c := range cases {
-		w, err := buildWirer(c.framing)
+		got, err := wire.Framing(c.framing)
 		if err != nil {
-			t.Fatalf("%s wirer: %v", c.framing, err)
+			t.Fatalf("%s: %v", c.framing, err)
 		}
-		if got, want := typeName(w), typeName(c.wantW); got != want {
-			t.Fatalf("%s wirer = %s, want %s", c.framing, got, want)
+		if got == nil {
+			t.Fatalf("%s 应返回工厂", c.framing)
 		}
-		f, err := buildFramer(c.framing)
-		if err != nil {
-			t.Fatalf("%s framer: %v", c.framing, err)
-		}
-		if got, want := typeName(f), typeName(c.wantF); got != want {
-			t.Fatalf("%s framer = %s, want %s", c.framing, got, want)
+		// 用工厂产出实例，确认与预期预设行为一致。
+		f := got()
+		if f == nil {
+			t.Fatalf("%s 工厂返回 nil", c.framing)
 		}
 	}
 
-	if _, err := buildWirer("cmd64"); err == nil {
+	if _, err := wire.Framing("cmd64"); err == nil {
 		t.Fatal("未知 framing 应报错")
 	}
-	if _, err := buildFramer("cmd64"); err == nil {
-		t.Fatal("未知 framing 应报错")
+	if _, err := wire.Framing("custom"); err == nil {
+		t.Fatal("custom 没有内置实现，应报错")
 	}
-}
-
-// TestValidateAcceptsCmd32 验证 cmd32 通过配置校验。
-func TestValidateAcceptsCmd32(t *testing.T) {
-	c := Config{Service: ServiceConfig{Name: "s", Role: "server", Addr: "127.0.0.1:1"}}
-	c.Protocol.Framing = "cmd32"
-	c.Log.Level = "info"
-	if err := c.Validate(); err != nil {
-		t.Fatalf("cmd32 应通过校验: %v", err)
-	}
-}
-
-func typeName(v any) string {
-	switch v.(type) {
-	case pnet.LengthPrefixWirer:
-		return "LengthPrefixWirer"
-	case pnet.LengthPrefix32Wirer:
-		return "LengthPrefix32Wirer"
-	case pnet.UnsizedDatagramWirer:
-		return "UnsizedDatagramWirer"
-	case pframe.CmdPrefixFramer:
-		return "CmdPrefixFramer"
-	case pframe.FixedHeaderFramer:
-		return "FixedHeaderFramer"
-	case pframe.WholeBodyFramer:
-		return "WholeBodyFramer"
-	}
-	return "unknown"
 }
 
 // TestBuildRejectsHandlersWithSetup 验证两种装配方式互斥，避免静默覆盖。

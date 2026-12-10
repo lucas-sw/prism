@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/lucas-sw/prism/internal/gen/codec"
+	"github.com/lucas-sw/prism/internal/gen/codegen"
 	"github.com/lucas-sw/prism/internal/gen/ir"
 )
 
@@ -44,13 +45,13 @@ func (e BootEmitter) Emit(p *ir.Project) ([]Artifact, error) {
 	if err != nil {
 		return nil, err
 	}
-	out = append(out, Artifact{Path: "app/boot/boot.go", Content: entry, Policy: Overwrite})
+	out = append(out, Artifact{Path: "internal/boot/z_boot.go", Content: entry, Policy: Overwrite})
 	return out, nil
 }
 
 // emitService 生成单个服务的 boot 包。
 func (e BootEmitter) emitService(p *ir.Project, svc ir.Service) ([]Artifact, error) {
-	dir := "app/boot/" + svc.Name
+	dir := "internal/boot/" + svc.Name
 	var out []Artifact
 
 	// ① codec.go：命令表 + Matcher + Codec（由驱动产出固定部分，此处补 Protocol）。
@@ -58,33 +59,37 @@ func (e BootEmitter) emitService(p *ir.Project, svc ir.Service) ([]Artifact, err
 	if err != nil {
 		return nil, err
 	}
-	out = append(out, Artifact{Path: dir + "/codec.go", Content: codecFile, Policy: Overwrite})
+	out = append(out, Artifact{Path: dir + "/z_codec.go", Content: codecFile, Policy: Overwrite})
 
-	// ② bind.go：登录绑定（仅声明了 bind 的服务）。
+	// ② bind.go：登录绑定 + 身份防呆（仅声明了 bind 的服务）。
+	//
+	// 每次覆盖而不是首次生成：这里全是路由声明决定的内容，
+	// 用户改了 bind / bind_method 必须立即生效；业务自定义校验
+	// 由契约的 bind_method 与 assembly.RegisterLoginBind 承载。
 	if svc.HasBind() {
 		bindFile, err := emitBind(p, svc, e.descFor(svc))
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, Artifact{Path: dir + "/bind.go", Content: bindFile, Policy: Overwrite})
+		out = append(out, Artifact{Path: dir + "/z_bind.go", Content: bindFile, Policy: Overwrite})
 	}
 
 	// ③ 分发胶水已由 services/<svc>/handler/z_handler.go 承担（见 SkeletonEmitter）。
 
-	// ④ envelope.go：信封 codec（仅 envelope 模式）。
+	// ④ frame.go：自定义线格式适配器（仅 codec = "custom"）。
 	//
-	// 契约写了 [codec] file = "..." 时由业务接管：这里只生成一个适配器，
-	// 调用业务文件的 EnvelopeCodec()——生成器不再覆盖它。
-	if custom := customCodecImport(p, svc); custom != "" {
-		adapter, err := emitCodecAdapter(svc, custom)
+	// 内置 cmd16 / cmd32 直接映射到 pkg/wire 的预设，不需要额外文件；
+	// 私有协议由业务实现 wire.CodecFactory，这里只做转发。
+	if svc.Codec.Type == "custom" {
+		importPath := customCodecImport(p, svc)
+		if importPath == "" {
+			return nil, fmt.Errorf("[codec:custom] %s: file 必须位于工程内 -> Hint: 写相对契约目录的路径", svc.Name)
+		}
+		adapter, err := emitFrameAdapter(svc, importPath)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, Artifact{Path: dir + "/envelope.go", Content: adapter, Policy: Overwrite})
-	} else if env, ok, err := e.emitEnvelope(p, svc); err != nil {
-		return nil, err
-	} else if ok {
-		out = append(out, Artifact{Path: dir + "/envelope.go", Content: env, Policy: Overwrite})
+		out = append(out, Artifact{Path: dir + "/z_frame.go", Content: adapter, Policy: Overwrite})
 	}
 
 	// ⑤ run.go：启停编排。
@@ -92,7 +97,7 @@ func (e BootEmitter) emitService(p *ir.Project, svc ir.Service) ([]Artifact, err
 	if err != nil {
 		return nil, err
 	}
-	out = append(out, Artifact{Path: dir + "/run.go", Content: runFile, Policy: Overwrite})
+	out = append(out, Artifact{Path: dir + "/z_run.go", Content: runFile, Policy: Overwrite})
 	return out, nil
 }
 
@@ -286,6 +291,9 @@ func emitBind(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc) ([]byte, err
 	g.L("const LoginCmd uint32 = 0x%02X", r.Cmd)
 	g.L("")
 	g.L("// LoginKey 从登录请求 %s 中提取连接身份（字段 %s）。", r.Req, r.Bind)
+	g.L("//")
+	g.L("// 这里只负责「取值」，不判断合法性：缺失与非法一律由")
+	g.L("// installLoginBind 装的校验器拒绝，避免两处规则各说各话。")
 	g.L("func LoginKey(m proto.Message) string {")
 	g.L("\treq, ok := m.(*%s.%s)", pb, ir.GoIdent(r.Req))
 	g.L("\tif !ok {")
@@ -304,8 +312,112 @@ func emitBind(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc) ([]byte, err
 		g.L("\treturn req.Get%s()", ir.GoIdent(r.Bind))
 	}
 	g.L("}")
+	g.L("")
+	emitInstallLoginBind(p, g, svc, r, desc)
 
 	return g.Bytes()
+}
+
+// emitInstallLoginBind 生成「安装身份校验器」的 init。
+//
+// 防呆的落点：
+//   - 框架内置 assembly.BindDeviceID 负责空值 / 不可打印 / 超长，
+//     并把错误做成带 Hint 的 ErrInvalidDeviceID；
+//   - 契约 bind_method 指定的规则在这里展开成具体的正则校验；
+//   - 业务还可再追加规则（assembly.RegisterLoginBind 覆盖），生成物不阻止。
+func emitInstallLoginBind(p *ir.Project, g *codegen.GoFile, svc ir.Service, r ir.Route, desc *codec.ProtoDesc) {
+	asm := g.Use("github.com/lucas-sw/prism/pkg/assembly")
+	pb := g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
+	g.L("// 登录身份防呆：身份缺失或非法时登录失败（回包失败并断开），不再静默跳过绑定。")
+	g.L("//")
+	g.L("// 规则来源：由 prism gen 按契约 bind = %q / bind_method = %q 生成。", r.Bind, r.BindMethod)
+	g.L("func init() {")
+	if rule := strings.TrimSpace(r.BindMethod); rule != "" && ir.BindRulePattern(rule) != "" {
+		g.Use("fmt")
+		g.Use("regexp")
+		g.L("\tpattern := regexp.MustCompile(%s)", quote(ir.BindRulePattern(rule)))
+		g.L("\t%s.RegisterLoginBind(%s.BindDeviceID(", asm, asm)
+		g.L("\t\t%s.WithBindField(%s),", asm, quote(r.Bind))
+		g.L("\t\t%s.WithBindCheck(func(id string) error {", asm)
+		g.L("\t\t\tif !pattern.MatchString(id) {")
+		g.L("\t\t\t\treturn fmt.Errorf(%s, id)", quote(ir.BindRuleDescription(rule)+"；收到 "+"%q"))
+		g.L("\t\t\t}")
+		g.L("\t\t\treturn nil")
+		g.L("\t\t}),")
+		g.L("\t))")
+	} else {
+		g.L("\t%s.RegisterLoginBind(%s.BindDeviceID(%s.WithBindField(%s)))", asm, asm, asm, quote(r.Bind))
+	}
+	emitRegisterLoginReject(g, asm, pb, r, desc)
+	g.L("}")
+}
+
+// emitRegisterLoginReject 生成失败应答的构造器。
+//
+// 登录被拒时客户端只看到连接消失，等于没收到「为什么」。
+// 这里按应答消息的实际字段（ok / reason / msg / error）填值：
+// 字段不存在就跳过，保证换了应答结构也照样能编译。
+func emitRegisterLoginReject(g *codegen.GoFile, asm, pb string, r ir.Route, desc *codec.ProtoDesc) {
+	if r.Resp == "" || !r.HasResp {
+		return // 无应答路由：客户端本来就不等待
+	}
+	respMsg, ok := desc.Messages[r.Resp]
+	if !ok {
+		return
+	}
+	okField, hasOK := boolField(respMsg)
+	reasonField, hasReason := stringField(respMsg, "reason", "msg", "message", "error", "err")
+	if !hasOK && !hasReason {
+		return // 应答里没有可表达的字段，回包也没信息量
+	}
+	g.L("\t// 登录被拒时把原因回给客户端（字段 %s / %s）。", fieldOrNone(okField, hasOK), fieldOrNone(reasonField, hasReason))
+	g.L("\t%s.RegisterLoginReject(&%s.LoginReject{", asm, asm)
+	g.L("\t\tCmd: 0x%02X,", r.RespCmd)
+	g.L("\t\tNew: func() proto.Message { return &%s.%s{} },", pb, ir.GoIdent(r.Resp))
+	g.L("\t\tApply: func(m proto.Message, err error) bool {")
+	g.L("\t\t\tans, ok := m.(*%s.%s)", pb, ir.GoIdent(r.Resp))
+	g.L("\t\t\tif !ok {")
+	g.L("\t\t\t\treturn false")
+	g.L("\t\t\t}")
+	if hasOK {
+		g.L("\t\t\tans.%s = false", ir.GoIdent(okField))
+	}
+	if hasReason {
+		g.L("\t\t\tans.%s = err.Error()", ir.GoIdent(reasonField))
+	}
+	g.L("\t\t\treturn true")
+	g.L("\t\t},")
+	g.L("\t})")
+}
+
+// boolField 返回消息里第一个 bool 字段名。
+func boolField(m *codec.Message) (string, bool) {
+	for _, f := range m.Fields {
+		if strings.EqualFold(f.Type, "bool") && !f.Repeated {
+			return f.Name, true
+		}
+	}
+	return "", false
+}
+
+// stringField 按优先级返回第一个命中的 string 字段名。
+func stringField(m *codec.Message, prefer ...string) (string, bool) {
+	for _, want := range prefer {
+		for _, f := range m.Fields {
+			if strings.EqualFold(f.Type, "string") && !f.Repeated && strings.EqualFold(f.Name, want) {
+				return f.Name, true
+			}
+		}
+	}
+	return "", false
+}
+
+// fieldOrNone 用于注释：没有该字段时显示「无」。
+func fieldOrNone(name string, ok bool) string {
+	if !ok {
+		return "无"
+	}
+	return name
 }
 
 // bindFieldOf 返回 bind 指向的字段定义。
@@ -356,266 +468,18 @@ func checkBindField(desc *codec.ProtoDesc, svc ir.Service, r ir.Route) error {
 	return nil
 }
 
-// emitRun 生成 run.go：装配与启停。
+// emitRun 生成 run.go：Service 句柄 + 启停编排。
 //
-// 业务侧只认 context.Context + Handler 上的依赖：cache / db / 连接 / 出站能力都在那里，
-// 生成代码不再往 Handler 上注入任何字段，也没有生命周期钩子。
+// 生成内容见 bootrun.go：Service / DefaultConfig / New / NewWithConfig /
+// Start / Shutdown / Run。Run 是薄封装，行为与旧版一致。
 func (e BootEmitter) emitRun(p *ir.Project, svc ir.Service) ([]byte, error) {
-	g := goFile("boot")
-	svcPkg := g.Use(p.Module + "/services/" + svc.Name + "/handler")
-	storePkg := g.Use(p.Module + "/services/" + svc.Name + "/store")
-	g.Use("github.com/lucas-sw/prism/pkg/assembly")
-	frame := g.UseAs("github.com/lucas-sw/prism/pkg/frame", "pframe")
-	pnet := g.UseAs("github.com/lucas-sw/prism/pkg/net", "pnet")
-	interpkg := g.Use("github.com/lucas-sw/prism/pkg/interaction")
-	g.Use("context")
-	g.Use("fmt")
-	g.Use("log/slog")
-	g.Use("time")
-	// 客户端有一次性任务（登录）时，断线重拨后需要重新登录。
-	needReconnect := svc.Role == ir.RoleClient && len(svc.OnceRoutes()) > 0
-	// 首次连接登录失败是否重试：取决于是否启用了重连循环。
-	canRetryLogin := svc.Role == ir.RoleClient && svc.Reconnect > 0
-	if needReconnect {
-		g.Use("github.com/lucas-sw/prism/pkg/session")
-	}
-
-	g.L("// Runtime 是 Run 启动后暴露的运行时句柄。")
-	g.L("//")
-	g.L("// 供控制台 / 观测工具（如 prismtt）在 Run 期间订阅帧、手动发帧；")
-	g.L("// 进程退出后置回 nil。业务代码不要依赖它。")
-	g.L("var Runtime *assembly.Runtime")
-	g.L("")
-	g.L("// Protocol 暴露本服务的协议实现，工具据此编解码。")
-	g.L("var Proto = Protocol{}")
-	g.L("")
-	if svc.Role == ir.RoleServer {
-		g.Use("sync")
-		g.L("// ready 在监听成功后关闭：pkg/launcher 据此先起 server、再起依赖它的 client。")
-		g.L("var (")
-		g.L("\treadyOnce sync.Once")
-		g.L("\treadyCh   = make(chan struct{})")
-		g.L(")")
-		g.L("")
-		g.L("// Ready 返回就绪信号：监听成功后关闭。")
-		g.L("func Ready() <-chan struct{} { return readyCh }")
-		g.L("")
-	} else {
-		g.L("// Ready 只对监听端有意义；拨号端由重连循环自己兜底。")
-		g.L("func Ready() <-chan struct{} { return nil }")
-		g.L("")
-	}
-	g.L("// Run 启动服务 %s，直到 ctx 取消。", svc.Name)
-	g.L("func Run(ctx context.Context, logger *slog.Logger) error {")
-	g.L("\tcfg := assembly.Config{")
-	g.L("\t\tService: assembly.ServiceConfig{")
-	g.L("\t\t\tName: %s, Role: %s, Addr: %s, ClientID: %s,", quote(svc.Name), quote(string(svc.Role)), quote(svc.Addr), quote(clientID(svc)))
-	g.L("\t\t\tReconnectEvery: %d,", svc.Reconnect)
-	g.L("\t\t},")
-	g.L("\t\tProtocol: assembly.ProtocolConfig{Framing: %s, Timeout: %d},", quote(svc.Codec.Type), int(svc.Timeout.Seconds()))
-	g.L("\t\tLog:      assembly.LogConfig{Level: \"info\"},")
-	g.L("\t}")
-	g.L("")
-	g.L("\tvar impl *%s.Handler", svcPkg)
-	g.L("\tvar rt *assembly.Runtime")
-	g.L("\tvar err error")
-	g.L("")
-	g.L("\t// runOnce 执行一次性任务（登录属于这里）：跑完才放开周期任务。")
-	g.L("\trunOnce := func(base context.Context) error {")
-	g.L("\t\tfor _, fn := range impl.Once() {")
-	g.L("\t\t\tc := %s.NewContext(%s.WithScheduler(base, rt.Scheduler()), nil, \"\", 0, 0, nil)", interpkg, interpkg)
-	g.L("\t\t\tif err := fn(c); err != nil {")
-	g.L("\t\t\t\treturn err")
-	g.L("\t\t\t}")
-	g.L("\t\t}")
-	g.L("\t\treturn nil")
-	g.L("\t}")
-	g.L("")
-	g.L("\tbp := assembly.Blueprint{")
-	g.L("\t\tProtocol:  Protocol{},")
-	g.L("\t\tLogger:    logger,")
-	g.L("\t\tTransport: transportFor(%s),", quote(svc.Scheme))
-	g.L("\t\tWirer:     wirerFor(%s, %s),", quote(svc.Scheme), quote(svc.Codec.Type))
-	g.L("\t\tFramer:    framerFor(%s),", quote(svc.Codec.Type))
-	if svc.Codec.Type == "envelope" {
-		g.L("\t\tEnvelope:  EnvelopeCodec(),")
-	}
-	if svc.HasBind() && svc.Role == ir.RoleServer {
-		g.L("\t\tLoginCmd:  LoginCmd,")
-		g.L("\t\tLoginKey:  LoginKey,")
-	}
-	if svc.Role == ir.RoleServer {
-		g.L("\t\tOnListen: func(string) { readyOnce.Do(func() { close(readyCh) }) },")
-	}
-	g.L("\t}")
-	g.L("\t// Setup 只做资源装配：store 是单例，在这里 Init 一次。")
-	g.L("\tbp.Setup = func(rt *assembly.Runtime) (map[uint32]%s.Handler, error) {", interpkg)
-	g.L("\t\tif err := %s.Init(%s.Config{", storePkg, storePkg)
-	if svc.DB.Enabled || len(p.SQL[svc.Name]) > 0 {
-		g.L("\t\t\tDSN: %s,", quote(dbDSN(svc)))
-		g.L("\t\t\tMigrate:  true,")
-	} else {
-		g.L("\t\t\tDSN: \"\",")
-	}
-	if svc.Cache.Enabled {
-		g.L("\t\t\tCache: %s.NewCache(),", storePkg)
-	}
-	g.L("\t\t}); err != nil {")
-	g.L("\t\t\treturn nil, fmt.Errorf(%s, err)", quote("init store "+svc.Name+": %w"))
-	g.L("\t\t}")
-	g.L("\t\trt.OnClose(func() error { return %s.Close() })", storePkg)
-	if fp := svc.FileProxy; fp.Enabled {
-		fpPkg := g.Use("github.com/lucas-sw/prism/pkg/fileproxy")
-		g.L("\t\t// 文件代理：随服务启动，别的板子可来拉包；OTA 下载走它。")
-		g.L("\t\tfp, err := %s.Start(%s.Config{", fpPkg, fpPkg)
-		g.L("\t\t\tAddr:            %s,", quote(fp.Addr))
-		if fp.SelfAddr != "" {
-			g.L("\t\t\tSelfAddr:        %s,", quote(fp.SelfAddr))
-		}
-		if fp.OSS != "" {
-			g.L("\t\t\tOSSBase:         %s,", quote(fp.OSS))
-		}
-		if fp.USBDir != "" {
-			g.L("\t\t\tUSBDir:          %s,", quote(fp.USBDir))
-		}
-		g.L("\t\t\tCacheDir:        %s,", quote(fp.CacheDir))
-		g.L("\t\t\tMaxSizeMB:       %d,", fp.MaxSizeMB)
-		g.L("\t\t\tDownloadTimeout: %s,", durLit(fp.DownloadTimeout))
-		if fp.OSSSign != "" {
-			g.L("\t\t\tOSSSign:         %s.SignMode(%s),", fpPkg, quote(fp.OSSSign))
-		}
-		if fp.OSSRegion != "" {
-			g.L("\t\t\tOSSRegion:       %s,", quote(fp.OSSRegion))
-		}
-		if fp.OSSAK != "" {
-			g.L("\t\t\tOSSAK:           %s,", quote(fp.OSSAK))
-			g.L("\t\t\tOSSSK:           %s,", quote(fp.OSSSK))
-		}
-		if fp.OSSTLSCA != "" {
-			g.L("\t\t\tOSSTLSCA:        %s,", quote(fp.OSSTLSCA))
-		}
-		if fp.OSSTLSClientCert != "" {
-			g.L("\t\t\tOSSTLSClientCert: %s,", quote(fp.OSSTLSClientCert))
-			g.L("\t\t\tOSSTLSClientKey:  %s,", quote(fp.OSSTLSClientKey))
-		}
-		g.L("\t\t})")
-		g.L("\t\tif err != nil {")
-		g.L("\t\t\treturn nil, fmt.Errorf(%s, err)", quote("start fileproxy "+svc.Name+": %w"))
-		g.L("\t\t}")
-		g.L("\t\trt.OnClose(func() error { return fp.Close(context.Background()) })")
-		g.L("\t\tlogger.Info(\"fileproxy\", \"addr\", fp.Addr(), \"base\", fp.BaseURL())")
-		g.L("")
-	}
-	g.L("\t\timpl = %s.New(rt.Egress(), func() %s.Conn { return rt.ClientConn() })", svcPkg, interpkg)
-	if svc.Role == ir.RoleServer {
-		g.L("\t\timpl.SetClients(func(id string) %s.Conn { return rt.PeerConn(id) })", interpkg)
-	}
-	if needsTimer(svc) {
-		g.L("\t\timpl.SetTimerSource(rt.Scheduler().SetInterval)")
-	}
-	g.L("\t\treturn impl.Handlers(), nil")
-	g.L("\t}")
-	if needReconnect {
-		g.L("\t// 断线重拨后重新登录：一次性的 Login 先跑，周期任务再继续。")
-		g.L("\tbp.OnReconnect = func(ctx context.Context, _ *session.Peer) error {")
-		g.L("\t\trt.Scheduler().Pause()")
-		g.L("\t\tif err := runOnce(ctx); err != nil {")
-		g.L("\t\t\treturn err")
-		g.L("\t\t}")
-		g.L("\t\trt.Scheduler().Resume()")
-		g.L("\t\treturn nil")
-		g.L("\t}")
-	}
-	g.L("")
-	g.L("\trt, err = assembly.Build(cfg, bp)")
-	g.L("\tif err != nil {")
-	g.L("\t\treturn fmt.Errorf(%s, err)", quote("build "+svc.Name+": %w"))
-	g.L("\t}")
-	g.L("\tRuntime = rt")
-	g.L("\tdefer func() { Runtime = nil }()")
-	if serviceHasPublic(p, svc.Name) {
-		apiPkg := g.Use(svc.Pkg(p.Module))
-		svcAlias := g.UseAs(p.Module+"/app/service", facadeAlias(""))
-		g.L("\t%s.%s = %s.NewAPI(impl)", svcAlias, ir.GoIdent(svc.Name), apiPkg)
-	}
-	g.L("")
-	g.L("\t// 调度器先暂停：一次性任务跑完再放开，保证登录先于周期发送。")
-	g.L("\trt.Scheduler().Pause()")
-	g.L("\tif err := rt.RegisterTasks(impl.Tasks()...); err != nil {")
-	g.L("\t\treturn err")
-	g.L("\t}")
-	g.L("\tif err := rt.Start(ctx); err != nil {")
-	g.L("\t\treturn fmt.Errorf(%s, err)", quote("start "+svc.Name+": %w"))
-	g.L("\t}")
-	g.L("")
-	g.L("\tif err := runOnce(ctx); err != nil {")
-	if canRetryLogin {
-		g.L("\t\t// 登录失败（对端未就绪、被拒、超时）：断开当前连接交给重连循环，")
-		g.L("\t\t// 退避重拨后会再跑一次 Once；周期任务保持暂停。")
-		g.L("\t\trt.Scheduler().Pause()")
-		g.L("\t\tif invErr := rt.Invalidate(ctx); invErr != nil {")
-		g.L("\t\t\tlogger.Warn(%s, \"err\", err, \"invalidate\", invErr)", quote("login failed, wait for reconnect"))
-		g.L("\t\t} else {")
-		g.L("\t\t\tlogger.Warn(%s, \"err\", err)", quote("login failed, wait for reconnect"))
-		g.L("\t\t}")
-	} else {
-		g.L("\t\treturn fmt.Errorf(%s, err)", quote("run once tasks "+svc.Name+": %w"))
-	}
-	g.L("\t} else {")
-	// 服务端有登录绑定时，由第一台设备 bind 成功后再放开周期任务。
-	if !(svc.Role == ir.RoleServer && svc.HasBind()) {
-		g.L("\t\t// 一次性任务成功：放开周期任务。")
-		g.L("\t\trt.Scheduler().Resume()")
-	}
-	g.L("\t}")
-	g.L("")
-	g.L("\tdefer func() {")
-	g.L("\t\ts, cancel := context.WithTimeout(context.Background(), 3*time.Second)")
-	g.L("\t\tdefer cancel()")
-	g.L("\t\t_ = rt.Shutdown(s)")
-	g.L("\t}()")
-	g.L("")
-	g.L("\t<-ctx.Done()")
-	g.L("\treturn nil")
-	g.L("}")
-	g.L("")
-	g.L("// transportFor 按 scheme 选择传输层。")
-	g.L("func transportFor(scheme string) %s.Transport {", pnet)
-	g.L("\tif scheme == \"udp\" {")
-	g.L("\t\treturn %s.UDP{}", pnet)
-	g.L("\t}")
-	g.L("\treturn %s.TCP{}", pnet)
-	g.L("}")
-	g.L("")
-	g.L("// wirerFor 按 scheme + 线格式选择组帧方式。")
-	g.L("func wirerFor(scheme, codecType string) %s.Wirer {", pnet)
-	g.L("\tif scheme == \"udp\" {")
-	g.L("\t\treturn %s.UnsizedDatagramWirer{}", pnet)
-	g.L("\t}")
-	g.L("\tif codecType == \"cmd32\" {")
-	g.L("\t\treturn %s.LengthPrefix32Wirer{}", pnet)
-	g.L("\t}")
-	g.L("\treturn %s.LengthPrefixWirer{}", pnet)
-	g.L("}")
-	g.L("")
-	g.L("// framerFor 按线格式选择命令号定位方式。")
-	g.L("func framerFor(codecType string) %s.Framer {", frame)
-	g.L("\tswitch codecType {")
-	g.L("\tcase \"cmd32\":")
-	g.L("\t\treturn %s.FixedHeaderFramer{}", frame)
-	g.L("\tcase \"envelope\":")
-	g.L("\t\treturn %s.WholeBodyFramer{}", frame)
-	g.L("\t}")
-	g.L("\treturn %s.CmdPrefixFramer{}", frame)
-	g.L("}")
-
-	return g.Bytes()
+	return e.emitRunFile(p, svc)
 }
 
 // customCodecImport 返回自写 codec 的导入路径；未声明时返回空串。
 //
 // 契约里写 [codec] file = "codec.go"（相对 proto 目录），
-// 生成的 boot 包按 app/pb/<stem> 的同一套规则推导包路径。
+// 生成的 boot 包按 internal/pb/<stem> 的同一套规则推导包路径。
 func customCodecImport(p *ir.Project, svc ir.Service) string {
 	if svc.Codec.Custom == "" {
 		return ""
@@ -636,20 +500,22 @@ func customCodecImport(p *ir.Project, svc ir.Service) string {
 	return pkg
 }
 
-// emitCodecAdapter 生成 envelope.go 适配器：把控制权交给业务实现。
-func emitCodecAdapter(svc ir.Service, importPath string) ([]byte, error) {
+// emitFrameAdapter 生成 custom 线格式的适配器。
+//
+// 只做转发：帧边界、头部解析、校验与加解密都在业务文件里。
+// 每条连接调用一次工厂，有状态协议（密钥）可创建独立实例。
+func emitFrameAdapter(svc ir.Service, importPath string) ([]byte, error) {
 	g := goFile("boot")
 	custom := g.Use(importPath)
-	sess := g.Use("github.com/lucas-sw/prism/pkg/session")
-	g.L("// EnvelopeCodec 返回业务自写的信封编解码器。")
+	wirePkg := g.Use("github.com/lucas-sw/prism/pkg/wire")
+	g.L("// FrameWire 返回业务自写的线格式工厂（契约 codec = \"custom\"）。")
 	g.L("//")
-	g.L("// 契约声明了 [codec] file，因此本文件只做转发：字段填充、")
-	g.L("// 命令号与终端的对应关系全部由 %s 负责。", importPath)
-	g.L("func EnvelopeCodec() %s.EnvelopeCodec { return %s.EnvelopeCodec() }", sess, custom)
+	g.L("// 每条连接调用一次：有状态协议（如协商密钥）在工厂里创建独立实例。")
+	g.L("func FrameWire() %s.CodecFactory { return %s.WireCodec() }", wirePkg, custom)
 	return g.Bytes()
 }
 
-// emitBootEntry 生成 app/boot/boot.go：按契约拉起全部服务。
+// emitBootEntry 生成 internal/boot/z_boot.go：按契约拉起全部服务。
 func emitBootEntry(p *ir.Project) ([]byte, error) {
 	g := goFile("boot")
 	g.Use("context")
@@ -657,7 +523,7 @@ func emitBootEntry(p *ir.Project) ([]byte, error) {
 	g.Use("os")
 	g.UseAs("github.com/lucas-sw/prism/pkg/launcher", "launcher")
 	for _, svc := range sortedService(p) {
-		g.UseAs(p.Module+"/app/boot/"+svc.Name, bootAlias(svc.Name))
+		g.UseAs(p.Module+"/internal/boot/"+svc.Name, bootAlias(svc.Name))
 	}
 	// 门面注入分两路：
 	//   - 声明了 public 路由的服务：由它自己的 run.go 用 handler 实例注入；
@@ -682,7 +548,7 @@ func emitBootEntry(p *ir.Project) ([]byte, error) {
 	g.L("// 并在 server 就绪（Ready 关闭）后才拉起下一个服务。")
 	g.L("func RegisterAll() {")
 	if len(handFacades) > 0 {
-		g.L("\t// 手写门面：服务启动前注入，保证 p.<Service> 可解析。")
+		g.L("\t// 手写门面：服务启动前注入，保证 app.<Service> 可解析。")
 		g.L("\t// 参数个数按 api.go 里 NewAPI 的实际签名生成，不再盲注 nil。")
 		for _, f := range handFacades {
 			switch f.NewAPIArgs {
@@ -738,7 +604,7 @@ func clientID(svc ir.Service) string {
 	return ""
 }
 
-// bootAlias 返回 app/boot/<svc> 的 import 别名。
+// bootAlias 返回 internal/boot/<svc> 的 import 别名。
 func bootAlias(name string) string {
 	return "svc" + ir.GoIdent(name)
 }
@@ -767,140 +633,6 @@ func stringFields(desc *codec.ProtoDesc, msg string) []string {
 		}
 	}
 	return out
-}
-
-// emitEnvelope 生成 app/boot/<svc>/envelope.go：信封 codec。
-//
-// 仅在 codec = envelope 时产出。命令号来自 oneof 分支字段号。
-func (e BootEmitter) emitEnvelope(p *ir.Project, svc ir.Service) ([]byte, bool, error) {
-	if svc.Codec.Type != "envelope" {
-		return nil, false, nil
-	}
-	desc := e.descFor(svc)
-	msg, _ := svc.Codec.Options["msg"].(string)
-	if desc == nil || msg == "" {
-		return nil, false, fmt.Errorf("[codec:envelope] 缺少 msg 或协议描述")
-	}
-	m, ok := desc.Messages[msg]
-	if !ok {
-		return nil, false, fmt.Errorf("[codec:envelope] 找不到信封消息 %q", msg)
-	}
-
-	// 收集 oneof 分支：消息名 → 字段号 + 分支字段名。
-	type branch struct {
-		msg    string
-		number int32
-		field  string
-	}
-	var branches []branch
-	for _, fields := range m.Oneofs {
-		for _, name := range fields {
-			f, ok := m.Field(name)
-			if !ok || f.TypeName == "" {
-				continue
-			}
-			branches = append(branches, branch{
-				msg:    codec.TrimPkg(f.TypeName, desc.Package),
-				number: f.Number,
-				field:  f.Name,
-			})
-		}
-	}
-	if len(branches) == 0 {
-		return nil, false, fmt.Errorf("[codec:envelope] 信封消息 %q 没有 oneof 分支", msg)
-	}
-
-	// 应答消息集合：用于 Decode 标记 IsResp。
-	reply := map[string]bool{}
-	for _, r := range svc.Routes {
-		if r.Resp != "" {
-			reply[r.Resp] = true
-		}
-	}
-
-	g := goFile("boot")
-	pb := g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
-	sess := g.Use("github.com/lucas-sw/prism/pkg/session")
-	g.Use("google.golang.org/protobuf/proto")
-
-	g.L("// EnvelopeCodec 返回基于 %s + oneof 的信封编解码器。", msg)
-	g.L("func EnvelopeCodec() %s.EnvelopeCodec { return envelopeCodec{} }", sess)
-	g.L("")
-	g.L("type envelopeCodec struct{}")
-	g.L("")
-	g.L("// Decode 把整帧解成 Envelope。")
-	g.L("func (envelopeCodec) Decode(frame []byte) (%s.Envelope, error) {", sess)
-	g.L("\tpkt := &%s.%s{}", pb, ir.GoIdent(msg))
-	g.L("\tif err := proto.Unmarshal(frame, pkt); err != nil {")
-	g.L("\t\treturn %s.Envelope{}, err", sess)
-	g.L("\t}")
-	g.L("\tenv := %s.Envelope{ReqID: uint32(pkt.GetSeq()), Raw: pkt}", sess)
-	g.L("\tswitch body := pkt.Body.(type) {")
-	for _, b := range branches {
-		g.L("\tcase *%s.%s_%s:", pb, ir.GoIdent(msg), ir.GoIdent(b.field))
-		g.L("\t\tenv.Cmd = 0x%02X", b.number)
-		g.L("\t\tenv.Body.Msg = body.%s", ir.GoIdent(b.field))
-		g.L("\t\tif raw, err := proto.Marshal(body.%s); err == nil {", ir.GoIdent(b.field))
-		g.L("\t\t\tenv.Body.Raw = raw")
-		g.L("\t\t}")
-		if reply[b.msg] {
-			g.L("\t\tenv.IsResp = true")
-		}
-	}
-	g.L("\tdefault:")
-	g.L("\t\treturn %s.Envelope{}, errUnknownBody(body)", sess)
-	g.L("\t}")
-	g.L("\treturn env, nil")
-	g.L("}")
-	g.L("")
-	g.L("// Encode 把 Envelope 编回整帧。")
-	g.L("func (envelopeCodec) Encode(env %s.Envelope) ([]byte, error) {", sess)
-	g.L("\tpkt := &%s.%s{Seq: uint64(env.ReqID)}", pb, ir.GoIdent(msg))
-	g.L("\tmsg := envelopeMessage(env)")
-	g.L("\tif msg == nil {")
-	g.L("\t\treturn nil, unknownCmd(env.Cmd)")
-	g.L("\t}")
-	g.L("\tswitch m := msg.(type) {")
-	for _, b := range branches {
-		g.L("\tcase *%s.%s:", pb, ir.GoIdent(b.msg))
-		g.L("\t\tpkt.Body = &%s.%s_%s{%s: m}", pb, ir.GoIdent(msg), ir.GoIdent(b.field), ir.GoIdent(b.field))
-	}
-	g.L("\tdefault:")
-	g.L("\t\treturn nil, errCannotEncode(msg)")
-	g.L("\t}")
-	g.L("\treturn proto.Marshal(pkt)")
-	g.L("}")
-	g.L("")
-	g.L("// BuildReply 以请求为模板构造应答。")
-	g.L("func (envelopeCodec) BuildReply(req %s.Envelope, payload []byte) %s.Envelope {", sess, sess)
-	g.L("\treply := req")
-	g.L("\treply.IsResp = true")
-	g.L("\treply.Body = %s.EnvelopeBody{Raw: payload}", sess)
-	g.L("\treturn reply")
-	g.L("}")
-	g.L("")
-	g.L("// envelopeMessage 把载荷交给编码器。")
-	g.L("func envelopeMessage(env %s.Envelope) proto.Message {", sess)
-	g.L("\tif m, ok := env.Body.Msg.(proto.Message); ok {")
-	g.L("\t\treturn m")
-	g.L("\t}")
-	g.L("\tmsg := newMessage(env.Cmd)")
-	g.L("\tif msg == nil {")
-	g.L("\t\treturn nil")
-	g.L("\t}")
-	g.L("\tif len(env.Body.Raw) > 0 {")
-	g.L("\t\tif err := proto.Unmarshal(env.Body.Raw, msg); err != nil {")
-	g.L("\t\t\treturn nil")
-	g.L("\t\t}")
-	g.L("\t}")
-	g.L("\treturn msg")
-	g.L("}")
-
-	src, err := g.Bytes()
-	if err != nil {
-		return nil, false, err
-	}
-	return src, true, nil
 }
 
 // descriptiveField 判断字段是否适合放演示用的时间戳。

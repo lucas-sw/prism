@@ -62,7 +62,7 @@ func apiPolicy(svc ir.Service) Policy {
 func (e SkeletonEmitter) emitServiceTree(p *ir.Project, svc ir.Service) ([]Artifact, error) {
 	dir := "services/" + svc.Name
 
-	store, err := e.emitStorePkg(p, svc)
+	infra, err := e.emitInfraPkg(p, svc)
 	if err != nil {
 		return nil, err
 	}
@@ -79,13 +79,13 @@ func (e SkeletonEmitter) emitServiceTree(p *ir.Project, svc ir.Service) ([]Artif
 		return nil, err
 	}
 
-	out := []Artifact{
-		// store 是纯生成物（单例 + Init）：必须随框架版本覆盖，
-		// 否则升级后 gen/boot 用到新 API 而 store 还停在旧版。
-		{Path: dir + "/store/store.go", Content: store, Policy: Overwrite},
-		{Path: dir + "/handler/z_session.go", Content: session, Policy: Overwrite},
-		{Path: dir + "/api.go", Content: api, Policy: apiPolicy(svc)},
-	}
+	// infra 是纯生成物（每个工具一个单例文件）：必须随框架版本覆盖，
+	// 否则升级后 gen/boot 用到新 API 而旧文件还停在上一个版本。
+	out := append([]Artifact{}, infra...)
+	out = append(out,
+		Artifact{Path: dir + "/handler/z_session.go", Content: session, Policy: Overwrite},
+		Artifact{Path: dir + "/api.go", Content: api, Policy: apiPolicy(svc)},
+	)
 	out = append(out, hFiles...)
 
 	// model：扫描 TOML 同目录的 *.sql，生成带方法的结构体。
@@ -164,12 +164,13 @@ go run .       # 同时拉起全部服务
 | ` + "`services/<svc>/handler/z_timer.go`" + ` | 每条周期任务的默认间隔 | 你 |
 | ` + "`services/<svc>/handler/handler.go`" + ` | ` + "`Handler`" + ` 结构体（可加业务字段） | 你 |
 | ` + "`services/<svc>/api.go`" + ` | 对外门面（` + "`public`" + ` 路由自动生成） | 你或生成器 |
-| ` + "`app/**`" + ` | 编解码、注册表、启动编排 | 生成器（勿改，可随时删除重建） |
+| ` + "`app/common`" + ` / ` + "`app/service`" + ` | 日志与跨服务门面（用户可见） | 生成器（勿改） |
+| ` + "`internal/**`" + ` | 编解码、注册表、启动编排、pb | 生成器（勿改，可随时删除重建） |
 | ` + "`proto/**`" + ` | 契约（消息 + 路由 + 端口） | 你 |
 
 最简接入：在 ` + "`services/<svc>/handler/`" + ` 下补方法体即可。
 业务方法第一个参数是标准 ` + "`context.Context`" + `；依赖在 ` + "`Handler`" + ` 上：
-` + "`h.Session`" + ` / ` + "`h.SetTimer`" + `，缓存与数据库用 ` + "`store.Store()`" + `。
+` + "`h.Session`" + ` / ` + "`h.SetTimer`" + `，缓存与数据库用 ` + "`infra.Cache()` / `infra.DB()`" + `。
 
 ` + "```go\n" + `// 入站：收 + 回
 func (h *Handler) Login(ctx context.Context, req *pb.LoginReq) (*pb.LoginAns, error) {
@@ -195,9 +196,9 @@ func (h *Handler) Ping(ctx context.Context) error {
 | 键 | 说明 |
 |---|---|
 | ` + "`listen` / `dial`" + ` | 端点与角色（二选一），如 ` + "`tcp://0.0.0.0:9000`" + ` |
-| ` + "`codec`" + ` | 线格式：` + "`cmd16`" + ` / ` + "`cmd32`" + ` / ` + "`envelope`" + ` |
+| ` + "`codec`" + ` | 线格式：` + "`cmd16`" + ` / ` + "`cmd32`" + ` / ` + "`[codec] type=\"custom\"`" + ` |
 | ` + "`[[route]] from/req/resp`" + ` | 谁发起、请求与应答消息；省略 ` + "`resp`" + ` 即单向 |
-| ` + "`req_cmd` / `resp_cmd`" + ` | 命令号（` + "`envelope`" + ` 可省略） |
+| ` + "`req_cmd` / `resp_cmd`" + ` | 命令号 |
 | ` + "`kind`" + ` | 处理器形态：` + "`handle`" + `（收+回）/` + "`notify`" + `（只收）/` + "`once`" + `（一次性发）/` + "`periodic`" + `（周期发） |
 | ` + "`interval` / `interval_from`" + ` | 周期默认值与「应答里可改周期」的字段名 |
 | ` + "`[[task]] name/interval`" + ` | 不绑报文的本地周期任务 |

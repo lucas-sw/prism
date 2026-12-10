@@ -73,8 +73,11 @@ func (c Config) Validate() error {
 		return fmt.Errorf("[assembly:validate] service.client_id is required when role = \"client\" -> Hint: 契约里给这个服务一个 client_id，如 client_id = \"gw-001\"")
 	}
 	// 空值表示「由协议描述符 Protocol.Framing() 决定」，Build 阶段解析。
+	//
+	// custom 表示外壳由 Blueprint.Wirer/Framer 显式提供（协议自带帧边界），
+	// 此时 Build 不会走按 framing 推导的分支。
 	switch c.Protocol.Framing {
-	case "", "cmd16", "length16", "cmd32", "envelope":
+	case "", "cmd16", "length16", "cmd32", "custom":
 	default:
 		return fmt.Errorf("prism/assembly: validate: unsupported framing %q", c.Protocol.Framing)
 	}

@@ -35,13 +35,13 @@ func TestLayerDependencies(t *testing.T) {
 			name: "L1 net 不依赖任何上层",
 			pkg:  mod + "/pkg/net",
 			forbidden: []string{
-				mod + "/pkg/frame", mod + "/pkg/session",
+				mod + "/pkg/wire", mod + "/pkg/session",
 				mod + "/pkg/interaction", mod + "/pkg/assembly",
 			},
 		},
 		{
-			name: "L2 frame 不依赖 L3+",
-			pkg:  mod + "/pkg/frame",
+			name: "L2 wire 不依赖 L3+",
+			pkg:  mod + "/pkg/wire",
 			forbidden: []string{
 				mod + "/pkg/session", mod + "/pkg/interaction", mod + "/pkg/assembly",
 			},
@@ -81,9 +81,9 @@ func TestLayerDependencies(t *testing.T) {
 	}
 }
 
-// TestNoProtoInLowerLayers 红线：L2/L3 不得依赖 protobuf。
+// TestNoProtoInLowerLayers 红线：L1/L2/L3 不得依赖 protobuf。
 func TestNoProtoInLowerLayers(t *testing.T) {
-	for _, pkg := range []string{mod + "/pkg/frame", mod + "/pkg/session"} {
+	for _, pkg := range []string{mod + "/pkg/wire", mod + "/pkg/session"} {
 		deps := depsOf(t, pkg)
 		for dep := range deps {
 			if strings.HasPrefix(dep, "google.golang.org/protobuf") {
@@ -96,7 +96,7 @@ func TestNoProtoInLowerLayers(t *testing.T) {
 // TestFrameworkDoesNotImportBusiness 断言框架包不反向依赖业务代码。
 func TestFrameworkDoesNotImportBusiness(t *testing.T) {
 	for _, pkg := range []string{
-		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
+		mod + "/pkg/net", mod + "/pkg/wire", mod + "/pkg/session",
 		mod + "/pkg/interaction", mod + "/pkg/assembly",
 	} {
 		deps := depsOf(t, pkg)
@@ -116,7 +116,7 @@ func TestFrameworkHasNoPanel(t *testing.T) {
 		"net/http/httptest": true,
 	}
 	for _, pkg := range []string{
-		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
+		mod + "/pkg/net", mod + "/pkg/wire", mod + "/pkg/session",
 		mod + "/pkg/interaction", mod + "/pkg/assembly", mod + "/cmd/prism",
 		mod + "/internal/gen",
 	} {
@@ -132,7 +132,7 @@ func TestFrameworkHasNoPanel(t *testing.T) {
 // TestCacheIsIsolated 红线：pkg/cache 是纯基础组件，不得依赖任何框架层。
 func TestCacheIsIsolated(t *testing.T) {
 	forbidden := []string{
-		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
+		mod + "/pkg/net", mod + "/pkg/wire", mod + "/pkg/session",
 		mod + "/pkg/interaction", mod + "/pkg/assembly",
 		mod + "/cmd/", mod + "/archtest",
 		"google.golang.org/protobuf",
@@ -150,7 +150,7 @@ func TestCacheIsIsolated(t *testing.T) {
 // TestFrameworkDoesNotDependOnCache 红线：缓存是可选组件，框架层不得反向依赖。
 func TestFrameworkDoesNotDependOnCache(t *testing.T) {
 	for _, pkg := range []string{
-		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
+		mod + "/pkg/net", mod + "/pkg/wire", mod + "/pkg/session",
 		mod + "/pkg/interaction", mod + "/pkg/assembly", mod + "/cmd/prism",
 	} {
 		deps := depsOf(t, pkg)
@@ -163,7 +163,7 @@ func TestFrameworkDoesNotDependOnCache(t *testing.T) {
 // TestDBIsIsolated 红线：pkg/db 是纯数据层，不得依赖框架业务层。
 func TestDBIsIsolated(t *testing.T) {
 	forbidden := []string{
-		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
+		mod + "/pkg/net", mod + "/pkg/wire", mod + "/pkg/session",
 		mod + "/pkg/interaction", mod + "/pkg/assembly",
 		mod + "/cmd/", mod + "/archtest",
 		"google.golang.org/protobuf",
@@ -181,7 +181,7 @@ func TestDBIsIsolated(t *testing.T) {
 // TestFileProxyIsIsolated 红线：pkg/fileproxy 是纯基础设施，只依赖标准库。
 func TestFileProxyIsIsolated(t *testing.T) {
 	forbidden := []string{
-		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
+		mod + "/pkg/net", mod + "/pkg/wire", mod + "/pkg/session",
 		mod + "/pkg/interaction", mod + "/pkg/assembly",
 		mod + "/pkg/cache", mod + "/pkg/db",
 		mod + "/cmd/", mod + "/archtest",
@@ -200,7 +200,7 @@ func TestFileProxyIsIsolated(t *testing.T) {
 // TestFrameworkDoesNotDependOnFileProxy 红线：文件代理是可选组件，框架层不得反向依赖。
 func TestFrameworkDoesNotDependOnFileProxy(t *testing.T) {
 	for _, pkg := range []string{
-		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
+		mod + "/pkg/net", mod + "/pkg/wire", mod + "/pkg/session",
 		mod + "/pkg/interaction", mod + "/pkg/assembly", mod + "/cmd/prism",
 	} {
 		deps := depsOf(t, pkg)
@@ -213,7 +213,7 @@ func TestFrameworkDoesNotDependOnFileProxy(t *testing.T) {
 // TestFrameworkDoesNotDependOnDB 红线：数据层是可选组件，框架层不得反向依赖。
 func TestFrameworkDoesNotDependOnDB(t *testing.T) {
 	for _, pkg := range []string{
-		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
+		mod + "/pkg/net", mod + "/pkg/wire", mod + "/pkg/session",
 		mod + "/pkg/interaction", mod + "/pkg/assembly", mod + "/cmd/prism",
 	} {
 		deps := depsOf(t, pkg)
@@ -235,7 +235,7 @@ func TestCoreStackDoesNotImportOptionalOrAssembly(t *testing.T) {
 	}
 	for _, pkg := range []string{
 		mod + "/pkg/net",
-		mod + "/pkg/frame",
+		mod + "/pkg/wire",
 		mod + "/pkg/session",
 		mod + "/pkg/interaction",
 		mod + "/internal/gen",
@@ -252,7 +252,7 @@ func TestCoreStackDoesNotImportOptionalOrAssembly(t *testing.T) {
 // TestOptionalInfraHasNoReverseCoupling 红线：可选基础设施与通信核心零耦合。
 func TestOptionalInfraHasNoReverseCoupling(t *testing.T) {
 	core := []string{
-		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
+		mod + "/pkg/net", mod + "/pkg/wire", mod + "/pkg/session",
 		mod + "/pkg/interaction", mod + "/pkg/assembly",
 		mod + "/cmd/prism", mod + "/internal/gen",
 	}
@@ -270,7 +270,7 @@ func TestOptionalInfraHasNoReverseCoupling(t *testing.T) {
 func TestLayerOrderIsStrictlyBottomUp(t *testing.T) {
 	layers := []string{
 		mod + "/pkg/net",
-		mod + "/pkg/frame",
+		mod + "/pkg/wire",
 		mod + "/pkg/session",
 		mod + "/pkg/interaction",
 	}
@@ -296,7 +296,7 @@ func TestLayerOrderIsStrictlyBottomUp(t *testing.T) {
 // TestJobsIsIsolated 红线：pkg/jobs 是任务持久化实现，只允许依赖 pkg/interaction。
 func TestJobsIsIsolated(t *testing.T) {
 	forbidden := []string{
-		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
+		mod + "/pkg/net", mod + "/pkg/wire", mod + "/pkg/session",
 		mod + "/pkg/assembly", mod + "/cmd/", mod + "/archtest",
 	}
 	deps := depsOf(t, mod+"/pkg/jobs")
@@ -312,7 +312,7 @@ func TestJobsIsIsolated(t *testing.T) {
 // TestFrameworkDoesNotDependOnJobs 红线：任务持久化是可选组件，框架层不得反向依赖。
 func TestFrameworkDoesNotDependOnJobs(t *testing.T) {
 	for _, pkg := range []string{
-		mod + "/pkg/net", mod + "/pkg/frame", mod + "/pkg/session",
+		mod + "/pkg/net", mod + "/pkg/wire", mod + "/pkg/session",
 		mod + "/pkg/interaction", mod + "/pkg/assembly", mod + "/cmd/prism",
 	} {
 		if depsOf(t, pkg)[mod+"/pkg/jobs"] {

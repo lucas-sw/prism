@@ -65,7 +65,7 @@ func runProtoc(protoPath, descPath string) error {
 //
 // overlay 是「本次生成即将写入」的文件内容（相对路径 → 源码）。
 // 首次生成时 api.go 还没落盘，必须从内存里读，否则门面永远为空，
-// 只有第二次 gen 才能看到 p.<Service>。
+// 只有第二次 gen 才能看到 app.<Service>。
 func scanFacades(root string, services []ir.Service, overlay map[string][]byte) ([]ir.Facade, error) {
 	var out []ir.Facade
 	fset := token.NewFileSet()
@@ -176,7 +176,7 @@ func pruneStale(root string, proj *ir.Project, files []emitter.Artifact) error {
 	}
 	// .pb.go 由 protoc 产出，也要保留。
 	for _, protoPath := range proj.Protos {
-		produced["app/pb/"+stem(protoPath)+".pb.go"] = true
+		produced["internal/pb/"+stem(protoPath)+"/"+stem(protoPath)+".pb.go"] = true
 	}
 
 	// services/<svc>/handler 下的历史生成物重命名（session.go → z_session.go 等）。
@@ -206,7 +206,7 @@ func pruneStale(root string, proj *ir.Project, files []emitter.Artifact) error {
 		}
 	}
 
-	for _, dir := range []string{filepath.Join(root, "app", "boot"), filepath.Join(root, "app", "service")} {
+	for _, dir := range []string{filepath.Join(root, "internal", "boot"), filepath.Join(root, "app", "service")} {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue

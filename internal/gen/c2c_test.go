@@ -63,7 +63,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"`+module+`/app/boot"
+	"`+module+`/internal/boot"
 )
 
 func main() {
@@ -228,7 +228,7 @@ func writeMethods(t *testing.T, root, module, svc, file string, methods string, 
 	writeFile(t, filepath.Join(dir, file), `package handler
 
 import (
-	pb "`+module+`/app/pb/echo"
+	pb "`+module+`/internal/pb/echo"
 `+imps+`)
 
 `+methods)
@@ -255,6 +255,17 @@ const pingEchoMethod = `// Ping 回显请求载荷（并打一行日志，供验
 func (h *Handler) Ping(ctx context.Context, req *pb.PingReq) (*pb.PingAns, error) {
 	fmt.Println("echo:", req.GetMsg())
 	return &pb.PingAns{Seq: req.GetSeq(), Msg: req.GetMsg()}, nil
+}
+`
+
+// loginSendMethod 是客户端登录实现：连接建立后主动发登录帧。
+//
+// 服务端声明 bind 后会开启「登录前只放行登录帧」，
+// 客户端不登录就直接发业务帧会被拒绝并断开。
+const loginSendMethod = `// Login 连接建立后发送登录帧。
+func (h *Handler) Login(ctx context.Context) error {
+	var ans pb.LoginAns
+	return h.Session.Send(ctx, pb.CmdLogin, &pb.LoginReq{DeviceId: "dev-1"}, &ans)
 }
 `
 
@@ -305,6 +316,15 @@ name = "echo_client"
 dial = "tcp://127.0.0.1:PORT_19801"
 proto = "echo.proto"
 
+# 服务端声明了 bind，客户端必须先登录：连接建立后第一件事就是它。
+[[route]]
+from     = "client"
+req      = "LoginReq"
+resp     = "LoginAns"
+req_cmd  = 0x01
+resp_cmd = 0x81
+kind     = "once"
+
 [[route]]
 from    = "client"
 req     = "PingReq"
@@ -318,7 +338,7 @@ interval = "500ms"
 	}))
 	prepare(t, root, "example.com/c2c16")
 	writeMethods(t, root, "example.com/c2c16", "echo_server", "impl_biz.go", loginEmptyMethod+pingEchoMethod)
-	writeMethods(t, root, "example.com/c2c16", "echo_client", "impl_send.go", pingSendMethod, "time")
+	writeMethods(t, root, "example.com/c2c16", "echo_client", "impl_send.go", pingSendMethod+loginSendMethod, "time")
 
 	// R5 运行时守卫：interval=500ms，必须真的调度多次。
 	// 只断言「有一次应答」会放过「任务注册了但从不调度」。
@@ -375,64 +395,6 @@ interval = "1s"
 	})
 }
 
-// 场景 3：TCP envelope（oneof）双端对打。
-func TestC2C_Envelope(t *testing.T) {
-	skipIfNoTools(t)
-	root := newProject(t, "example.com/c2cenv", withPort(t, map[string]string{
-		"proto/echo/echo.proto": `syntax = "proto3";
-package echo;
-
-message PingReq { uint64 seq = 1; string msg = 2; }
-message PingAns { uint64 seq = 1; string msg = 2; }
-
-message Packet {
-  uint64 seq = 1;
-  oneof body {
-    PingReq ping_req = 2;
-    PingAns ping_ans = 3;
-  }
-}
-`,
-		"proto/echo/echo.server.toml": `
-name   = "echo_server"
-listen = "tcp://127.0.0.1:PORT_19803"
-proto  = "echo.proto"
-
-[codec]
-type = "envelope"
-msg  = "Packet"
-
-[[route]]
-from = "client"
-req  = "PingReq"
-resp = "PingAns"
-`,
-		"proto/echo/echo.client.toml": `
-name  = "echo_client"
-dial  = "tcp://127.0.0.1:PORT_19803"
-proto = "echo.proto"
-
-[codec]
-type = "envelope"
-msg  = "Packet"
-
-[[route]]
-from = "client"
-req  = "PingReq"
-resp = "PingAns"
-
-[route.trigger]
-interval = "1s"
-`,
-	}))
-	prepare(t, root, "example.com/c2cenv")
-	writeMethods(t, root, "example.com/c2cenv", "echo_server", "impl_biz.go", pingEchoMethod)
-	writeMethods(t, root, "example.com/c2cenv", "echo_client", "impl_send.go", pingSendMethod, "time")
-	runUntil(t, root, 20*time.Second, "envelope 双端收发跑通", func(out string) bool {
-		return hasOut(out, "echo: ping@")
-	})
-}
-
 // 场景 4：同仓多服务经 p.<Service> 调用（含无返回值方法）+ 并发读写 p.Cache。
 func TestC2C_FacadeAndConcurrentCache(t *testing.T) {
 	skipIfNoTools(t)
@@ -469,6 +431,10 @@ resp_cmd = 0x81
 
 [route.trigger]
 interval = "1s"
+
+[cache]
+enabled = true
+shards  = 4
 `,
 		// server 暴露带返回值与无返回值两种方法。
 		"services/echo_server/api.go": `package echo_server
@@ -487,7 +453,7 @@ func (a *API) Version() string { return "v1" }
 // Notify 无返回值方法：必须能进入 app/service 的接口。
 func (a *API) Notify(id string) {}
 `,
-		// client 通过 app/service 调用 server，并并发读写 p.Cache。
+		// client 通过 app/service 调用 server，并并发读写本服务 cache。
 		"services/echo_client/api.go": `package echo_client
 
 import (
@@ -495,7 +461,7 @@ import (
 	"sync"
 
 	"example.com/c2cfa/app/service"
-	"example.com/c2cfa/services/echo_client/store"
+	"example.com/c2cfa/services/echo_client/infra"
 )
 
 // API 是服务对外门面。
@@ -511,11 +477,11 @@ func (a *API) Version() string { return "v1" }
 
 // Smoke 调用另一个服务并验证本服务 cache 的并发安全（由 main 触发）。
 func (a *API) Smoke() string {
-	p.EchoServer.Notify("dev-1")
-	v := p.EchoServer.Version()
+	app.EchoServer.Notify("dev-1")
+	v := app.EchoServer.Version()
 
 	// store 是单例：装配层在 Setup 里 Init，这里已可用。
-	if store.Store().Cache() == nil {
+	if infra.Cache() == nil {
 		return v + "-nocache"
 	}
 
@@ -525,7 +491,7 @@ func (a *API) Smoke() string {
 		go func(n int) {
 			defer wg.Done()
 			key := fmt.Sprintf("k%d", n)
-			if c := store.Store().Cache(); c != nil {
+			if c := infra.Cache(); c != nil {
 				c.SetString(key, "v")
 			}
 		}(i)
@@ -544,7 +510,7 @@ import (
 	"syscall"
 	"time"
 
-	"example.com/c2cfa/app/boot"
+	"example.com/c2cfa/internal/boot"
 	echoclient "example.com/c2cfa/services/echo_client"
 )
 
@@ -649,7 +615,7 @@ import (
 	"context"
 	"errors"
 
-	pb "example.com/c2cbool/app/pb/echo"
+	pb "example.com/c2cbool/internal/pb/echo"
 )
 
 // Ping 返回 bool-only 失败应答。

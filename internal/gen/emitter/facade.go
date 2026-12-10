@@ -20,14 +20,14 @@ func (FacadeEmitter) Name() string { return "facade" }
 func (FacadeEmitter) Emit(p *ir.Project) ([]Artifact, error) {
 	var out []Artifact
 
-	base, err := emitPBase()
+	base, err := emitCommon()
 	if err != nil {
 		return nil, err
 	}
-	out = append(out, Artifact{Path: "app/service/base.go", Content: base, Policy: Overwrite})
+	out = append(out, Artifact{Path: "app/common/log.go", Content: base, Policy: Overwrite})
 
 	if len(p.Facades) > 0 {
-		global, err := emitPGlobal(p)
+		global, err := emitFacadeGlobal(p)
 		if err != nil {
 			return nil, err
 		}
@@ -36,24 +36,24 @@ func (FacadeEmitter) Emit(p *ir.Project) ([]Artifact, error) {
 	return out, nil
 }
 
-// emitPBase 生成 app/service 的基础组件槽。
+// emitCommon 生成 app/common：用户可见的公共设施。
 //
-// 只保留进程级日志：cache 与 db 是服务级资源，由每个服务在自己的
-// app/boot/<svc> 里装配，生成器不再在 gen/p 里伪造内存实现。
-func emitPBase() ([]byte, error) {
-	g := goFile("p")
+// 只放进程级、与具体协议无关的东西（日志）；cache / db / fileproxy 是
+// 服务级资源，各自在 services/<svc>/infra 下一个工具一个文件。
+func emitCommon() ([]byte, error) {
+	g := goFile("common")
 	g.Use("log/slog")
 
-	g.L("// Log 是进程级日志；各服务的 cache / db 由 app/boot/<svc> 独立装配。")
+	g.L("// Log 是进程级日志；各服务的 cache / db 由 services/<svc>/infra 装配。")
 	g.L("var Log *slog.Logger = slog.Default()")
 	return g.Bytes()
 }
 
-// emitPGlobal 生成跨服务门面：p.<Service> 为纯接口。
-func emitPGlobal(p *ir.Project) ([]byte, error) {
-	g := goFile("p")
+// emitFacadeGlobal 生成跨服务门面：app.<Service> 为纯接口。
+func emitFacadeGlobal(p *ir.Project) ([]byte, error) {
+	g := goFile("app")
 
-	g.L("// 跨服务门面：业务通过 p.<Service> 调用其他服务，不直接 import services/*。")
+	g.L("// 跨服务门面：业务通过 app.<Service> 调用其他服务，不直接 import services/*。")
 	g.L("//")
 	g.L("// 本包严禁 import services/* 或 gen/boot：实现由各服务 run.go 注入。")
 	g.L("")

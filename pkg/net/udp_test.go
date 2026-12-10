@@ -58,38 +58,6 @@ func TestUDPSendReceive(t *testing.T) {
 	}
 }
 
-// TestDatagramWirerStrip 验证首尾魔数的校验与剥离。
-func TestDatagramWirerStrip(t *testing.T) {
-	w := pnet.DatagramWirer{Magic: []byte{0xFE}, Tail: []byte("RGKA"), Strip: true}
-
-	// 组一帧并解回
-	body := []byte("payload")
-	var buf writerBuf
-	if err := w.Wrap(&buf, body); err != nil {
-		t.Fatal(err)
-	}
-	if string(buf) != "\xFEpayloadRGKA" {
-		t.Fatalf("Wrap 结果不符: %q", string(buf))
-	}
-
-	got, err := w.Split(&readerBuf{data: buf})
-	if err != nil {
-		t.Fatalf("Split: %v", err)
-	}
-	if string(got) != "payload" {
-		t.Fatalf("剥离后不符: %q", string(got))
-	}
-}
-
-// TestDatagramWirerBadMagic 验证魔数不符时报错。
-func TestDatagramWirerBadMagic(t *testing.T) {
-	w := pnet.DatagramWirer{Magic: []byte{0xFE}}
-	_, err := w.Split(&readerBuf{data: []byte("XXXX")})
-	if err == nil {
-		t.Fatal("魔数不符应报错")
-	}
-}
-
 // writerBuf 是内存写入缓冲。
 type writerBuf []byte
 

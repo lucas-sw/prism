@@ -17,9 +17,9 @@ import (
 //
 // 规则（单向 DAG）：
 //  1. services/A 不得直接 import services/B —— 跨服务一律经 app/service（service.<Service>）。
-//  2. app/service 不得 import services/* 或 app/boot —— 这条是「零循环依赖」的根。
-//  3. services/* 不得 import app/boot（装配只能由 main.go 发起）。
-//  4. 其余目录（app/pb、app/boot）不受限。
+//  2. app/service 不得 import services/* 或 internal/boot —— 这条是「零循环依赖」的根。
+//  3. services/* 不得 import internal/boot（装配只能由 main.go 发起）。
+//  4. 其余目录（internal/pb、internal/boot）不受限。
 
 // cmdCheckV1 实现 prism check：契约校验 + 领域隔离红线。
 func cmdCheckV1(args []string) int {
@@ -121,15 +121,15 @@ func isolationViolation(owner, target string) string {
 		if target == "services" || strings.HasPrefix(target, "services/") {
 			return "app/service 不得 import services/*（否则 services → app/service → services 形成循环依赖）"
 		}
-		if target == "app/boot" || strings.HasPrefix(target, "app/boot/") {
-			return "app/service 不得 import app/boot（装配只能由 main.go 发起）"
+		if target == "internal/boot" || strings.HasPrefix(target, "internal/boot/") {
+			return "app/service 不得 import internal/boot（装配只能由 main.go 发起）"
 		}
 		return ""
 	}
 
-	// 规则 3：服务层不得 import 装配层（app/boot 自身互相引用是正常的）。
-	if (target == "app/boot" || strings.HasPrefix(target, "app/boot/")) && strings.HasPrefix(owner, "services/") {
-		return "services/* 不得 import app/boot（服务只暴露 Handler/API，装配由 boot 完成）"
+	// 规则 3：服务层不得 import 装配层（internal/boot 自身互相引用是正常的）。
+	if (target == "internal/boot" || strings.HasPrefix(target, "internal/boot/")) && strings.HasPrefix(owner, "services/") {
+		return "services/* 不得 import internal/boot（服务只暴露 Handler/API，装配由 boot 完成）"
 	}
 
 	// 规则 1：服务之间一律经 app/service。

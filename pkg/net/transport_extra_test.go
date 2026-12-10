@@ -1,10 +1,7 @@
 package net
 
 import (
-	"bytes"
 	"errors"
-	"io"
-	"net"
 	"testing"
 )
 
@@ -73,43 +70,4 @@ func TestInProcessErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = ln2.Close()
-}
-
-func TestWirerErrors(t *testing.T) {
-	w := LengthPrefixWirer{}
-	if _, err := w.Split(bytes.NewReader([]byte{0, 0})); !errors.Is(err, ErrEmptyFrame) {
-		t.Fatalf("empty frame = %v", err)
-	}
-	if _, err := (LengthPrefixWirer{MaxFrame: 10}).Split(bytes.NewReader([]byte{0x00, 0xFF})); !errors.Is(err, ErrFrameTooLarge) {
-		t.Fatalf("too large = %v", err)
-	}
-	if _, err := w.Split(bytes.NewReader(nil)); !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Fatalf("short header = %v", err)
-	}
-	var buf bytes.Buffer
-	if err := w.Wrap(&buf, nil); !errors.Is(err, ErrEmptyFrame) {
-		t.Fatalf("wrap empty = %v", err)
-	}
-	small := LengthPrefixWirer{MaxFrame: 1}
-	if err := small.Wrap(&buf, []byte{1, 2}); !errors.Is(err, ErrFrameTooLarge) {
-		t.Fatalf("wrap large = %v", err)
-	}
-	if err := w.Wrap(&buf, []byte{1, 2, 3}); err != nil {
-		t.Fatal(err)
-	}
-	body, err := w.Split(bytes.NewReader(buf.Bytes()))
-	if err != nil || len(body) != 3 {
-		t.Fatalf("roundtrip: %v %v", body, err)
-	}
-}
-
-type failingConn struct{ net.Conn }
-
-func (failingConn) Write([]byte) (int, error) { return 0, errors.New("write failed") }
-
-func TestWirerWriteError(t *testing.T) {
-	w := LengthPrefixWirer{}
-	if err := w.Wrap(failingConn{}, []byte{1}); err == nil {
-		t.Fatal("expected write error")
-	}
 }

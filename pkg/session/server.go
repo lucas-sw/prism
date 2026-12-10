@@ -6,16 +6,16 @@ import (
 
 	stdnet "net"
 
-	pframe "github.com/lucas-sw/prism/pkg/frame"
 	pnet "github.com/lucas-sw/prism/pkg/net"
+	"github.com/lucas-sw/prism/pkg/wire"
 )
 
 // Server 是监听方：维护连接与设备身份寻址表。
 type Server struct {
 	ln        pnet.Listener
 	transport pnet.Transport
-	w         pnet.Wirer
-	f         pframe.Framer
+	factory   wire.CodecFactory
+	mode      pnet.Mode
 	m         Matcher
 	build     func(*Peer) map[uint32]HandlerFunc
 	reg       *PeerRegistry
@@ -25,12 +25,12 @@ type Server struct {
 }
 
 // Listen 启动监听。
-func Listen(t pnet.Transport, addr string, w pnet.Wirer, f pframe.Framer, m Matcher, build func(*Peer) map[uint32]HandlerFunc) (*Server, error) {
-	return ListenWith(NewPeerRegistry(), t, addr, w, f, m, build)
+func Listen(t pnet.Transport, addr string, factory wire.CodecFactory, m Matcher, build func(*Peer) map[uint32]HandlerFunc) (*Server, error) {
+	return ListenWith(NewPeerRegistry(), t, addr, factory, m, build)
 }
 
 // ListenWith 使用调用方提供的注册表启动监听。
-func ListenWith(reg *PeerRegistry, t pnet.Transport, addr string, w pnet.Wirer, f pframe.Framer, m Matcher, build func(*Peer) map[uint32]HandlerFunc) (*Server, error) {
+func ListenWith(reg *PeerRegistry, t pnet.Transport, addr string, factory wire.CodecFactory, m Matcher, build func(*Peer) map[uint32]HandlerFunc) (*Server, error) {
 	if reg == nil {
 		reg = NewPeerRegistry()
 	}
@@ -41,8 +41,8 @@ func ListenWith(reg *PeerRegistry, t pnet.Transport, addr string, w pnet.Wirer, 
 	s := &Server{
 		ln:        ln,
 		transport: t,
-		w:         w,
-		f:         f,
+		factory:   factory,
+		mode:      modeOf(t),
 		m:         m,
 		build:     build,
 		reg:       reg,
@@ -58,7 +58,7 @@ func (s *Server) acceptLoop() {
 		if err != nil {
 			return
 		}
-		p := newPeer(conn, s.w, s.f, s.m)
+		p := newPeer(conn, pnet.NewFrameIO(conn, s.mode, 0), s.factory(), s.m)
 		// 关闭即摘表：不再为每条连接单独起一个等 Done 的 goroutine。
 		p.onClose = func() { s.reg.Remove(p) }
 		s.reg.Add(p)
@@ -137,15 +137,23 @@ func (s *Server) Shutdown(ctx context.Context) error {
 }
 
 // Dial 建立单条连接；device 是本端身份（客户端由配置注入，可为空）。
-func Dial(t pnet.Transport, addr string, w pnet.Wirer, f pframe.Framer, m Matcher, device string, build func(*Peer) map[uint32]HandlerFunc) (*Peer, error) {
+func Dial(t pnet.Transport, addr string, factory wire.CodecFactory, m Matcher, device string, build func(*Peer) map[uint32]HandlerFunc) (*Peer, error) {
 	conn, err := t.Dial(addr)
 	if err != nil {
 		return nil, err
 	}
-	p := newPeer(conn, w, f, m)
+	p := newPeer(conn, pnet.NewFrameIO(conn, modeOf(t), 0), factory(), m)
 	p.setClientID(device)
 	p.start(build(p))
 	return p, nil
 }
 
 var _ stdnet.Conn = (stdnet.Conn)(nil)
+
+// modeOf 由传输决定帧边界形态：UDP 一报文一帧，其余按流处理。
+func modeOf(t pnet.Transport) pnet.Mode {
+	if pnet.IsDatagram(t) {
+		return pnet.ModeDatagram
+	}
+	return pnet.ModeStream
+}

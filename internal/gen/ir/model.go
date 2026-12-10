@@ -162,14 +162,24 @@ func (s Service) TriggerRoutes() []Route {
 }
 
 // OnceRoutes 返回本端发起、连接建立后只调一次的路由。
+// OnceRoutes 返回本端发起的、连接建立后执行一次的路由。
+//
+// 登录（bind）永远排在最前：连接建立后的第一件事就是登录，
+// 其它一次性任务（校时、拉配置）必须等身份登记完成之后再发。
+// 这里用排序保证，而不是指望用户把登录写在契约的第一行。
 func (s Service) OnceRoutes() []Route {
-	var out []Route
+	var login, rest []Route
 	for _, r := range s.Routes {
-		if r.From == s.Role && r.Kind == KindOnce {
-			out = append(out, r)
+		if r.From != s.Role || r.Kind != KindOnce {
+			continue
 		}
+		if r.Bind != "" {
+			login = append(login, r)
+			continue
+		}
+		rest = append(rest, r)
 	}
-	return out
+	return append(login, rest...)
 }
 
 // PeriodicRoutes 返回本端发起的周期路由。
@@ -214,6 +224,7 @@ type FileProxySpec struct {
 	USBDir           string
 	CacheDir         string
 	MaxSizeMB        int64
+	MaxConcurrent    int
 	DownloadTimeout  time.Duration
 	OSSAK            string
 	OSSSK            string
@@ -284,9 +295,13 @@ type Route struct {
 	HasResp bool
 	// Bind 是登录绑定的身份字段（key）。
 	Bind string
-	// BindMethod 覆盖 reqctx 上身份方法的名称；空则由字段名推导。
+	// BindMethod 是登录身份的业务自定义校验规则名（见 BindRules）。
+	//
+	// 历史上它用于覆盖 reqctx 上的身份方法名，该机制已删除；
+	// 现在改写为「防呆规则集」：在框架内置校验（非空 / 可打印 / 长度）
+	// 之外追加业务规则，生成的 z_bind.go 会把它装上。
 	BindMethod string
-	// Public 为真时该路由生成对外 API，其他服务可经 p.<Svc> 调用。
+	// Public 为真时该路由生成对外 API，其他服务可经 app.<Svc> 调用。
 	Public bool
 	// Trigger 是发送时机，仅发起端有意义（旧写法，恒等于 Kind 的推导来源）。
 	Trigger Trigger
@@ -296,6 +311,12 @@ type Route struct {
 	Interval time.Duration
 	// IntervalFrom 指应答消息里可覆盖周期的字段名；空表示不可覆盖。
 	IntervalFrom string
+	// IntervalTask 是 IntervalFrom 要改的那个任务名。
+	//
+	// 空表示「改自己的周期」（periodic 路由的默认行为）。
+	// 登录帧（once）必须显式指定或用唯一周期任务推导：登录应答里
+	// 下发心跳周期是常见协议，而登录自己并不周期执行。
+	IntervalTask string
 }
 
 // Incoming 报告该路由是否由对端发起（本端接收）。

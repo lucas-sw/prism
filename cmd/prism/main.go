@@ -101,7 +101,7 @@ func usage() {
   app/pb/                     消息代码与命令号常量（生成）
   app/service/                      跨服务门面 p.Log / p.Cache / p.DB / p.<Service>（生成）
   app/boot/<service>/         编解码装配、路由分发、启停编排（生成）
-  services/<service>/         handler.go / api.go / logic.go / store.go（手写，gen 不覆盖）
+  services/<service>/         handler.go / api.go（手写，gen 不覆盖）
 
 契约顶层键:
   name use listen dial reconnect timeout proto codec cache db route

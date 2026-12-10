@@ -7,13 +7,15 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"sort"
+	"strconv"
 	"sync"
 	"time"
 
-	pframe "github.com/lucas-sw/prism/pkg/frame"
 	"github.com/lucas-sw/prism/pkg/interaction"
 	pnet "github.com/lucas-sw/prism/pkg/net"
 	"github.com/lucas-sw/prism/pkg/session"
+	"github.com/lucas-sw/prism/pkg/wire"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -49,8 +51,23 @@ type Blueprint struct {
 	// LoginKeyFrame 从完整入站帧中取身份，优先级高于 LoginKey。
 	//
 	// 用于身份来自信封而非业务消息的协议（如终端号在 Packet 外层）：
-	// f.Envelope 非空时可读取信封字段，f.Payload 是原始载荷。
+	// LoginKeyFrame 可从帧里读取身份（如帧头带的终端地址）。
 	LoginKeyFrame func(f session.Frame) string
+
+	// LoginBind 可选：登录成功前校验身份，并决定实际绑定的身份键。
+	//
+	// 契约声明了 bind 时，生成的 bind.go 会装上它（见 RegisterLoginBind）：
+	// 身份缺失或非法一律当作登录失败——回包失败应答并断开连接，
+	// 而不是静默不绑定。静默不绑定会让服务端既寻址不到这台设备，
+	// 又没有任何报错，是最难排查的一类故障。
+	LoginBind LoginBinder
+
+	// RequireLogin 为真时，服务端在未登记身份前只接受登录帧。
+	//
+	// 契约声明了 bind 的服务端自动开启：连接建立后第一件事就是登录，
+	// 在此之前发来的业务帧一律拒绝——否则业务会在「ClientID 为空」的
+	// 半就绪连接上执行，既无法定向回包，也可能触碰不该放开的能力。
+	RequireLogin bool
 
 	// OnReconnect 在客户端断线重拨成功后回调，业务在此重新登录。
 	// 返回 nil 表示重新登录成功，框架恢复周期任务；
@@ -59,14 +76,12 @@ type Blueprint struct {
 	SetupPeer   func(*session.Peer)
 	Middleware  []interaction.Middleware
 
-	// Wirer 非空时覆盖由 framing 推导出的外壳。
-	Wirer pnet.Wirer
-	// Framer 非空时覆盖由 framing 推导出的命令号定位方式。
-	Framer pframe.Framer
-
-	// Envelope 非空时启用信封收发：头部布局与关联号由它决定。
-	// 由生成的 envelope_gen.go 提供；未配置 [envelope] 时保持 nil。
-	Envelope session.EnvelopeCodec
+	// Wire 是本服务的线格式工厂：每条连接调用一次。
+	//
+	// 为空时按 ProtocolConfig.Framing 取内置实现（cmd16 / cmd32）；
+	// 私有二进制协议由业务提供实现并在这里注入——生成的 New 会把
+	// 契约 [codec] 里的自定义实现接到这里。
+	Wire wire.CodecFactory
 
 	// 在线状态回调：框架只提供事件，不做持久化补传。
 	OnOnline  func(clientID string)
@@ -93,8 +108,7 @@ type Runtime struct {
 	cfg       Config
 	protocol  Protocol
 	transport pnet.Transport
-	wirer     pnet.Wirer
-	framer    pframe.Framer
+	wire      wire.CodecFactory
 	pipes     map[uint32]*interaction.Pipeline
 	sched     *interaction.Scheduler
 	eg        *interaction.Egress
@@ -176,19 +190,11 @@ func Build(cfg Config, bp Blueprint) (*Runtime, error) {
 		}
 		framing = f.Framing()
 	}
-	// 外壳：调用方显式提供时优先，否则按 framing 推导。
-	w := bp.Wirer
-	if w == nil {
+	// 线格式：调用方显式提供时优先，否则按 framing 取内置实现。
+	wf := bp.Wire
+	if wf == nil {
 		var err error
-		w, err = buildWirer(framing)
-		if err != nil {
-			return nil, fmt.Errorf("step build-transport: %w", err)
-		}
-	}
-	f := bp.Framer
-	if f == nil {
-		var err error
-		f, err = buildFramer(framing)
+		wf, err = wire.Framing(framing)
 		if err != nil {
 			return nil, fmt.Errorf("step build-transport: %w", err)
 		}
@@ -211,8 +217,7 @@ func Build(cfg Config, bp Blueprint) (*Runtime, error) {
 		cfg:       cfg,
 		protocol:  bp.Protocol,
 		transport: tr,
-		wirer:     w,
-		framer:    f,
+		wire:      wf,
 		pipes:     make(map[uint32]*interaction.Pipeline, len(bp.Handlers)),
 		sched:     sched,
 		eg:        interaction.NewEgress(bp.Protocol, time.Duration(cfg.Protocol.Timeout)*time.Second, interaction.RetryPolicy{}, hook),
@@ -357,16 +362,18 @@ func (r *Runtime) runCloseHooks() error {
 // Start 是唯一的网络副作用点。
 func (r *Runtime) Start(ctx context.Context) error {
 	build := func(p *session.Peer) map[uint32]session.HandlerFunc {
-		// 信封模式：必须在 Peer.start 之前注入，build 回调正是这个时机。
-		if r.bp.Envelope != nil {
-			p.UseEnvelope(r.bp.Envelope)
-		}
 		if r.bp.SetupPeer != nil {
 			r.bp.SetupPeer(p)
 		}
 		// 错误应答钩子与处理结果日志（默认都不启用）。
+		//
+		// 声明了 bind 的服务自动挂 LoginErrorResponder：登录身份被拒时
+		// 必须把原因回给客户端，否则客户端只看到连接消失（peer offline）。
+		// 业务显式配置的 ErrorResponder 优先。
 		if r.bp.ErrorResponder != nil {
 			p.SetErrorResponder(r.bp.ErrorResponder)
+		} else if r.bp.LoginBind != nil || currentLoginReject() != nil {
+			p.SetErrorResponder(LoginErrorResponder)
 		}
 		// 注入编码器：session 层不 import protobuf，编码由本层提供。
 		p.SetReplyEncoder(func(cmd uint32, msg any) ([]byte, error) {
@@ -420,25 +427,20 @@ func (r *Runtime) Start(ctx context.Context) error {
 				if pipe == nil {
 					return nil, interaction.ErrUnknownCommand
 				}
-				c := interaction.NewContext(peerCtx, p, f.ClientID, f.Cmd, f.Seq, f.Payload)
+				// 登录前只放行登录帧：身份没登记就做业务，等于在无法寻址的
+				// 连接上执行，回包与定向推送都会失败。声明 bind 的服务端默认开启。
+				if r.bp.RequireLogin && f.Cmd != r.bp.LoginCmd && p.ClientID() == "" {
+					err := fmt.Errorf("%w: 命令 0x%02X 在登录前被拒绝 -> Hint: 连接建立后先发登录帧（cmd 0x%02X）",
+						ErrRequireLogin, f.Cmd, r.bp.LoginCmd)
+					r.log.Warn("pre-login frame rejected", "cmd", fmt.Sprintf("0x%02X", f.Cmd), "err", err)
+					return nil, session.Fatal(err)
+				}
+				// 关联号在 L3 是字符串（可能为空），观测面用 uint64：
+				// 解析失败按 0 处理，仅影响日志，不参与配对。
+				seqNo, _ := strconv.ParseUint(f.Seq, 10, 64)
+				c := interaction.NewContext(peerCtx, p, f.ClientID, f.Cmd, seqNo, f.Payload)
 				// 把调度器挂到上下文：业务可在 handler 内调整周期任务频率。
 				c.Base = interaction.WithScheduler(c.Base, r.sched)
-				// 信封模式下把命令号/关联号注入业务上下文，
-				// 使 service 层无需引用信封类型即可读取。
-				if f.Envelope != nil {
-					meta := interaction.EnvelopeMeta{
-						Cmd:   f.Envelope.Cmd,
-						ReqID: f.Envelope.ReqID,
-					}
-					// 若 codec 能提供业务字段（终端地址、状态码），一并注入；
-					// 会话层不感知这些字段，由装配层做类型断言。
-					if mp, ok := r.bp.Envelope.(interaction.EnvelopeMetaProvider); ok {
-						if m, ok := mp.EnvelopeMetaOf(f.Envelope.Cmd, f.Envelope.ReqID, f.Envelope.Raw); ok {
-							meta = m
-						}
-					}
-					c.Base = interaction.WithEnvelopeMeta(c.Base, meta)
-				}
 				// handler 返回错误不代表没有应答：业务可以用
 				// (&pb.Res{Ok:false}, err) 表达「带失败标记的应答」。
 				// 因此只要已经编码出 ReplyRaw，就必须把它交给会话层发送。
@@ -456,11 +458,20 @@ func (r *Runtime) Start(ctx context.Context) error {
 					} else if r.bp.LoginKey != nil && c.Req != nil {
 						key = r.bp.LoginKey(c.Req)
 					}
-					if key != "" {
-						if err := r.reg.Bind(p, key); err != nil {
-							return nil, err
-						}
-						r.onLogin(p, key)
+					// 防呆：身份缺失或非法时登录失败，绝不静默跳过绑定。
+					//
+					// 静默跳过会让这台连接「看似在线、实则无法寻址」：
+					// 服务端 Session.SendNoReply(id, ...) 永远返回 ErrOffline，
+					// 而客户端以为登录成功，两边都没有任何报错。
+					if err := r.bindPeer(p, key); err != nil {
+						r.log.Warn("login rejected", "cmd", fmt.Sprintf("0x%02X", f.Cmd), "err", err)
+						// 不在处理器里关连接：那里的连接仍然可写。
+						//
+						// 处理器返回 error 后，会话层才走关闭流程——它先把
+						// ErrorResponder 构造的失败应答写出去，再关闭连接。
+						// 提前 Close 会让客户端只看到连接消失，收不到拒绝原因。
+						// Fatal 让会话层回包后再关闭，客户端能立刻拿到失败原因。
+						return nil, session.Fatal(err)
 					}
 				}
 				if c.Replied {
@@ -485,7 +496,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 
 	switch r.cfg.Service.Role {
 	case "server":
-		srv, err := session.ListenWith(r.reg, r.transport, r.cfg.Service.Addr, r.wirer, r.framer, r.protocol, build)
+		srv, err := session.ListenWith(r.reg, r.transport, r.cfg.Service.Addr, r.wire, r.protocol, build)
 		if err != nil {
 			return fmt.Errorf("step start: %w", err)
 		}
@@ -497,7 +508,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 			r.bp.OnListen(srv.Addr())
 		}
 	case "client":
-		peer, err := session.Dial(r.transport, r.cfg.Service.Addr, r.wirer, r.framer, r.protocol, r.cfg.Service.ClientID, build)
+		peer, err := session.Dial(r.transport, r.cfg.Service.Addr, r.wire, r.protocol, r.cfg.Service.ClientID, build)
 		if err != nil {
 			// 配置了重连时，首次拨号失败不是致命错误：
 			// 记录告警后交给重连循环持续退避，直到对端就绪或 ctx 取消。
@@ -714,6 +725,34 @@ func (r *Runtime) Peers() []*session.Peer {
 // To 按设备身份寻址。
 func (r *Runtime) To(clientID string) (*session.Peer, bool) { return r.reg.To(clientID) }
 
+// Devices 返回当前已登录设备的身份快照（有序）。
+//
+// 服务端做「按身份下发」时必须先知道有哪些设备：这里给的就是注册表的
+// 一致性快照，业务拿它遍历，再用 Session.Send(clientID, ...) 定向发送。
+// 客户端没有注册表，返回 nil。
+func (r *Runtime) Devices() []string {
+	ids := r.reg.Devices()
+	sort.Strings(ids)
+	return ids
+}
+
+// IsOnline 报告某设备身份当前是否有活跃连接。
+func (r *Runtime) IsOnline(clientID string) bool {
+	if clientID == "" {
+		return false
+	}
+	p, ok := r.reg.To(clientID)
+	if !ok {
+		return false
+	}
+	select {
+	case <-p.Done():
+		return false
+	default:
+		return true
+	}
+}
+
 // Peer 按设备身份取连接；不在线返回 ErrOffline。
 func (r *Runtime) Peer(clientID string) (*session.Peer, error) {
 	p, ok := r.reg.To(clientID)
@@ -758,33 +797,6 @@ func parseLevel(s string) slog.Level {
 	}
 }
 
-func buildWirer(framing string) (pnet.Wirer, error) {
-	switch framing {
-	case "cmd16", "length16":
-		return pnet.LengthPrefixWirer{}, nil
-	case "cmd32":
-		return pnet.LengthPrefix32Wirer{}, nil
-	case "envelope":
-		// 信封模式整帧就是一个消息：外层仍是长度前缀（TCP 需要边界）。
-		return pnet.LengthPrefixWirer{}, nil
-	default:
-		return nil, fmt.Errorf("unsupported framing %q", framing)
-	}
-}
-
-func buildFramer(framing string) (pframe.Framer, error) {
-	switch framing {
-	case "cmd16", "length16":
-		return pframe.CmdPrefixFramer{}, nil
-	case "cmd32":
-		return pframe.FixedHeaderFramer{}, nil
-	case "envelope":
-		return pframe.WholeBodyFramer{}, nil
-	default:
-		return nil, fmt.Errorf("unsupported framing %q", framing)
-	}
-}
-
 // reconnectLoop 在连接断开后按退避重拨；成功后回调业务重新登录。
 func (r *Runtime) reconnectLoop(ctx context.Context, build func(*session.Peer) map[uint32]session.HandlerFunc) {
 	backoff := r.cfg.Service.ReconnectEvery
@@ -813,7 +825,7 @@ func (r *Runtime) reconnectLoop(ctx context.Context, build func(*session.Peer) m
 			r.mu.RLock()
 			clientID := r.cfg.Service.ClientID
 			r.mu.RUnlock()
-			np, err := session.Dial(r.transport, r.cfg.Service.Addr, r.wirer, r.framer, r.protocol, clientID, build)
+			np, err := session.Dial(r.transport, r.cfg.Service.Addr, r.wire, r.protocol, clientID, build)
 			if err != nil {
 				backoff *= 2
 				if backoff > 5*time.Second {
@@ -873,6 +885,16 @@ func (d dynConn) Send(cmd uint32, payload []byte) error {
 		return session.ErrOffline
 	}
 	return p.Send(cmd, payload)
+}
+
+// Codec 返回当前连接的线格式实例；离线时返回 nil。
+//
+// 供 L4 在密钥协商后更新连接级编解码状态（如设置 AES key）。
+func (d dynConn) Codec() wire.Codec {
+	if p := d.r.currentPeer(); p != nil {
+		return p.Codec()
+	}
+	return nil
 }
 
 // ClientID 优先返回活跃连接的身份，离线时回退到配置值。

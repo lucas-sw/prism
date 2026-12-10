@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	pframe "github.com/lucas-sw/prism/pkg/frame"
 	pnet "github.com/lucas-sw/prism/pkg/net"
 	"github.com/lucas-sw/prism/pkg/session"
+	"github.com/lucas-sw/prism/pkg/wire"
 )
 
 const addr = "mem://test"
@@ -24,11 +24,11 @@ func newPair(t *testing.T, reqs []uint32, build func(*session.Peer) map[uint32]s
 	tr := pnet.NewInProcessTransport()
 	matcher := session.NewTableMatcher(table(reqs))
 
-	srv, err := session.Listen(tr, addr, pnet.LengthPrefixWirer{}, pframe.CmdPrefixFramer{}, matcher, build)
+	srv, err := session.Listen(tr, addr, wire.Cmd16, matcher, build)
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	cli, err := session.Dial(tr, addr, pnet.LengthPrefixWirer{}, pframe.CmdPrefixFramer{}, matcher, "dev-test", func(*session.Peer) map[uint32]session.HandlerFunc {
+	cli, err := session.Dial(tr, addr, wire.Cmd16, matcher, "dev-test", func(*session.Peer) map[uint32]session.HandlerFunc {
 		return map[uint32]session.HandlerFunc{}
 	})
 	if err != nil {

@@ -28,6 +28,12 @@ func Run(root string) error {
 	p := &Pipeline{Root: root, Descs: map[string]*codec.ProtoDesc{}}
 
 	// ① 归一化：所有关键字语义在 ir.Build 一次算完。
+	//
+	// 先自检防呆规则表：表写错（规则名与正则不配对）属于生成器缺陷，
+	// 必须在产出任何代码之前暴露，而不是让生成物编译失败。
+	if err := ir.ValidateBindRules(); err != nil {
+		return err
+	}
 	proj, err := ir.Build(root)
 	if err != nil {
 		return err
@@ -65,7 +71,7 @@ func Run(root string) error {
 	// api.go 若是「生成物」（有 public 路由时每次覆盖），必须用本次内存里的内容：
 	//   - 首次生成时它还不在磁盘上；
 	//   - 已存在时磁盘上是上一次的内容（少一个 public 方法就少一个门面接口），
-	//     用它扫描会让 p.<Service> 永远慢一拍。
+	//     用它扫描会让 app.<Service> 永远慢一拍。
 	// 只有「手写 api.go」（无 public 路由）才以磁盘为准。
 	overlay := map[string][]byte{}
 	for _, a := range files {

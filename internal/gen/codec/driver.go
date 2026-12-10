@@ -108,7 +108,7 @@ func Lookup(name string) (Driver, error) {
 	return d, nil
 }
 
-// Resolver 是可选扩展：命令号不在契约里写明（如 envelope 的 oneof 分支）时，
+// Resolver 是可选扩展：命令号不由契约显式写明时，
 // 由驱动回填真实命令号。
 type Resolver interface {
 	ResolveCmds(opts map[string]any, desc *ProtoDesc, routes []ir.Route) ([]ir.Route, error)

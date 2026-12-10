@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -22,9 +21,18 @@ type flight struct {
 	err  error
 }
 
-// ClearCache 清空本地缓存目录（不影响正在写入的 .tmp）。
+// ClearCache 清空本地缓存目录。
+//
+// 刻意跳过「仍有在途下载」的目录：回源正在往 .tmp 里写，
+// 把目录整个删掉会让它的 rename 失败，进而把一次正常下载变成 502。
+// 跳过比加锁更简单——在途下载结束后，下一次 ClearCache 自然能清干净。
 func (p *Proxy) ClearCache() error {
-	entries, err := os.ReadDir(p.cfg.CacheDir)
+	root := p.cfg.CacheDir
+	active, err := activeTmpDirs(root)
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(root)
 	if err != nil {
 		return err
 	}
@@ -32,11 +40,43 @@ func (p *Proxy) ClearCache() error {
 		if strings.HasSuffix(e.Name(), ".tmp") {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(p.cfg.CacheDir, e.Name())); err != nil {
+		full := filepath.Join(root, e.Name())
+		if e.IsDir() && underAny(full, active) {
+			continue
+		}
+		if err := os.RemoveAll(full); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// activeTmpDirs 返回含在途 .tmp 的目录集合。
+func activeTmpDirs(root string) ([]string, error) {
+	var dirs []string
+	err := filepath.Walk(root, func(fp string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return nil
+		}
+		if strings.HasSuffix(info.Name(), ".tmp") {
+			dirs = append(dirs, filepath.Dir(fp))
+		}
+		return nil
+	})
+	return dirs, err
+}
+
+// underAny 判断 dir 是否等于或被任一候选目录包含。
+func underAny(dir string, candidates []string) bool {
+	for _, c := range candidates {
+		if dir == c || strings.HasPrefix(dir, c+string(filepath.Separator)) {
+			return true
+		}
+		if strings.HasPrefix(c, dir+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 // cacheRelPath 决定缓存 key：默认忽略 OSS 临时签名参数，同一份文件只存一份。
@@ -72,6 +112,19 @@ func (p *Proxy) fetchWithDedup(reqCtx context.Context, key, ossRel, rawQuery, ds
 			delete(p.flights, key)
 			p.flightMu.Unlock()
 		}()
+		// 并发闸门：排队而不是直接拒绝。
+		//
+		// 用 bgCtx 而不是调用方的 ctx：排队中的文件不该因为首个客户端
+		// 断连而放弃——它一旦开始下载，结果对所有等待者都有用。
+		p.pending.Add(1)
+		defer p.pending.Add(-1)
+		select {
+		case p.sem <- struct{}{}:
+			defer func() { <-p.sem }()
+		case <-p.bgCtx.Done():
+			f.err = context.Canceled
+			return
+		}
 		f.err = p.downloadFromOSS(ossRel, rawQuery, dst)
 	}()
 
@@ -111,7 +164,7 @@ func (p *Proxy) downloadFromOSS(ossRel, rawQuery, dst string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("upstream status %d", resp.StatusCode)
+		return &UpstreamError{Status: resp.StatusCode, Op: "fetch " + ossRel}
 	}
 
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
@@ -145,12 +198,23 @@ func (p *Proxy) downloadFromOSS(ossRel, rawQuery, dst string) error {
 	}
 	cleanup = false
 
-	go p.evictIfNeeded()
+	// 淘汰时保护刚写完的这份文件：缓存上限小于单个文件时，
+	// 否则会出现「刚下完就被自己删掉」，下一次请求又得回源，缓存完全失效。
+	go p.evictIfNeeded(dst)
 	return nil
 }
 
+// evictGrace 是「刚被写入或刚被读取」的文件保护窗口。
+//
+// 读取会刷新 mtime（见 serveLocalFile），因此这个窗口同时保护了
+// 正在被反复下载的文件，避免一段时间内被淘汰后立刻又被回源。
+const evictGrace = 30 * time.Second
+
 // evictIfNeeded 按最久未访问淘汰，直到总大小回到上限以内。
-func (p *Proxy) evictIfNeeded() {
+//
+// keep 是刚写完的路径，任何情况下都不删；宽限期内的文件也不删。
+// 这两条保证「缓存上限小于单个文件」时不会出现自我淘汰的死循环。
+func (p *Proxy) evictIfNeeded(keep string) {
 	p.evictMu.Lock()
 	defer p.evictMu.Unlock()
 
@@ -163,6 +227,7 @@ func (p *Proxy) evictIfNeeded() {
 	var (
 		items []item
 		total int64
+		now   = time.Now()
 	)
 	_ = filepath.Walk(p.cfg.CacheDir, func(fp string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() || strings.HasSuffix(fp, ".tmp") {
@@ -181,6 +246,12 @@ func (p *Proxy) evictIfNeeded() {
 	for _, it := range items {
 		if total <= maxBytes {
 			break
+		}
+		if keep != "" && it.path == keep {
+			continue
+		}
+		if now.Sub(it.modTime) < evictGrace {
+			continue
 		}
 		if os.Remove(it.path) == nil {
 			total -= it.size

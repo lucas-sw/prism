@@ -5,8 +5,8 @@ import (
 	"net"
 	"testing"
 
-	pframe "github.com/lucas-sw/prism/pkg/frame"
 	pnet "github.com/lucas-sw/prism/pkg/net"
+	"github.com/lucas-sw/prism/pkg/wire"
 )
 
 func TestTableMatcher(t *testing.T) {
@@ -38,8 +38,8 @@ func TestRegistryBindRules(t *testing.T) {
 	defer c2.Close()
 	m := NewTableMatcher(map[uint32]uint32{0x00: 0x80})
 
-	p1 := newPeer(c1, pnet.LengthPrefixWirer{}, pframe.CmdPrefixFramer{}, m)
-	p2 := newPeer(c2, pnet.LengthPrefixWirer{}, pframe.CmdPrefixFramer{}, m)
+	p1 := newPeer(c1, pnet.NewFrameIO(c1, pnet.ModeStream, 0), wire.Cmd16(), m)
+	p2 := newPeer(c2, pnet.NewFrameIO(c2, pnet.ModeStream, 0), wire.Cmd16(), m)
 
 	if err := r.Bind(p1, ""); !errors.Is(err, ErrReservedKey) {
 		t.Fatalf("empty bind = %v", err)
@@ -76,7 +76,7 @@ func TestPeerSendRules(t *testing.T) {
 	c1, c2 := net.Pipe()
 	defer c2.Close()
 	m := NewTableMatcher(map[uint32]uint32{0x00: 0x80})
-	p := newPeer(c1, pnet.LengthPrefixWirer{}, pframe.CmdPrefixFramer{}, m)
+	p := newPeer(c1, pnet.NewFrameIO(c1, pnet.ModeStream, 0), wire.Cmd16(), m)
 
 	// 未声明的命令：既不是请求也没有应答 → ErrNoReply
 	if err := p.Send(0x55, nil); !errors.Is(err, ErrNoReply) {

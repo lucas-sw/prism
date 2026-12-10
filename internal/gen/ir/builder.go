@@ -209,6 +209,7 @@ func normalize(raw *RawService) (Service, error) {
 		USBDir:           raw.FileProxy.USBDir,
 		CacheDir:         raw.FileProxy.CacheDir,
 		MaxSizeMB:        raw.FileProxy.MaxSizeMB,
+		MaxConcurrent:    raw.FileProxy.MaxConcurrent,
 		DownloadTimeout:  fpDur,
 		OSSAK:            raw.FileProxy.OSSAK,
 		OSSSK:            raw.FileProxy.OSSSK,
@@ -228,6 +229,9 @@ func normalize(raw *RawService) (Service, error) {
 		if svc.FileProxy.MaxSizeMB <= 0 {
 			svc.FileProxy.MaxSizeMB = 4096
 		}
+		if svc.FileProxy.MaxConcurrent <= 0 {
+			svc.FileProxy.MaxConcurrent = 8
+		}
 		if (svc.FileProxy.OSSAK == "") != (svc.FileProxy.OSSSK == "") {
 			return Service{}, fmt.Errorf("[ir:fileproxy] %s: oss_ak 与 oss_sk 必须成对配置 -> Hint: 不需要签名就去掉两者", rel(raw.Source))
 		}
@@ -242,6 +246,14 @@ func normalize(raw *RawService) (Service, error) {
 			return Service{}, err
 		}
 		svc.Tasks = append(svc.Tasks, task)
+	}
+	// 先定型登录路由（checkBindRules 会把客户端 bind 推导成 once），
+	// 再解析 interval_task——否则登录路由此时还是「无 kind」，会被跳过。
+	if err := checkBindRules(raw.Source, &svc); err != nil {
+		return Service{}, err
+	}
+	if err := resolveIntervalTasks(raw.Source, &svc); err != nil {
+		return Service{}, err
 	}
 	if err := checkRoutes(raw.Source, svc); err != nil {
 		return Service{}, err
@@ -315,9 +327,23 @@ func normalizeRoute(path string, i int, raw RawRoute) (Route, error) {
 		r.Interval = d
 	}
 	r.IntervalFrom = strings.TrimSpace(raw.IntervalFrom)
+	r.IntervalTask = strings.TrimSpace(raw.IntervalTask)
 
 	if r.Bind != "" && from != RoleClient {
 		return Route{}, fmt.Errorf("[ir:route] %s: 第 %d 条声明了 bind 但 from = %q -> Hint: 登录绑定只能由 client 发起", rel(path), i+1, raw.From)
+	}
+	// bind_method 是身份的业务校验规则：必须与 bind 同现，且必须是已知规则。
+	// 拼错规则名必须在这里挡下——放行等于「写了防呆但在线上毫无作用」。
+	if rule := strings.TrimSpace(raw.BindMethod); rule != "" {
+		if r.Bind == "" {
+			return Route{}, fmt.Errorf("[ir:route] %s: 第 %d 条声明了 bind_method 但缺少 bind -> Hint: bind_method 是 bind 字段的校验规则",
+				rel(path), i+1)
+		}
+		name, err := ResolveBindRule(rule)
+		if err != nil {
+			return Route{}, fmt.Errorf("%s: 第 %d 条: %w", rel(path), i+1, err)
+		}
+		r.BindMethod = name
 	}
 	return r, nil
 }
@@ -409,18 +435,18 @@ func checkModelOptions(path string, i int, r Route, role Role) error {
 		return fmt.Errorf("%s: 未知 kind %q -> Hint: handle / notify / once / periodic / emit", where, r.Kind)
 	}
 
+	if err := checkIntervalTaskPair(r); err != nil {
+		return fmt.Errorf("%s: %w", where, err)
+	}
 	if r.IntervalFrom != "" {
 		if role != RoleClient {
 			return fmt.Errorf("%s: interval_from 只能用在客户端 -> Hint: 服务端的周期任务不归属于单台设备", where)
-		}
-		if r.Kind != KindPeriodic {
-			return fmt.Errorf("%s: interval_from 只能用于 kind = periodic", where)
 		}
 		if r.Resp == "" {
 			return fmt.Errorf("%s: interval_from 需要应答报文（resp）才能读取新周期", where)
 		}
 	}
-	// public 表示「其他模块可经 p.<Svc> 调用」：
+	// public 表示「其他模块可经 app.<Svc> 调用」：
 	//   - 入站路由：暴露处理能力；
 	//   - emit 路由：暴露发送能力（由业务手动推送，天然没有接收冲突）。
 	if r.Public && !incoming && r.Kind != KindEmit {

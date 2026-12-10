@@ -53,6 +53,13 @@ type Config struct {
 	// 为空时由 Addr 推导：监听在 0.0.0.0 或 : 时回落 127.0.0.1。
 	SelfAddr string `yaml:"self_addr" json:"self_addr"`
 
+	// MaxConcurrent 是同时回源 OSS 的文件数上限（默认 8）。
+	//
+	// 没有它时，一批不同文件的并发请求会各自开连接：板子上 FD 与内存都有限，
+	// 一次 OTA 风暴就能把进程拖垮。超过上限的请求排队，不直接拒绝——
+	// 排队比 429 更适合「板子批量上线」的场景。
+	MaxConcurrent int `yaml:"max_concurrent" json:"max_concurrent"`
+
 	// OSS 鉴权：AK/SK 只存内存，不落盘、不打日志。
 	OSSAK     string   `yaml:"oss_ak" json:"-"`
 	OSSSK     string   `yaml:"oss_sk" json:"-"`
@@ -86,6 +93,11 @@ type Status struct {
 	Hits       int64   `json:"hits"`
 	Misses     int64   `json:"misses"`
 	HitRate    float64 `json:"hit_rate"`
+
+	// Pending 是正在回源的文件数（含排队）；MaxConcurrent 是上限。
+	// 两者一起看能判断「是上游慢」还是「本地并发压满了」。
+	Pending       int64 `json:"pending"`
+	MaxConcurrent int   `json:"max_concurrent"`
 }
 
 // Proxy 是一个已启动的文件代理实例。
@@ -104,6 +116,10 @@ type Proxy struct {
 	flights  map[string]*flight
 	evictMu  sync.Mutex
 
+	// sem 限制同时回源的并发数；pending 是在途（含排队）文件数。
+	sem     chan struct{}
+	pending atomic.Int64
+
 	hits   atomic.Int64
 	misses atomic.Int64
 
@@ -121,6 +137,9 @@ func Start(cfg Config) (*Proxy, error) {
 	}
 	if cfg.MaxSizeMB <= 0 {
 		cfg.MaxSizeMB = 4096
+	}
+	if cfg.MaxConcurrent <= 0 {
+		cfg.MaxConcurrent = 8
 	}
 	if cfg.DownloadTimeout <= 0 {
 		cfg.DownloadTimeout = 10 * time.Minute
@@ -150,6 +169,7 @@ func Start(cfg Config) (*Proxy, error) {
 		client:   &http.Client{Transport: newTransport(tlsCfg), Timeout: 0}, // 超时由单次请求 context 控制
 		signer:   signer{ak: cfg.OSSAK, sk: cfg.OSSSK, mode: cfg.OSSSign, region: cfg.OSSRegion},
 		flights:  make(map[string]*flight),
+		sem:      make(chan struct{}, cfg.MaxConcurrent),
 	}
 
 	mux := http.NewServeMux()
@@ -169,8 +189,11 @@ func Start(cfg Config) (*Proxy, error) {
 	}
 
 	p.server = &http.Server{
-		Handler:           mux,
+		Handler: mux,
+		// 只限读头与空闲：升级包可能是几百 MB，写超时必须留空，
+		// 否则大文件传到一半会被服务器主动掐断。
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	go func() {
@@ -201,6 +224,33 @@ func (p *Proxy) BaseURL() string {
 		host = "127.0.0.1"
 	}
 	return "http://" + net.JoinHostPort(host, port)
+}
+
+// OSSURL 拼出一个可下载的回源地址，供 OTA 下发给设备。
+//
+// rel 是相对 OSS 的路径（如 "fw/app_v2.bin"）。路径按段转义：
+// 直接字符串拼接会让带空格或中文的文件名生成非法 URL。
+// 用 BaseURL() 作前缀，保证「别的板子」拿到的地址是它可达的那个。
+func (p *Proxy) OSSURL(rel string) string {
+	return p.BaseURL() + "/oss/" + escapeRel(rel)
+}
+
+// USBURL 拼出一个 U 盘直读地址；语义同 OSSURL。
+func (p *Proxy) USBURL(rel string) string {
+	return p.BaseURL() + "/usb/" + escapeRel(rel)
+}
+
+// escapeRel 按段转义相对路径，保留 "/" 分隔。
+func escapeRel(rel string) string {
+	rel = strings.TrimPrefix(strings.TrimSpace(rel), "/")
+	if rel == "" {
+		return ""
+	}
+	parts := strings.Split(rel, "/")
+	for i, seg := range parts {
+		parts[i] = url.PathEscape(seg)
+	}
+	return strings.Join(parts, "/")
 }
 
 // Addr 返回实际监听地址（测试传 ":0" 时很有用）。
@@ -255,6 +305,9 @@ func (p *Proxy) Status() Status {
 		Hits:       hits,
 		Misses:     misses,
 		HitRate:    rate,
+
+		Pending:       p.pending.Load(),
+		MaxConcurrent: p.cfg.MaxConcurrent,
 	}
 }
 
@@ -358,11 +411,13 @@ func (p *Proxy) handleOSS(w http.ResponseWriter, r *http.Request) {
 	// 2. 未命中：防并发击穿回源 OSS
 	p.misses.Add(1)
 	if err := p.fetchWithDedup(r.Context(), cacheRel, cleanRel, r.URL.RawQuery, localPath); err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			http.Error(w, "request timeout or canceled", http.StatusGatewayTimeout)
+		code := clientStatus(err)
+		w.Header().Set("X-OTA-Error", err.Error())
+		if code == http.StatusGatewayTimeout {
+			http.Error(w, "request timeout or canceled", code)
 			return
 		}
-		http.Error(w, "oss fetch failed: "+err.Error(), http.StatusBadGateway)
+		http.Error(w, "oss fetch failed: "+err.Error(), code)
 		return
 	}
 
@@ -388,4 +443,49 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// UpstreamError 是回源失败的结构化错误。
+//
+// 保留上游状态码的意义：404（文件确实不存在）与 502（网关/上游故障）
+// 对客户端是两种完全不同的处置——前者不该重试，后者应当退避重试。
+// 只回一个笼统的 502 会让 OTA 端反复重试一个根本不存在的包。
+type UpstreamError struct {
+	// Status 是上游 HTTP 状态码；0 表示没拿到响应（网络错误 / 超时）。
+	Status int
+	// Op 是出错的步骤描述，便于日志定位。
+	Op string
+	// Err 是底层错误（网络错误时有值）。
+	Err error
+}
+
+// Error 实现 error。
+func (e *UpstreamError) Error() string {
+	if e.Err != nil {
+		return fmt.Sprintf("fileproxy: %s: %v", e.Op, e.Err)
+	}
+	return fmt.Sprintf("fileproxy: %s: upstream status %d", e.Op, e.Status)
+}
+
+// Unwrap 让 errors.Is/As 能穿透到底层错误。
+func (e *UpstreamError) Unwrap() error { return e.Err }
+
+// clientStatus 把回源错误映射成回给客户端的 HTTP 状态码。
+//
+// 原则：能明确表达的语义就透传，其余归为 502，超时单独用 504，
+// 让调用方能区分「别重试」与「稍后重试」。
+func clientStatus(err error) int {
+	var ue *UpstreamError
+	if errors.As(err, &ue) {
+		switch ue.Status {
+		case http.StatusNotFound, http.StatusForbidden,
+			http.StatusUnauthorized, http.StatusGone, http.StatusRequestedRangeNotSatisfiable:
+			// 这些都是「上游明确表态」：重试没有意义。
+			return ue.Status
+		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return http.StatusGatewayTimeout
+	}
+	return http.StatusBadGateway
 }

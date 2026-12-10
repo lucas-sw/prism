@@ -2,7 +2,6 @@ package net
 
 import (
 	"fmt"
-	"io"
 	"net"
 	"sync"
 	"time"
@@ -217,6 +216,11 @@ func (c *udpConn) Read(b []byte) (int, error) {
 
 	select {
 	case p := <-c.recvCh:
+		if len(p) > len(b) {
+			// 读出缓冲小于数据报：必须报错而不是静默截断，
+			// 否则 L2 会把半帧当成完整帧解析，错误极难定位。
+			return 0, ErrDatagramTooLarge
+		}
 		return copy(b, p), nil
 	case <-c.done:
 		return 0, net.ErrClosed
@@ -304,66 +308,5 @@ func (errTimeout) Error() string   { return "prism/net: i/o timeout" }
 func (errTimeout) Timeout() bool   { return true }
 func (errTimeout) Temporary() bool { return true }
 
-// DatagramWirer 用于「一次读写即一个报文」的传输。
-//
-// 与 LengthPrefixWirer 的区别：
-//   - 不依赖长度前缀判断边界（datagram 自带边界）；
-//   - 可选校验首尾魔数，不匹配则丢弃该报文。
-type DatagramWirer struct {
-	// Magic 报文首部必须匹配的字节序列，nil 表示不校验。
-	Magic []byte
-	// Tail 报文尾部必须匹配的字节序列，nil 表示不校验。
-	Tail []byte
-	// Strip 是否在交付时剥掉首尾魔数。
-	Strip bool
-}
-
-// Split 读取一个报文并做首尾校验。
-func (w DatagramWirer) Split(r io.Reader) ([]byte, error) {
-	buf := make([]byte, udpMaxDatagram)
-	n, err := r.Read(buf)
-	if err != nil {
-		return nil, err
-	}
-	body := buf[:n]
-
-	if len(w.Magic) > 0 {
-		if len(body) < len(w.Magic) || string(body[:len(w.Magic)]) != string(w.Magic) {
-			return nil, fmt.Errorf(
-				"[prism/net:datagram] 报文缺少前导魔数 %x -> Hint: 对端协议不匹配，或报文损坏", w.Magic)
-		}
-	}
-	if len(w.Tail) > 0 {
-		if len(body) < len(w.Tail) || string(body[len(body)-len(w.Tail):]) != string(w.Tail) {
-			return nil, fmt.Errorf(
-				"[prism/net:datagram] 报文缺少尾部标记 %x -> Hint: 报文可能被截断", w.Tail)
-		}
-	}
-	if w.Strip {
-		start, end := 0, len(body)
-		if len(w.Magic) > 0 {
-			start = len(w.Magic)
-		}
-		if len(w.Tail) > 0 {
-			end -= len(w.Tail)
-		}
-		if start > end {
-			return nil, fmt.Errorf("[prism/net:datagram] 首尾标记长度超过报文长度 %d", len(body))
-		}
-		return body[start:end], nil
-	}
-	return body, nil
-}
-
-// Wrap 发送一个报文，按需补齐首尾标记。
-func (w DatagramWirer) Wrap(wr io.Writer, body []byte) error {
-	out := body
-	if len(w.Magic) > 0 || len(w.Tail) > 0 {
-		out = make([]byte, 0, len(w.Magic)+len(body)+len(w.Tail))
-		out = append(out, w.Magic...)
-		out = append(out, body...)
-		out = append(out, w.Tail...)
-	}
-	_, err := wr.Write(out)
-	return err
-}
+// Datagram 实现 DatagramTransport：UDP 一报文一帧。
+func (UDP) Datagram() bool { return true }

@@ -1,7 +1,6 @@
 package codec_test
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/lucas-sw/prism/internal/gen/codec"
@@ -42,7 +41,7 @@ func routes(cmd, resp uint32) []ir.Route {
 // TestDriversRegistered 验证三个内置驱动均已注册。
 func TestDriversRegistered(t *testing.T) {
 	names := codec.Names()
-	for _, want := range []string{"cmd16", "cmd32", "envelope"} {
+	for _, want := range []string{"cmd16", "cmd32", "custom"} {
 		found := false
 		for _, n := range names {
 			if n == want {
@@ -87,56 +86,5 @@ func TestCmdDriversRejectParams(t *testing.T) {
 		if err := d.Validate(map[string]any{"x": 1}, desc(), routes(1, 2)); err == nil {
 			t.Fatalf("%s 带参数应报错", name)
 		}
-	}
-}
-
-// TestEnvelopeRequiresMsg 验证 envelope 必须声明 msg。
-func TestEnvelopeRequiresMsg(t *testing.T) {
-	d, _ := codec.Lookup("envelope")
-	if err := d.Validate(map[string]any{}, desc(), routes(1, 2)); err == nil || !strings.Contains(err.Error(), "msg") {
-		t.Fatalf("缺 msg 应报错，得到 %v", err)
-	}
-}
-
-// TestEnvelopeUnknownMessage 验证引用了不存在的信封消息。
-func TestEnvelopeUnknownMessage(t *testing.T) {
-	d, _ := codec.Lookup("envelope")
-	if err := d.Validate(map[string]any{"msg": "Nope"}, desc(), routes(1, 2)); err == nil {
-		t.Fatal("信封消息不存在应报错")
-	}
-}
-
-// TestEnvelopeResolveCmds 验证 oneof 分支字段号回填为命令号。
-func TestEnvelopeResolveCmds(t *testing.T) {
-	d, _ := codec.Lookup("envelope")
-	r, ok := d.(codec.Resolver)
-	if !ok {
-		t.Fatal("envelope 应实现 Resolver")
-	}
-	// 契约里不写命令号。
-	in := []ir.Route{{Name: "Ping", From: ir.RoleClient, Req: "PingReq", Resp: "PingAns"}}
-	out, err := r.ResolveCmds(map[string]any{"msg": "Packet"}, desc(), in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !out[0].HasCmd || out[0].Cmd != 2 {
-		t.Fatalf("req cmd 回填错误: %+v", out[0])
-	}
-	if !out[0].HasResp || out[0].RespCmd != 3 {
-		t.Fatalf("resp cmd 回填错误: %+v", out[0])
-	}
-}
-
-// TestEnvelopeWithoutOneof 验证没有 oneof 分支时报错。
-func TestEnvelopeWithoutOneof(t *testing.T) {
-	d, _ := codec.Lookup("envelope")
-	bad := &codec.ProtoDesc{
-		Package: "echo",
-		Messages: map[string]*codec.Message{
-			"Packet": {Name: "Packet", Fields: []codec.Field{{Name: "seq", Number: 1, Type: "UINT64"}}},
-		},
-	}
-	if err := d.Validate(map[string]any{"msg": "Packet"}, bad, routes(1, 2)); err == nil {
-		t.Fatal("没有 oneof 分支应报错")
 	}
 }

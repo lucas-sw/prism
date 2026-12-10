@@ -120,3 +120,20 @@ func (l *pipeListener) Close() error {
 	})
 	return nil
 }
+
+// ErrDatagramTooLarge 表示读取缓冲小于收到的数据报。
+var ErrDatagramTooLarge = errors.New("prism/net: datagram larger than buffer")
+
+// DatagramTransport 由「一报文一帧」的传输实现（如 UDP）。
+//
+// 会话层据此选择 FrameIO 的模式：流式需要缓冲读，
+// 数据报必须整包读出后交给 L2，否则会丢字节。
+type DatagramTransport interface {
+	Datagram() bool
+}
+
+// IsDatagram 报告该传输是否为数据报模式。
+func IsDatagram(t Transport) bool {
+	d, ok := t.(DatagramTransport)
+	return ok && d.Datagram()
+}

@@ -56,6 +56,7 @@ type fileProxyRaw struct {
 	USBDir           string `toml:"usb_dir"`
 	CacheDir         string `toml:"cache_dir"`
 	MaxSizeMB        int64  `toml:"max_size_mb"`
+	MaxConcurrent    int    `toml:"max_concurrent"`
 	DownloadTimeout  string `toml:"download_timeout"`
 	OSSAK            string `toml:"oss_ak"`
 	OSSSK            string `toml:"oss_sk"`
@@ -75,8 +76,10 @@ type RawRoute struct {
 	Resp       string
 	Bind       string
 	BindMethod string
-	// Public 为真时生成对外 API（其他服务经 p.<Svc> 调用）。
+	// Public 为真时生成对外 API（其他服务经 app.<Svc> 调用）。
 	Public bool
+	// IntervalTask 是 interval_from 要改的任务名（登录帧下发周期时必填或可推导）。
+	IntervalTask string
 	// Trigger 是发送时机；写 [route.trigger] 子表或内联表（旧写法，已由 kind 取代）。
 	Trigger *triggerRaw
 	// Kind 是处理器形态：handle / notify / once / periodic。
@@ -125,12 +128,13 @@ type routeRaw struct {
 	Cmd          any         `toml:"req_cmd"`
 	RespCmd      any         `toml:"resp_cmd"`
 	Bind         string      `toml:"bind"`
-	BindMethod   string      `toml:"bind_method"`
+	BindMethod   string      `toml:"bind_method"` // 登录身份的业务校验规则名（见 ir.BindRules）
 	Public       bool        `toml:"public"`
 	Trigger      *triggerRaw `toml:"trigger"`
 	Kind         string      `toml:"kind"`
 	Interval     string      `toml:"interval"`
 	IntervalFrom string      `toml:"interval_from"`
+	IntervalTask string      `toml:"interval_task"`
 }
 
 // fileRaw 是一份 TOML 的解析形态。
@@ -317,6 +321,7 @@ func toRawRoute(path string, i int, raw routeRaw) RawRoute {
 		Bind: raw.Bind, BindMethod: raw.BindMethod,
 		Public: raw.Public, Trigger: raw.Trigger,
 		Kind: raw.Kind, Interval: raw.Interval, IntervalFrom: raw.IntervalFrom,
+		IntervalTask: raw.IntervalTask,
 	}
 }
 

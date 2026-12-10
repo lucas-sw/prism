@@ -39,16 +39,55 @@ prism gen && go mod tidy && go run .
 | 概念 | 说明 |
 |---|---|
 | **1 个 TOML = 1 个服务** | 含 `listen` 或 `dial` 即一个服务；不含端点的 `.spec.toml` 供 `use` 复用（仅 1 层） |
-| **三种线格式** | `cmd16` / `cmd32` / `envelope(Packet+oneof)`，改一行 `codec` 即可切换 |
+| **可插拔线格式** | `cmd16` / `cmd32` 内置，私有协议用 `[codec] type="custom"` 注入 `wire.Codec` |
 | **两种传输** | `tcp://` 与 `udp://`，业务代码完全无感（UDP 一报文一帧，不加长度前缀） |
 | **五种处理器形态** | `handle` 收+回 / `notify` 只收 / `once` 一次 / `periodic` 周期 / `emit` 按需推送 |
-| **依赖挂在 handler 上** | `h.Session` / `h.SetTimer`；缓存与数据库走包级单例 `store.Store()` |
+| **依赖挂在 handler 上** | `h.Session` / `h.SetTimer`；缓存与数据库走 `infra.Cache()` / `infra.DB()`（每个工具一个单例文件） |
 | **一报文一文件** | 每条路由一个文件，文件名 = 方法名，全部平铺在 `handler/` |
 | **`z_` 前缀 = 不要改** | `z_handler` / `z_tasks` / `z_session` 每次覆盖；`z_timer` 首次生成后归你 |
-| **public 暴露能力** | 入站路由暴露处理能力、`emit` 路由暴露发送能力，其他模块经 `service.<Svc>` 调用 |
+| **public 暴露能力** | 入站路由暴露处理能力、`emit` 路由暴露发送能力，其他模块经 `app.<Svc>` 调用 |
+| **可持有句柄** | `boot.New` 只装配；`svc.Run` 才监听（阻塞）；`svc.Stop` 幂等；`svc.API/svc.Handler` 可直接调 |
 | **SQL → model** | 契约同目录的 `*.sql` 自动生成 gorm 风格的 model（基于 `pkg/db`，不引入 gorm） |
 | **文件代理** | `[fileproxy]` 随服务启动：OSS 回源（AK/SK 签名）+ U 盘直读 + 本地缓存 |
 | **零循环依赖** | `services/A` 禁止 import `services/B`，跨服务只经 `app/service` |
+
+## 分层架构
+
+```text
+L7 业务    services/<svc>/handler/*.go        手写
+L6 装配    pkg/assembly                       Config + Blueprint → Runtime
+L5 生成    internal/gen                       IR → Driver → Emitter → Sink
+L4 交互    pkg/interaction                    消息编解码 / 中间件 / Hook / Egress
+L3 会话    pkg/session                        配对 / 派发 / 身份 / 有序关闭
+L2 线协议  pkg/wire                           Frame / Codec / CodecFactory
+L1 传输    pkg/net                            TCP / UDP / FrameIO
+```
+
+| 层 | 职责 | 红线 |
+|---|---|---|
+| L1 `pkg/net` | 连接与原始字节收发；`FrameIO` 给 L2 提供「一帧的读写作用域」：TCP 是缓冲流，UDP 一次读整包 | **不解析任何协议字节** |
+| L2 `pkg/wire` | 分帧、魔数、长度、CRC、加解密、命令号；每连接一个 `Codec` | **不 import protobuf**，不解释载荷 |
+| L3 `pkg/session` | 方向判定、关联号、请求应答配对、并发派发、身份绑定、优雅关闭 | 不拼帧、不解析载荷 |
+| L4 `pkg/interaction` | `Payload ↔ 业务消息`、中间件链、Hook、`Egress` | 不碰连接字节 |
+| L6 `pkg/assembly` | 配置 + 生成物 → `Runtime`（`Build` 不联网） | 不反向依赖业务包 |
+
+`archtest` 用 `go list -deps` 断言这条单向依赖，并额外锁死两条：
+L2/L3 不得 import protobuf；`pkg/cache`、`pkg/db` 不得反向依赖框架层。
+
+**私有协议只需实现一个接口。** 内置的 `cmd16` / `cmd32` 就是 `wire.LenCmdCodec`
+的两个预设；DCPS（TCP + 魔数 + CRC32）与 CISS（UDP + AES-ECB + 动态密钥）
+这类协议在契约里写：
+
+```toml
+[codec]
+type = "custom"
+file = "dcps.go"      # 实现 WireCodec() wire.CodecFactory
+```
+
+业务文件实现 `wire.Codec` 的 `ReadFrame` / `WriteFrame` 两个方法即可；
+生成的 `New` 会把它装进 `Blueprint.Wire`，每条连接创建一个实例，
+因此「协商出来的密钥」这类状态天然属于该连接。
+密钥由 L4 在业务层写回：`h.Session.WireCodec(ctx)` 拿到底层 `wire.Codec`。
 
 ## 契约
 
@@ -113,7 +152,7 @@ kind   = "emit"                    # 只生成发送方法，业务按需推送
 `name` | 文件名推导 | 服务名 = 目录名 = 包名 |
 `listen` / `dial` | — | 端点与角色，二选一 |
 `proto` | 同目录 `.proto` | 协议文件 |
-`codec` | `cmd16` | `cmd16` / `cmd32` / `envelope`，envelope 可加 `file` 自写 codec |
+`codec` | `cmd16` | `cmd16` / `cmd32`；私有帧格式用 `[codec] type="custom"` + `file` |
 `use` | — | 复用 `*.spec.toml`（仅 1 层） |
 `reconnect` / `timeout` | `2s` / `5s` | 重拨间隔 / 请求超时 |
 `order` | 未指定 | 启动次序，越小越先；默认 server 先、client 后 |
@@ -127,7 +166,7 @@ kind   = "emit"                    # 只生成发送方法，业务按需推送
 |---|---|---|
 `from` | 必填 | `client` / `server`，谁发起 |
 `req` / `resp` | — | 消息名；省略 `resp` 即单向通知 |
-`req_cmd` / `resp_cmd` | — | 命令号；`envelope` 可省略（取 oneof 字段号） |
+`req_cmd` / `resp_cmd` | — | 命令号 |
 `kind` | 按方向推导 | `handle` / `notify` / `once` / `periodic` / `emit` |
 `interval` | — | `periodic` 的默认周期 |
 `interval_from` | — | 应答里可改周期的字段名（仅客户端） |
@@ -141,13 +180,27 @@ kind   = "emit"                    # 只生成发送方法，业务按需推送
 
 ```text
 proto/<group>/                 *.proto + *.{server,client}.toml + *.sql（手写）
-app/pb/<group>/                消息代码 + 命令号常量（生成）
-app/service/                   跨服务门面 service.<Service>（生成）
-app/boot/                      启动装配（生成）
+                               + <codec>.go（私有线格式，[codec] file 指向）
+
+app/                           用户可见的部分
+├── common/log.go              进程级日志 common.Log（生成）
+└── service/                   跨服务门面 app.<Service>（生成）
+
+internal/                      生成物，一般不用看
+├── boot/z_boot.go             启动编排
+├── boot/<svc>/z_run.go        New / Run / Stop 句柄
+├── boot/<svc>/z_codec.go      命令表 + 应答配对
+├── boot/<svc>/z_bind.go       登录身份提取（声明 bind 时）
+├── boot/<svc>/z_frame.go      自定义线格式适配器（codec = "custom" 时）
+└── pb/<group>/                消息代码 + z_prism.go 命令号常量
+
 services/<service>/            手写为主
 ├── api.go                     对外门面（有 public 路由时生成）
-├── store/store.go             单例 Store()：db + cache（每次覆盖）
-├── model/                     *.sql → struct + Create/Get/Modify/Remove（生成）
+├── infra/                     框架中间件：一个工具一个单例文件
+│   ├── cache.go               声明 [cache] 才有：infra.Cache()
+│   ├── db.go                  声明 [db] 或 *.sql 才有：infra.DB()
+│   └── fileproxy.go           声明 [fileproxy] 才有：infra.FileProxy()
+├── db/                        *.sql → struct + Create/Get/Modify/Remove（生成）
 │   └── migrations/            SQLite 建表 DDL（生成）
 └── handler/
     ├── handler.go             Handler 结构体（手写，可加字段）
@@ -242,7 +295,7 @@ type DcpsAPI interface {
 其他模块直接调用：
 
 ```go
-ans, err := service.Dcps.ChargingStatePull(ctx, &pb.ChargingStatePullReq{})
+ans, err := app.Dcps.ChargingStatePull(ctx, &pb.ChargingStatePullReq{})
 ```
 
 跨服务调用没有入站连接：`ClientID` 为空、`Conn` 为 nil，不要在其中做定向推送。
@@ -254,27 +307,30 @@ ans, err := service.Dcps.ChargingStatePull(ctx, &pb.ChargingStatePullReq{})
 ```go
 func (h *Handler) Report(ctx context.Context, req *pb.ReportReq) (*pb.ReportAns, error) {
     // 缓存（契约未启用 [cache] 时为 nil）
-    v, _ := store.Store().Cache().GetString("lot:" + req.GetClientId())
+    v, _ := infra.Cache().GetString("lot:" + req.GetClientId())
     // 数据库（契约有 *.sql 或 [cache] 时可用）
-    _, _ = store.Store().DB().ExecContext(ctx,
+    _, _ = infra.DB().ExecContext(ctx,
         "INSERT INTO samples (client_id) VALUES (?)", req.GetClientId())
     // 请求-应答 / 单向
     var ack pb.PushAns
     _ = h.Session.Send(ctx, pb.CmdPush, &pb.PushReq{Text: v}, &ack)
     _ = h.Session.SendNoReply(ctx, pb.CmdNotify, &pb.Notify{Text: "hi"})
-    // 服务端定向：第一个参数是 clientID
-    _ = h.Session.SendNoReply(ctx, req.GetDeviceMac(), pb.CmdNotify, &pb.Notify{Text: "hi"})
+    // 服务端定向：参数类型跟随契约 bind 字段（这里 bind = "terminal_id"，int32）
+    _ = h.Session.SendNoReply(ctx, []int32{1, 2, 3}, pb.CmdNotify, &pb.Notify{Text: "hi"})
+    // 单台就是单元素切片；群发直接用设备清单（类型同样来自 bind）
+    _ = h.Session.Send(ctx, []int32{req.GetTerminalId()}, pb.CmdPush, &pb.PushReq{}, &ack)
+    _ = h.Session.SendNoReply(ctx, h.Session.Devices(), pb.CmdNotify, &pb.Notify{Text: "hi"})
     // 运行期改周期（任务名 = 方法名）
     _ = h.SetTimer(TaskHeartbeat, 10*time.Second)
     return &pb.ReportAns{Ok: true}, nil
 }
 ```
 
-`store.Store()` 是**进程内单例**：装配层在启动时 `Init` 一次，未 Init 就取用会 panic（fail fast）。
+`infra` 目录是**一个工具一个文件**：声明了 `[cache]` 才有 `infra.Cache()`，声明了 `[db]` 才有 `infra.DB()`，声明了 `[fileproxy]` 才有 `infra.FileProxy()`。没声明就不生成文件，用错在编译期报错。
 
 ## `*.sql` → model
 
-把 `CREATE TABLE` 放在**契约同目录**，`prism gen` 生成 `services/<svc>/model/`：
+把 `CREATE TABLE` 放在**契约同目录**，`prism gen` 生成 `services/<svc>/db/`：
 
 ```sql
 CREATE TABLE `ota` (
@@ -297,18 +353,18 @@ type Ota struct {
     Updatetime int32  `col:"updatetime"`
 }
 
-row := &model.Ota{Taskid: "t1", Stage: 1, IsDone: 2}
+row := &db.Ota{Taskid: "t1", Stage: 1, IsDone: 2}
 _ = row.Create()
 
-got, _ := (&model.Ota{Taskid: "t1"}).Get()        // 不存在返回 (nil, nil)
+got, _ := (&db.Ota{Taskid: "t1"}).Get()        // 不存在返回 (nil, nil)
 _ = got.Modify(map[string]any{"stage": 4})
-list, total, _ := model.QueryOta().
-    Where(model.OtaCol.IsDone.Eq(2)).
+list, total, _ := db.QueryOta().
+    Where(db.OtaCol.IsDone.Eq(2)).
     Find()
 _ = got.Remove()
 ```
 
-方法不传 `db`：内部用 `store.Store().DB()`。建表 DDL 由 `model/migrations` 包内嵌，
+方法不传 `db`：内部用 `infra.DB()`。建表 DDL 由 `db/migrations` 包内嵌，
 启动时 `db.Migrate` 执行（MySQL 结构自动转写为 SQLite）。
 
 ## `[fileproxy]`：文件代理
@@ -328,6 +384,7 @@ GET /oss/<path>    回源 OSS（本地缓存 + singleflight 去重）
 | `addr` | `:8080` | 监听地址；`0.0.0.0:8080` 允许别的板子访问 |
 | `self_addr` | 空 | 本机回访地址；空则由 `addr` 推导（`0.0.0.0` → `127.0.0.1`） |
 | `cache_dir` | `/tools/repos` | 缓存目录 |
+| `max_concurrent` | `8` | 同时回源 OSS 的文件数上限；超出排队 |
 | `oss_sign` | 空 | `v1`（阿里云 OSS）/ `v4`（S3 兼容） |
 | `oss_ak` / `oss_sk` | 空 | 成对配置；只存内存 |
 | `oss_tls_ca` / `oss_tls_cert` / `oss_tls_key` | 空 | PEM 内容直接写变量，**不落 certs 目录** |
@@ -348,7 +405,7 @@ QoS 去重 | UDP/MQTT 的重复投递需业务幂等 |
 
 - 一个服务一个 `codec`（不能按路由选线格式）
 - `use` 只支持 1 层继承
-- `cmd16` 无关联号槽位，同一命令单在途（并发用 `cmd32`/`envelope`）
+- `cmd16` 无关联号槽位，同一命令单在途（并发用 `cmd32`）
 - `bind` 只能指向 string 或整数标量
 - `store` / `model` / `z_*` 是生成物，手改会在下次 `gen` 被覆盖
 
@@ -368,7 +425,7 @@ QoS 去重 | UDP/MQTT 的重复投递需业务幂等 |
 
 - 一个服务一个 `codec`（不能按路由选线格式）
 - `use` 只支持 1 层继承
-- `cmd16` 无关联号槽位，同一命令单在途（并发用 `cmd32`/`envelope`）
+- `cmd16` 无关联号槽位，同一命令单在途（并发用 `cmd32`）
 
 ## CLI
 

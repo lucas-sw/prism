@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	pframe "github.com/lucas-sw/prism/pkg/frame"
 	pnet "github.com/lucas-sw/prism/pkg/net"
 	"github.com/lucas-sw/prism/pkg/session"
+	"github.com/lucas-sw/prism/pkg/wire"
 )
 
 // servePair 是一条测试连接及其服务端处理结果通道。
@@ -28,7 +28,7 @@ func newServePair(t *testing.T, handler session.HandlerFunc, responder session.E
 	matcher := session.NewTableMatcher(map[uint32]uint32{0x01: 0x81})
 	results := make(chan session.ServeResult, 8)
 
-	srv, err := session.Listen(tr, "mem://err", pnet.LengthPrefixWirer{}, pframe.CmdPrefixFramer{}, matcher, func(p *session.Peer) map[uint32]session.HandlerFunc {
+	srv, err := session.Listen(tr, "mem://err", wire.Cmd16, matcher, func(p *session.Peer) map[uint32]session.HandlerFunc {
 		// 测试用编码器：消息就是字符串字节，无需 protobuf。
 		p.SetReplyEncoder(func(_ uint32, msg any) ([]byte, error) {
 			s, ok := msg.(string)
@@ -47,7 +47,7 @@ func newServePair(t *testing.T, handler session.HandlerFunc, responder session.E
 		t.Fatal(err)
 	}
 
-	cli, err := session.Dial(tr, "mem://err", pnet.LengthPrefixWirer{}, pframe.CmdPrefixFramer{}, matcher, "dev",
+	cli, err := session.Dial(tr, "mem://err", wire.Cmd16, matcher, "dev",
 		func(*session.Peer) map[uint32]session.HandlerFunc { return nil })
 	if err != nil {
 		t.Fatal(err)

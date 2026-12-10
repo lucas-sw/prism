@@ -15,7 +15,7 @@ import (
 //	services/<svc>/
 //	├── api.go                    package <svc>    对外契约（public 路由生成）
 //	├── z_session.go              出站会话：Send / SendNoReply
-//	├── store/store.go            package store    服务独占的 cache / db
+//	├── infra/                    框架中间件：一个工具一个单例文件
 //	└── handler/                  package handler  业务层
 //	    ├── handler.go            结构体 + New（手写，可加字段）
 //	    ├── z_handler.go          入站分发表 + Deps（每次覆盖）
@@ -29,139 +29,211 @@ import (
 //
 // 业务方法的第一个参数是标准 context.Context；缓存、数据库、会话都在 handler 上。
 
-// emitStorePkg 生成 services/<svc>/store/store.go。
+// emitInfraPkg 生成 services/<svc>/infra：框架中间件的单例访问层。
 //
-// 单例：装配层调一次 Init，业务随处 store.Store() 即可；
-// 未 Init 就取用属于编程错误，直接 panic（fail fast）。
-func (e SkeletonEmitter) emitStorePkg(p *ir.Project, svc ir.Service) ([]byte, error) {
-	g := goFile("store")
+// 一个工具一个文件，**声明了才生成**：
+//
+//	infra/cache.go       [cache] 启用
+//	infra/db.go          [db] 启用或契约目录有 *.sql
+//	infra/fileproxy.go   [fileproxy] 启用
+//
+// 三者互不依赖：不声明 cache 的工程里根本没有 infra.Cache()，
+// 用错在编译期就暴露，而不是运行期拿到 nil。
+func (e SkeletonEmitter) emitInfraPkg(p *ir.Project, svc ir.Service) ([]Artifact, error) {
+	var out []Artifact
+	dir := "services/" + svc.Name + "/infra"
+
+	if svc.Cache.Enabled {
+		f, err := emitCacheFile(svc)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Artifact{Path: dir + "/cache.go", Content: f, Policy: Overwrite})
+	}
+	if svc.DB.Enabled || len(p.SQL[svc.Name]) > 0 {
+		f, err := emitDBFile(p, svc)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Artifact{Path: dir + "/db.go", Content: f, Policy: Overwrite})
+	}
+	if svc.FileProxy.Enabled {
+		f, err := emitFileProxyFile(svc)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Artifact{Path: dir + "/fileproxy.go", Content: f, Policy: Overwrite})
+	}
+	return out, nil
+}
+
+// emitCacheFile 生成 infra/cache.go：缓存单例。
+func emitCacheFile(svc ir.Service) ([]byte, error) {
+	g := goFile("infra")
+	g.Use("sync")
+	g.Use("time")
+	cachePkg := g.Use("github.com/lucas-sw/prism/pkg/cache")
+
+	g.L("// 本文件是服务 %s 的缓存单例：一个工具一个文件，声明了才生成。", svc.Name)
+	g.L("//")
+	g.L("// 只放装配好的实例访问入口；策略（键设计、失效时机）属于业务。")
+	g.L("")
+	g.L("var (")
+	g.L("	cacheMu    sync.RWMutex")
+	g.L("	cacheStore *%s.Store", cachePkg)
+	g.L(")")
+	g.L("")
+	g.L("// CacheConfig 是缓存参数，由 gen/boot 按契约 [cache] 装配。")
+	g.L("type CacheConfig struct {")
+	g.L("	Shards     int")
+	g.L("	TTLSeconds int64")
+	g.L("	MaxEntries int")
+	g.L("}")
+	g.L("")
+	g.L("// InitCache 按契约参数创建缓存单例（幂等）。")
+	g.L("func InitCache(cfg CacheConfig) {")
+	g.L("	cacheMu.Lock()")
+	g.L("	defer cacheMu.Unlock()")
+	g.L("	if cacheStore != nil {")
+	g.L("		return")
+	g.L("	}")
+	g.L("	opts := make([]%s.Option, 0, 3)", cachePkg)
+	g.L("	if cfg.Shards > 0 {")
+	g.L("		opts = append(opts, %s.WithShards(cfg.Shards))", cachePkg)
+	g.L("	}")
+	g.L("	if cfg.TTLSeconds > 0 {")
+	g.L("\t\topts = append(opts, %s.WithTTL(time.Duration(cfg.TTLSeconds)*time.Second))", cachePkg)
+	g.L("	}")
+	g.L("	if cfg.MaxEntries > 0 {")
+	g.L("		opts = append(opts, %s.WithMaxEntries(cfg.MaxEntries))", cachePkg)
+	g.L("	}")
+	g.L("	cacheStore = %s.New(opts...)", cachePkg)
+	g.L("}")
+	g.L("")
+	g.L("// Cache 返回缓存单例；未 Init 时返回 nil。")
+	g.L("func Cache() *%s.Store {", cachePkg)
+	g.L("	cacheMu.RLock()")
+	g.L("	defer cacheMu.RUnlock()")
+	g.L("	return cacheStore")
+	g.L("}")
+	g.L("")
+	g.L("// CloseCache 释放缓存并清空单例（幂等）。")
+	g.L("func CloseCache() error {")
+	g.L("	cacheMu.Lock()")
+	g.L("	defer cacheMu.Unlock()")
+	g.L("	if cacheStore == nil {")
+	g.L("		return nil")
+	g.L("	}")
+	g.L("	err := cacheStore.Close()")
+	g.L("	cacheStore = nil")
+	g.L("	return err")
+	g.L("}")
+	return g.Bytes()
+}
+
+// emitDBFile 生成 infra/db.go：数据库单例。
+func emitDBFile(p *ir.Project, svc ir.Service) ([]byte, error) {
+	g := goFile("infra")
 	g.Use("fmt")
 	g.Use("sync")
-	needDB := svc.DB.Enabled || len(p.SQL[svc.Name]) > 0
-	if needDB {
-		g.Use("context")
-	}
-	cachePkg := g.Use("github.com/lucas-sw/prism/pkg/cache")
 	dbPkg := g.Use("github.com/lucas-sw/prism/pkg/db")
 	modelPkg := ""
 	if len(p.SQL[svc.Name]) > 0 {
-		modelPkg = g.Use(svc.Pkg(p.Module) + "/model/migrations")
+		g.Use("context")
+		modelPkg = g.Use(svc.Pkg(p.Module) + "/db/migrations")
 	}
 
-	var copt []string
-	if svc.Cache.Shards > 0 {
-		copt = append(copt, fmt.Sprintf("%s.WithShards(%d)", cachePkg, svc.Cache.Shards))
-	}
-	if svc.Cache.TTL > 0 {
-		copt = append(copt, fmt.Sprintf("%s.WithTTL(%d)", cachePkg, int64(svc.Cache.TTL)))
-	}
-	if svc.Cache.MaxEntries > 0 {
-		copt = append(copt, fmt.Sprintf("%s.WithMaxEntries(%d)", cachePkg, svc.Cache.MaxEntries))
-	}
-
-	g.L("// Package store 是服务 %s 独占的数据访问层：进程内单例。", svc.Name)
-	g.L("//")
-	g.L("// 装配层在 Setup 里调一次 Init，之后任何位置 store.Store() 取用：")
-	g.L("//")
-	g.L("//\tstore.Store().Cache().SetString(\"k\", \"v\")")
-	g.L("//\tstore.Store().DB()")
-	g.L("type Handle struct {")
-	g.L("\tcache *%s.Store // nil 表示契约未启用 [cache]", cachePkg)
-	g.L("\t\tdb    *%s.DB", dbPkg)
-	g.L("}")
+	g.L("// 本文件是服务 %s 的数据库单例：一个工具一个文件，声明了才生成。", svc.Name)
 	g.L("")
 	g.L("var (")
-	g.L("\tmu      sync.RWMutex")
-	g.L("\tcurrent *Handle")
+	g.L("	dbMu     sync.RWMutex")
+	g.L("	dbHandle *%s.DB", dbPkg)
 	g.L(")")
 	g.L("")
-	g.L("// Config 是 Init 的参数，由 gen/boot 按契约装配。")
-	g.L("type Config struct {")
-	g.L("\t// DSN 是 SQLite 文件路径，如 data/%s.db。", svc.Name)
-	g.L("\tDSN string")
-	g.L("\t// Cache 非 nil 时初始化缓存。")
-	g.L("\tCache *%s.Store", cachePkg)
+	g.L("// DBConfig 是数据库参数，由 gen/boot 按契约 [db] 装配。")
+	g.L("type DBConfig struct {")
+	g.L("	// DSN 是 SQLite 文件路径，如 data/%s.db。", svc.Name)
+	g.L("	DSN string")
 	if modelPkg != "" {
-		g.L("\t// Migrate 为真时启动即执行 model.Migrations() 建表。")
-		g.L("\tMigrate bool")
+		g.L("	// Migrate 为真时启动即执行建表 DDL。")
+		g.L("	Migrate bool")
 	}
 	g.L("}")
 	g.L("")
-	g.L("// Init 初始化单例；重复调用返回错误。")
-	g.L("func Init(cfg Config) error {")
-	g.L("\tmu.Lock()")
-	g.L("\tdefer mu.Unlock()")
-	g.L("\tif current != nil {")
-	g.L("\t\treturn fmt.Errorf(\"prism/store: %s: already initialized\")", svc.Name)
-	g.L("\t}")
-	g.L("\tst := &Handle{cache: cfg.Cache}")
-	g.L("\tif cfg.DSN != \"\" {")
-	g.L("\t\td, err := %s.Open(cfg.DSN)", dbPkg)
-	g.L("\t\tif err != nil {")
-	g.L("\t\t\treturn fmt.Errorf(\"prism/store: %s: open db: %%w\", err)", svc.Name)
-	g.L("\t\t}")
+	g.L("// InitDB 打开数据库单例（幂等）；DSN 为空时什么都不做。")
+	g.L("func InitDB(cfg DBConfig) error {")
+	g.L("	dbMu.Lock()")
+	g.L("	defer dbMu.Unlock()")
+	g.L("\tif dbHandle != nil || cfg.DSN == \"\" {")
+	g.L("		return nil")
+	g.L("	}")
+	g.L("	d, err := %s.Open(cfg.DSN)", dbPkg)
+	g.L("	if err != nil {")
+	g.L("\t\treturn fmt.Errorf(\"prism/infra: %s: open db: %%w\", err)", svc.Name)
+	g.L("	}")
 	if modelPkg != "" {
-		g.L("\t\tif cfg.Migrate {")
-		g.L("\t\t\tif err := d.Migrate(context.Background(), %s.Migrations()); err != nil {", modelPkg)
-		g.L("\t\t\t\t_ = d.Close()")
-		g.L("\t\t\t\treturn fmt.Errorf(\"prism/store: %s: migrate: %%w\", err)", svc.Name)
-		g.L("\t\t\t}")
-		g.L("\t\t}")
+		g.L("	if cfg.Migrate {")
+		g.L("		if err := d.Migrate(context.Background(), %s.Migrations()); err != nil {", modelPkg)
+		g.L("			_ = d.Close()")
+		g.L("\t\t\treturn fmt.Errorf(\"prism/infra: %s: migrate: %%w\", err)", svc.Name)
+		g.L("		}")
+		g.L("	}")
 	}
-	g.L("\t\tst.db = d")
-	g.L("\t}")
-	g.L("\tcurrent = st")
-	g.L("\treturn nil")
+	g.L("	dbHandle = d")
+	g.L("	return nil")
 	g.L("}")
 	g.L("")
-	g.L("// Store 返回单例。Init 之前调用会 panic：装配层必须保证先 Init。")
-	g.L("func Store() *Handle {")
-	g.L("\tmu.RLock()")
-	g.L("\tst := current")
-	g.L("\tmu.RUnlock()")
-	g.L("\tif st == nil {")
-	g.L("\t\tpanic(\"prism/store: %s: Store() called before Init\")", svc.Name)
-	g.L("\t}")
-	g.L("\treturn st")
+	g.L("// DB 返回数据库单例；未 Init 时返回 nil。")
+	g.L("func DB() *%s.DB {", dbPkg)
+	g.L("	dbMu.RLock()")
+	g.L("	defer dbMu.RUnlock()")
+	g.L("	return dbHandle")
 	g.L("}")
 	g.L("")
-	g.L("// Cache 返回缓存实例；契约未启用 [cache] 时返回 nil。")
-	g.L("func (s *Handle) Cache() *%s.Store { return s.cache }", cachePkg)
+	g.L("// CloseDB 关闭数据库并清空单例（幂等）。")
+	g.L("func CloseDB() error {")
+	g.L("	dbMu.Lock()")
+	g.L("	defer dbMu.Unlock()")
+	g.L("	if dbHandle == nil {")
+	g.L("		return nil")
+	g.L("	}")
+	g.L("	err := dbHandle.Close()")
+	g.L("	dbHandle = nil")
+	g.L("	return err")
+	g.L("}")
+	return g.Bytes()
+}
+
+// emitFileProxyFile 生成 infra/fileproxy.go：文件代理单例访问器。
+func emitFileProxyFile(svc ir.Service) ([]byte, error) {
+	g := goFile("infra")
+	g.Use("sync")
+	fpPkg := g.Use("github.com/lucas-sw/prism/pkg/fileproxy")
+
+	g.L("// 本文件是服务 %s 的文件代理单例：一个工具一个文件，声明了才生成。", svc.Name)
 	g.L("")
-	g.L("// DB 返回数据库连接；未配置 DSN 时返回 nil。")
-	if needDB {
-		g.L("func (s *Handle) DB() *%s.DB { return s.db }", dbPkg)
-	} else {
-		g.L("func (s *Handle) DB() *%s.DB { return nil }", dbPkg)
-	}
+	g.L("var (")
+	g.L("	fpMu     sync.RWMutex")
+	g.L("	fpHandle *%s.Proxy", fpPkg)
+	g.L(")")
 	g.L("")
-	g.L("// Close 关闭数据库并清空单例（幂等）。")
-	g.L("func Close() error {")
-	g.L("\tmu.Lock()")
-	g.L("\tdefer mu.Unlock()")
-	g.L("\tif current == nil {")
-	g.L("\t\treturn nil")
-	g.L("\t}")
-	g.L("\terr := current.close()")
-	g.L("\tcurrent = nil")
-	g.L("\treturn err")
+	g.L("// SetFileProxy 由 gen/boot 在代理启动成功后注入；业务不要调用。")
+	g.L("//")
+	g.L("// 代理要监听端口、持有连接池，创建可能失败（端口被占），")
+	g.L("// 因此由装配层 Start 成功后再注入，而不是在 Init 里 new。")
+	g.L("func SetFileProxy(fp *%s.Proxy) {", fpPkg)
+	g.L("	fpMu.Lock()")
+	g.L("	defer fpMu.Unlock()")
+	g.L("	fpHandle = fp")
 	g.L("}")
 	g.L("")
-	g.L("// close 释放底层连接。")
-	g.L("func (s *Handle) close() error {")
-	g.L("\tif s.db == nil {")
-	g.L("\t\treturn nil")
-	g.L("\t}")
-	g.L("\treturn s.db.Close()")
-	g.L("}")
-	g.L("")
-	g.L("// NewCache 按契约 [cache] 的参数构造缓存；未启用时返回 nil。")
-	g.L("func NewCache() *%s.Store {", cachePkg)
-	if svc.Cache.Enabled {
-		g.L("\treturn %s.New(%s)", cachePkg, strings.Join(copt, ", "))
-	} else {
-		g.L("\treturn nil")
-	}
+	g.L("// FileProxy 返回文件代理单例；未启用或未注入时返回 nil。")
+	g.L("//")
+	g.L("\t// 业务用它拼下载地址下发：`infra.FileProxy().OSSURL(\"fw/app.bin\")`。")
+	g.L("func FileProxy() *%s.Proxy {", fpPkg)
+	g.L("	fpMu.RLock()")
+	g.L("	defer fpMu.RUnlock()")
+	g.L("	return fpHandle")
 	g.L("}")
 	return g.Bytes()
 }
@@ -180,6 +252,7 @@ func emitSession(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc) ([]byte, 
 	g.Use("context")
 	inter := g.Use("github.com/lucas-sw/prism/pkg/interaction")
 	g.Use("google.golang.org/protobuf/proto")
+	loginCheck := loginRejectField(desc, svc)
 
 	g.L("// Session 是本服务的出站会话：Send 发请求并等应答，SendNoReply 发单向消息。")
 	g.L("//")
@@ -211,22 +284,26 @@ func emitSession(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc) ([]byte, 
 	g.L("")
 
 	if svc.Role == ir.RoleServer {
-		g.L("// Send 向指定设备发请求并等待应答；clientID 为空表示本次请求的来源设备。")
-		g.L("func (s *Session) Send(ctx context.Context, clientID string, cmd uint32, req, resp proto.Message) error {")
-		g.L("\tconn, err := s.target(ctx, clientID)")
-		g.L("\tif err != nil {")
-		g.L("\t\treturn err")
-		g.L("\t}")
-		g.L("\treturn s.h.egress.Call(ctx, conn, cmd, req, resp)")
-		g.L("}")
+		// 声明了 bind 就按该字段的类型生成定向发送（[]int32 / []string …）；
+		// 没声明才退回统一的字符串身份。
+		if id, ok := identityOf(desc, svc); ok {
+			emitTargetedSend(g, inter, id)
+		} else {
+			emitStringSend(g)
+		}
 		g.L("")
-		g.L("// SendNoReply 向指定设备发单向消息。")
-		g.L("func (s *Session) SendNoReply(ctx context.Context, clientID string, cmd uint32, req proto.Message) error {")
-		g.L("\tconn, err := s.target(ctx, clientID)")
-		g.L("\tif err != nil {")
-		g.L("\t\treturn err")
-		g.L("\t}")
-		g.L("\treturn s.h.egress.Send(ctx, conn, cmd, req)")
+		g.L("var (")
+		g.L("\tdevices func() []string")
+		g.L("\tonline  func(string) bool")
+		g.L(")")
+		g.L("")
+		g.L("// SetDirectory 由 gen/boot 注入设备清单与在线判断；业务不要调用。")
+		g.L("//")
+		g.L("// 放在包级变量而不是 Handler 字段上：handler.go 归业务所有，")
+		g.L("// 生成器不能往里加字段，否则老工程升级后编译不过。")
+		g.L("func SetDirectory(list func() []string, isOnline func(string) bool) {")
+		g.L("\tdevices = list")
+		g.L("\tonline = isOnline")
 		g.L("}")
 	} else {
 		g.L("// Send 发请求并等待应答。")
@@ -238,6 +315,11 @@ func emitSession(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc) ([]byte, 
 		g.L("\tif err := s.h.egress.Call(ctx, conn, cmd, req, resp); err != nil {")
 		g.L("\t\treturn err")
 		g.L("\t}")
+		if loginCheck != nil {
+			g.L("\tif err := loginRejected(cmd, resp); err != nil {")
+			g.L("\t\treturn err")
+			g.L("\t}")
+		}
 		if len(intervalRoutes(svc)) > 0 {
 			g.L("\ts.h.applyInterval(cmd, resp)")
 		}
@@ -254,11 +336,64 @@ func emitSession(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc) ([]byte, 
 		g.L("}")
 	}
 
+	if lc := loginCheck; lc != nil {
+		pb := g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
+		g.Use("fmt")
+		g.L("// loginRejected 把登录应答里的失败标记变成错误。")
+		g.L("//")
+		g.L("// 契约里 bind 的应答声明了 bool 字段（如 ok），登录被拒时必须让")
+		g.L("// runOnce 失败，否则设备会当作已登录继续跑周期任务。")
+		g.L("func loginRejected(cmd uint32, resp proto.Message) error {")
+		g.L("\tif cmd != %s.Cmd%s {", pb, ir.GoIdent(lc.Route.Name))
+		g.L("\t\treturn nil")
+		g.L("\t}")
+		g.L("\tm, ok := resp.(*%s.%s)", pb, ir.GoIdent(lc.Route.Resp))
+		g.L("\tif !ok {")
+		g.L("\t\treturn nil")
+		g.L("\t}")
+		g.L("\tif !m.Get%s() {", ir.GoIdent(lc.OKField))
+		if lc.ReasonField != "" {
+			g.L("\t\treturn fmt.Errorf(\"登录被拒: %%s\", m.Get%s())", ir.GoIdent(lc.ReasonField))
+		} else {
+			g.L("\t\treturn fmt.Errorf(\"登录被拒（对端返回失败）\")")
+		}
+		g.L("\t}")
+		g.L("\treturn nil")
+		g.L("}")
+		g.L("")
+	}
+
+	// 密钥协商等场景需要更新本连接的线格式状态：这里给出统一入口。
+	{
+		wirePkg := g.Use("github.com/lucas-sw/prism/pkg/wire")
+		g.L("// WireCodec 返回本端连接的线格式实例（密钥协商后更新状态用）。")
+		g.L("//")
+		g.L("// 入站请求里优先取本次请求的来源连接；一次性任务等没有来源连接时")
+		g.L("// 回落到本端连接。返回 nil 表示当前没有可用连接。")
+		g.L("func (s *Session) WireCodec(ctx context.Context) %s.Codec {", wirePkg)
+		g.L("\tif c := %s.From(ctx); c != nil {", inter)
+		g.L("\t\tif pc, ok := c.(interface{ Codec() %s.Codec }); ok {", wirePkg)
+		g.L("\t\t\treturn pc.Codec()")
+		g.L("\t\t}")
+		g.L("\t}")
+		g.L("\tif conn := s.h.conn(); conn != nil {")
+		g.L("\t\tif pc, ok := conn.(interface{ Codec() %s.Codec }); ok {", wirePkg)
+		g.L("\t\t\treturn pc.Codec()")
+		g.L("\t\t}")
+		g.L("\t}")
+		g.L("\treturn nil")
+		g.L("}")
+		g.L("")
+	}
+
 	if routes := intervalRoutes(svc); len(routes) > 0 {
 		pb := g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
 		g.Use("time")
 		g.L("")
 		g.L("// applyInterval 把应答里的周期字段写回调度器（契约 interval_from）。")
+		g.L("//")
+		g.L("// 两个来源：periodic 用自己的应答改自己的周期；")
+		g.L("// once（登录）用登录应答给 interval_task 指定的周期任务下发周期。")
 		g.L("func (h *Handler) applyInterval(cmd uint32, resp proto.Message) {")
 		g.L("\tif h.setTimer == nil {")
 		g.L("\t\treturn")
@@ -271,7 +406,7 @@ func emitSession(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc) ([]byte, 
 			g.L("\t\t\treturn")
 			g.L("\t\t}")
 			g.L("\t\tif d := time.Duration(m.Get%s()) * time.Second; d > 0 {", ir.GoIdent(r.IntervalFrom))
-			g.L("\t\t\t_ = h.SetTimer(%s, d)", quote(r.Name))
+			g.L("\t\t\t_ = h.SetTimer(%s, d)", quote(intervalTaskName(r)))
 			g.L("\t\t}")
 		}
 		g.L("\t}")
@@ -290,6 +425,9 @@ func emitSession(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc) ([]byte, 
 func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifact, error) {
 	dir := "services/" + svc.Name + "/handler"
 	incoming := svc.IncomingRoutes()
+	// 服务端声明 bind 后，emit 的目标参数使用该字段的类型（如 int32），
+	// 与 Session 的定向发送 API 保持一致。
+	id, hasID := identityOf(e.descFor(svc), svc)
 
 	out := []Artifact{}
 
@@ -305,7 +443,7 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 	hf.L("// 这个类型归业务所有：prism gen 只在文件缺失时生成，之后可以自由加字段。")
 	hf.L("//")
 
-	hf.L("// 缓存与数据库不在这里：用包级单例 store.Store() 取。")
+	hf.L("// 缓存与数据库不在这里：用 infra.Cache() / infra.DB() 取。")
 	hf.L("type Handler struct {")
 	hf.L("	Session *Session")
 	hf.L("")
@@ -424,7 +562,7 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 		if r.Incoming(svc.Role) || r.EffectiveKind(svc.Role) == ir.KindEmit {
 			fg.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
 		}
-		fg.Raw(handlerMethods(r, r.EffectiveKind(svc.Role)))
+		fg.Raw(handlerMethods(r, r.EffectiveKind(svc.Role), svc.Role, id, hasID))
 		fsrc, err := fg.Bytes()
 		if err != nil {
 			return nil, err
@@ -442,10 +580,10 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 		out = append(out, Artifact{Path: dir + "/" + ir.Snake(t.Name) + ".go", Content: fsrc, Policy: CreateIfMissing})
 	}
 
-	// ⑥ 自写信封 codec 模板：契约声明 [codec] file 时，先在 proto 目录旁边
-	// 铺一份能跑的最小实现（首次生成，之后归业务）。
-	if svc.Codec.Custom != "" {
-		if tpl, ok := customCodecTemplate(p, svc, e.descFor(svc)); ok {
+	// ⑥ 自定义线格式骨架：契约声明 [codec] type = "custom" + file 时，
+	// 在 proto 目录旁边铺一份能跑的最小实现（首次生成，之后归业务）。
+	if svc.Codec.Custom != "" && svc.Codec.Type == "custom" {
+		if tpl, ok := customFrameTemplate(p, svc); ok {
 			out = append(out, Artifact{Path: tpl.Path, Content: tpl.Content, Policy: CreateIfMissing})
 		}
 	}
@@ -599,7 +737,7 @@ func durLit(d time.Duration) string {
 }
 
 // handlerMethods 生成一个业务方法的骨架。
-func handlerMethods(r ir.Route, kind ir.Kind) string {
+func handlerMethods(r ir.Route, kind ir.Kind, role ir.Role, id bindIdentity, hasID bool) string {
 	var b strings.Builder
 	switch kind {
 	case ir.KindHandle:
@@ -625,18 +763,53 @@ func handlerMethods(r ir.Route, kind ir.Kind) string {
 		// 按需推送：框架不调度，只提供一个签名统一的发送入口。
 		fmt.Fprintf(&b, "// %s 由业务按需推送（kind = emit，框架不会主动调用）。\n", r.Name)
 		fmt.Fprintf(&b, "//\n")
-		fmt.Fprintf(&b, "// 发送 %s 并等待 %s。\n", r.Req, r.Resp)
+		// 服务端有 N 条连接，「发给谁」必须显式给，不能像客户端那样隐式用本端连接：
+		// 客户端只有一条连接，服务端没有「本端连接」这个概念。
+		server := role == ir.RoleServer
+		// 服务端 + bind：目标参数用 bind 字段的类型与名字；
+		// 否则沿用字符串 clientID。
+		targetName, targetType := "clientID", "string"
+		if server && hasID {
+			targetName, targetType = id.Single, id.GoType
+		}
+		if server {
+			fmt.Fprintf(&b, "// %s 是目标设备（契约 bind = %q）；跨服务调用（public）时也由调用方指定。\n", targetName, id.Field)
+		}
 		if r.Resp == "" {
-			fmt.Fprintf(&b, "func (h *Handler) %s(ctx context.Context, req *pb.%s) error {\n",
-				r.Name, ir.GoIdent(r.Req))
-			fmt.Fprintf(&b, "\treturn h.Session.SendNoReply(ctx, pb.Cmd%s, req)\n}\n\n", ir.GoIdent(r.Name))
+			if server && hasID {
+				fmt.Fprintf(&b, "func (h *Handler) %s(ctx context.Context, %s %s, req *pb.%s) error {\n",
+					r.Name, targetName, targetType, ir.GoIdent(r.Req))
+				fmt.Fprintf(&b, "\treturn h.Session.SendNoReply(ctx, []%s{%s}, pb.Cmd%s, req)\n}\n\n", targetType, targetName, ir.GoIdent(r.Name))
+			} else if server {
+				fmt.Fprintf(&b, "func (h *Handler) %s(ctx context.Context, clientID string, req *pb.%s) error {\n",
+					r.Name, ir.GoIdent(r.Req))
+				fmt.Fprintf(&b, "\treturn h.Session.SendNoReply(ctx, clientID, pb.Cmd%s, req)\n}\n\n", ir.GoIdent(r.Name))
+			} else {
+				fmt.Fprintf(&b, "func (h *Handler) %s(ctx context.Context, req *pb.%s) error {\n",
+					r.Name, ir.GoIdent(r.Req))
+				fmt.Fprintf(&b, "\treturn h.Session.SendNoReply(ctx, pb.Cmd%s, req)\n}\n\n", ir.GoIdent(r.Name))
+			}
+			return b.String()
+		}
+		if server && hasID {
+			fmt.Fprintf(&b, "func (h *Handler) %s(ctx context.Context, %s %s, req *pb.%s) (*pb.%s, error) {\n",
+				r.Name, targetName, targetType, ir.GoIdent(r.Req), ir.GoIdent(r.Resp))
+		} else if server {
+			fmt.Fprintf(&b, "func (h *Handler) %s(ctx context.Context, clientID string, req *pb.%s) (*pb.%s, error) {\n",
+				r.Name, ir.GoIdent(r.Req), ir.GoIdent(r.Resp))
 		} else {
 			fmt.Fprintf(&b, "func (h *Handler) %s(ctx context.Context, req *pb.%s) (*pb.%s, error) {\n",
 				r.Name, ir.GoIdent(r.Req), ir.GoIdent(r.Resp))
-			fmt.Fprintf(&b, "\tans := &pb.%s{}\n", ir.GoIdent(r.Resp))
-			fmt.Fprintf(&b, "\tif err := h.Session.Send(ctx, pb.Cmd%s, req, ans); err != nil {\n", ir.GoIdent(r.Name))
-			fmt.Fprintf(&b, "\t\treturn nil, err\n\t}\n\treturn ans, nil\n}\n\n")
 		}
+		fmt.Fprintf(&b, "\tans := &pb.%s{}\n", ir.GoIdent(r.Resp))
+		if server && hasID {
+			fmt.Fprintf(&b, "\tif err := h.Session.Send(ctx, []%s{%s}, pb.Cmd%s, req, ans); err != nil {\n", targetType, targetName, ir.GoIdent(r.Name))
+		} else if server {
+			fmt.Fprintf(&b, "\tif err := h.Session.Send(ctx, clientID, pb.Cmd%s, req, ans); err != nil {\n", ir.GoIdent(r.Name))
+		} else {
+			fmt.Fprintf(&b, "\tif err := h.Session.Send(ctx, pb.Cmd%s, req, ans); err != nil {\n", ir.GoIdent(r.Name))
+		}
+		fmt.Fprintf(&b, "\t\treturn nil, err\n\t}\n\treturn ans, nil\n}\n\n")
 	}
 	return b.String()
 }
@@ -655,6 +828,7 @@ func (e SkeletonEmitter) emitAPI(p *ir.Project, svc ir.Service) ([]byte, error) 
 	g := goFile(svc.Name)
 	handlerPkg := g.Use(svc.Pkg(p.Module) + "/handler")
 	public := svc.PublicRoutes()
+	id, idOK := identityOf(e.descFor(svc), svc)
 	var pb string
 	if len(public) > 0 {
 		pb = g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
@@ -688,171 +862,137 @@ func (e SkeletonEmitter) emitAPI(p *ir.Project, svc ir.Service) ([]byte, error) 
 			g.L("}")
 			continue
 		}
+		// 服务端 emit 需要显式目标：对外门面必须把目标透传下去。
+		// 声明了 bind 时目标使用 bind 字段的类型，否则是字符串 clientID。
+		emitServer := kind == ir.KindEmit && svc.Role == ir.RoleServer
+		targetName, targetType := "clientID", "string"
+		if emitServer && idOK {
+			targetName, targetType = id.Single, id.GoType
+		}
 		// 其余（handle / emit）都返回 (ans, error)；emit 无 resp 时返回 error
 		if kind == ir.KindEmit && r.Resp == "" {
-			g.L("func (a *API) %s(ctx context.Context, req *%s.%s) error {", r.Name, pb, ir.GoIdent(r.Req))
-			g.L("\treturn %s.%s(ctx, req)", recv, r.Name)
+			if emitServer {
+				g.L("func (a *API) %s(ctx context.Context, %s %s, req *%s.%s) error {", r.Name, targetName, targetType, pb, ir.GoIdent(r.Req))
+				g.L("\treturn %s.%s(ctx, %s, req)", recv, r.Name, targetName)
+			} else {
+				g.L("func (a *API) %s(ctx context.Context, req *%s.%s) error {", r.Name, pb, ir.GoIdent(r.Req))
+				g.L("\treturn %s.%s(ctx, req)", recv, r.Name)
+			}
 			g.L("}")
 			continue
 		}
-		g.L("func (a *API) %s(ctx context.Context, req *%s.%s) (*%s.%s, error) {",
-			r.Name, pb, ir.GoIdent(r.Req), pb, ir.GoIdent(r.Resp))
-		g.L("\treturn %s.%s(ctx, req)", recv, r.Name)
+		if emitServer {
+			g.L("func (a *API) %s(ctx context.Context, %s %s, req *%s.%s) (*%s.%s, error) {",
+				r.Name, targetName, targetType, pb, ir.GoIdent(r.Req), pb, ir.GoIdent(r.Resp))
+			g.L("\treturn %s.%s(ctx, %s, req)", recv, r.Name, targetName)
+		} else {
+			g.L("func (a *API) %s(ctx context.Context, req *%s.%s) (*%s.%s, error) {",
+				r.Name, pb, ir.GoIdent(r.Req), pb, ir.GoIdent(r.Resp))
+			g.L("\treturn %s.%s(ctx, req)", recv, r.Name)
+		}
 		g.L("}")
 	}
 	return g.Bytes()
 }
 
-// customCodecTemplate 生成自写 codec 的起步实现（CreateIfMissing）。
+// customFrameTemplate 生成自定义线格式的起步实现（CreateIfMissing）。
 //
-// 这是把「信封里除 body 之外的字段」交给业务的唯一入口：
-// command / sourceTerminalId / destinationTerminalId / requestId / sentAtMs
-// 由业务在 Encode 里填、在 Decode 里读，生成器不再插手。
-func customCodecTemplate(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc) (Artifact, bool) {
-	// Project.Root 是工程根；把绝对路径换成工程内的相对路径作为产物路径。
+// 帧边界、头部解析、校验、加解密全部由业务在这一个文件里决定；
+// 生成的 New 会把它接到 Blueprint.Wire，因此 New/Run 开箱即用。
+func customFrameTemplate(p *ir.Project, svc ir.Service) (Artifact, bool) {
 	rel, err := filepath.Rel(p.Root, svc.Codec.Custom)
 	if err != nil || strings.HasPrefix(rel, "..") {
 		return Artifact{}, false
 	}
 	pkg := protoStem(svc.Proto)
-	path := filepath.ToSlash(rel)
-	msg, _ := svc.Codec.Options["msg"].(string)
-	if msg == "" {
-		msg = "Packet"
-	}
 	g := goFile(pkg)
-	pb := g.Use(ProtoPkgModule(p, svc.Proto))
-	sess := g.Use("github.com/lucas-sw/prism/pkg/session")
-	g.Use("google.golang.org/protobuf/proto")
+	wirePkg := g.Use("github.com/lucas-sw/prism/pkg/wire")
+	g.Use("encoding/binary")
 	g.Use("errors")
 	g.Use("fmt")
-	g.Use("reflect")
-	g.Use("time")
+	g.Use("hash/crc32")
+	g.Use("io")
 
-	g.L("// Package %s 是业务自写的信封编解码器。", pkg)
+	g.L("// Package %s 是业务自写的线格式实现（契约 codec = \"custom\"）。", pkg)
 	g.L("//")
-	g.L("// 契约写 [codec] file 后，生成器只负责转发到这里：")
-	g.L("// command / 终端地址 / 时间戳这些业务字段都在本文件里填。")
+	g.L("// 生成器只调用 WireCodec；帧格式完全由本文件决定。")
 	g.L("// prism gen 不会覆盖本文件。")
+	g.L("//")
+	g.L("// 下面是「魔数 + 长度 + 命令号 + 载荷 + CRC32」的示例布局")
+	g.L("// （与 DCPS 帧一致）；换成别的协议只改这两个方法。")
 	g.L("")
-	g.L("// EnvelopeCodec 返回本包实现。")
-	g.L("func EnvelopeCodec() %s.EnvelopeCodec { return codec{} }", sess)
+	g.L("// 帧布局：")
+	g.L("//")
+	g.L("//\t+--------+--------+-----+---------+----------+")
+	g.L("//\t| 0x2323 | len(2) | cmd | payload | crc32(4) |")
+	g.L("//\t+--------+--------+-----+---------+----------+")
+	g.L("//")
+	g.L("// len 是 payload 长度；CRC32 覆盖从魔数到 payload 末尾。")
+	g.L("const (")
+	g.L("\theadLen = 5")
+	g.L("\tcrcLen  = 4")
+	g.L(")")
+	g.L("")
+	g.L("var head = []byte{0x23, 0x23}")
+	g.L("")
+	g.L("// WireCodec 返回本协议的线格式工厂。")
+	g.L("//")
+	g.L("// 每条连接调用一次：有状态协议（协商密钥、压缩字典）在工厂里")
+	g.L("// 创建独立实例，不要共享全局变量。")
+	g.L("func WireCodec() %s.CodecFactory {", wirePkg)
+	g.L("\treturn func() %s.Codec { return codec{} }", wirePkg)
+	g.L("}")
 	g.L("")
 	g.L("type codec struct{}")
 	g.L("")
-	g.L("// Decode 把整帧解成 envelope：从这里读出业务字段。")
-	g.L("func (codec) Decode(frame []byte) (%s.Envelope, error) {", sess)
-	g.L("\tpkt := &%s.%s{}", pb, ir.GoIdent(msg))
-	g.L("\tif err := proto.Unmarshal(frame, pkt); err != nil {")
-	g.L("\t\treturn %s.Envelope{}, err", sess)
+	g.L("// ReadFrame 从 r 里读出一整帧。")
+	g.L("//")
+	g.L("// TCP 下 r 是流；UDP 下 r 只包住一个数据报，两种都由 L1 保证作用域。")
+	g.L("func (codec) ReadFrame(r io.Reader) (%s.Frame, error) {", wirePkg)
+	g.L("\thdr := make([]byte, headLen)")
+	g.L("\tif _, err := io.ReadFull(r, hdr); err != nil {")
+	g.L("\t\treturn %s.Frame{}, err", wirePkg)
 	g.L("\t}")
-	g.L("\tenv := %s.Envelope{", sess)
-	g.L("\t\tCmd:    uint32(pkt.GetCommand()),")
-	g.L("\t\tReqID:  uint32(pkt.GetSeq()),")
-	g.L("\t\tRaw:    pkt,")
-	g.L("\t\tBody:   %s.EnvelopeBody{},", sess)
+	g.L("\tif hdr[0] != head[0] || hdr[1] != head[1] {")
+	g.L("\t\treturn %s.Frame{}, %s.BadFrame(errors.New(\"%s: invalid head\"))", wirePkg, wirePkg, pkg)
 	g.L("\t}")
-	g.L("\tif m := bodyMessage(pkt); m != nil {")
-	g.L("\t\tenv.Body.Msg = m")
-	g.L("\t\tif raw, err := proto.Marshal(m); err == nil {")
-	g.L("\t\t\tenv.Body.Raw = raw")
-	g.L("\t\t}")
+	g.L("\tn := int(binary.LittleEndian.Uint16(hdr[2:4]))")
+	g.L("\ttail := make([]byte, n+crcLen)")
+	g.L("\tif _, err := io.ReadFull(r, tail); err != nil {")
+	g.L("\t\treturn %s.Frame{}, err", wirePkg)
 	g.L("\t}")
-	g.L("\tenv.IsResp = pkt.GetCommand() >= 0x80")
-	g.L("\treturn env, nil")
+	g.L("\tframe := make([]byte, 0, headLen+n+crcLen)")
+	g.L("\tframe = append(frame, hdr...)")
+	g.L("\tframe = append(frame, tail...)")
+	g.L("\twant := binary.LittleEndian.Uint32(frame[headLen+n:])")
+	g.L("\tif got := crc32.ChecksumIEEE(frame[:headLen+n]); got != want {")
+	g.L("\t\t// 坏帧只丢这一帧，不断连接。")
+	g.L("\t\treturn %s.Frame{}, %s.BadFrame(fmt.Errorf(\"%s: crc mismatch want=%%d got=%%d\", want, got))", wirePkg, wirePkg, pkg)
+	g.L("\t}")
+	g.L("\treturn %s.Frame{Cmd: uint32(frame[4]), Payload: frame[headLen : headLen+n]}, nil", wirePkg)
 	g.L("}")
 	g.L("")
-	g.L("// Encode 把 envelope 编回整帧：从这里填业务字段。")
-	g.L("func (codec) Encode(env %s.Envelope) ([]byte, error) {", sess)
-	g.L("\tpkt := &%s.%s{", pb, ir.GoIdent(msg))
-	g.L("\t\tProtocolVersion: 1,")
-	g.L("\t\tCommand:         %s.OpssCommand(env.Cmd),", pb)
-	g.L("\t\tSeq:             uint64(env.ReqID),")
-	g.L("\t\tSentAtMs:        time.Now().UnixMilli(),")
+	g.L("// WriteFrame 组帧（与 ReadFrame 严格对称）。")
+	g.L("func (codec) WriteFrame(w io.Writer, f %s.Frame) error {", wirePkg)
+	g.L("\tif len(f.Payload) > 0xFFFF {")
+	g.L("\t\treturn errors.New(\"%s: payload too large\")", pkg)
 	g.L("\t}")
-	g.L("\tif err := setBody(pkt, env); err != nil {")
-	g.L("\t\treturn nil, err")
-	g.L("\t}")
-	g.L("\treturn proto.Marshal(pkt)")
+	g.L("\tout := make([]byte, 0, headLen+len(f.Payload)+crcLen)")
+	g.L("\tout = append(out, head...)")
+	g.L("\tvar l [2]byte")
+	g.L("\tbinary.LittleEndian.PutUint16(l[:], uint16(len(f.Payload)))")
+	g.L("\tout = append(out, l[:]...)")
+	g.L("\tout = append(out, byte(f.Cmd))")
+	g.L("\tout = append(out, f.Payload...)")
+	g.L("\tvar c [crcLen]byte")
+	g.L("\tbinary.LittleEndian.PutUint32(c[:], crc32.ChecksumIEEE(out))")
+	g.L("\tout = append(out, c[:]...)")
+	g.L("\t_, err := w.Write(out)")
+	g.L("\treturn err")
 	g.L("}")
-	g.L("")
-	g.L("// bodyMessage 返回信封里的业务消息；body 未设置时返回 nil。")
-	g.L("func bodyMessage(pkt *%s.%s) proto.Message {", pb, ir.GoIdent(msg))
-	g.L("\tswitch b := pkt.GetBody().(type) {")
-	for _, b := range envelopeBranches(desc, msg) {
-		g.L("\tcase *%s.%s_%s:", pb, ir.GoIdent(msg), ir.GoIdent(b.field))
-		g.L("\t\treturn b.%s", ir.GoIdent(b.field))
-	}
-	g.L("\t}")
-	g.L("\treturn nil")
-	g.L("}")
-	g.L("")
-	g.L("// setBody 把 envelope 携带的业务消息写回 oneof。")
-	g.L("func setBody(pkt *%s.%s, env %s.Envelope) error {", pb, ir.GoIdent(msg), sess)
-	g.L("\tif env.Body.Msg == nil {")
-	g.L("\t\tif len(env.Body.Raw) == 0 {")
-	g.L("\t\t\treturn nil")
-	g.L("\t\t}")
-	g.L("\t\treturn errors.New(\"envelope: empty body\")")
-	g.L("\t}")
-	g.L("\tswitch m := env.Body.Msg.(type) {")
-	for _, b := range envelopeBranches(desc, msg) {
-		g.L("\tcase *%s.%s:", pb, ir.GoIdent(b.msg))
-		g.L("\t\tpkt.Body = &%s.%s_%s{%s: m}", pb, ir.GoIdent(msg), ir.GoIdent(b.field), ir.GoIdent(b.field))
-	}
-	g.L("\tdefault:")
-	g.L("\t\treturn errors.New(\"envelope: unsupported body \" + typeOf(m))")
-	g.L("\t}")
-	g.L("\treturn nil")
-	g.L("}")
-	g.L("")
-	g.L("// typeOf 返回载荷类型名，用于错误信息。")
-	g.L("func typeOf(v any) string {")
-	g.L("\tif v == nil {")
-	g.L("\t\treturn \"<nil>\"")
-	g.L("\t}")
-	g.L("\treturn fmt.Sprint(reflect.TypeOf(v))")
-	g.L("}")
-	g.L("")
-	g.L("// BuildReply 以请求为模板构造应答：交换源/目的终端地址。")
-	g.L("func (codec) BuildReply(req %s.Envelope, payload []byte) %s.Envelope {", sess, sess)
-	g.L("\treply := req")
-	g.L("\treply.IsResp = true")
-	g.L("\treply.Body = %s.EnvelopeBody{Raw: payload}", sess)
-	g.L("\treturn reply")
-	g.L("}")
-
-	src, err := g.Bytes()
+	content, err := g.Bytes()
 	if err != nil {
 		return Artifact{}, false
 	}
-	return Artifact{Path: path, Content: src, Policy: CreateIfMissing}, true
-}
-
-// branchField 是信封 oneof 的一个分支。
-type branchField struct {
-	msg   string
-	field string
-}
-
-// envelopeBranches 按 oneof 声明顺序返回分支（消息名 + 字段名）。
-func envelopeBranches(desc *codec.ProtoDesc, envelope string) []branchField {
-	if desc == nil {
-		return nil
-	}
-	m, ok := desc.Messages[envelope]
-	if !ok {
-		return nil
-	}
-	var out []branchField
-	for _, fields := range m.Oneofs {
-		for _, name := range fields {
-			f, ok := m.Field(name)
-			if !ok || f.TypeName == "" {
-				continue
-			}
-			out = append(out, branchField{msg: codec.TrimPkg(f.TypeName, desc.Package), field: f.Name})
-		}
-	}
-	return out
+	return Artifact{Path: filepath.ToSlash(rel), Content: content}, true
 }

@@ -2,19 +2,19 @@
 # 每次改动后的完整验收：仓库自检 + 小白流程 + 功能修改 + 架构演进。
 #
 #   ./scripts/verify.sh            全部执行
-#   ./scripts/verify.sh --fast     跳过示例工程（本地快速迭代）
+#   ./scripts/verify.sh --fast     只跑仓库自检（①-③），跳过生成流程（④-⑦）
 #
 # 任一环节失败即退出非零。
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# --fast 保留参数兼容：示例工程已移除，全部检查都很轻量。
 FAST=0
 [[ "${1:-}" == "--fast" ]] && FAST=1
 
 PASS=0
 FAIL=0
 FAILED_ITEMS=()
+GC="${GOCACHE:-/tmp/gocache-prism}"
 
 blue()  { printf '\033[36m%s\033[0m\n' "$*"; }
 green() { printf '\033[32m  ✓ %s\033[0m\n' "$*"; }
@@ -43,48 +43,56 @@ trap 'rm -rf "$WORK"' EXIT
 blue "① 仓库自身：构建与静态检查"
 # ---------------------------------------------------------------------------
 cd "$ROOT"
-step "go build ./..."   env GOCACHE="${GOCACHE:-/tmp/gocache-prism}" go build ./...
-step "go vet ./..."     env GOCACHE="${GOCACHE:-/tmp/gocache-prism}" go vet ./...
-if [[ -z "$(gofmt -l cmd/ pkg/ docs/*.go 2>/dev/null)" ]]; then
+step "go build ./..."   env GOCACHE="$GC" go build ./...
+step "go vet ./..."     env GOCACHE="$GC" go vet ./...
+if [[ -z "$(gofmt -l cmd/ pkg/ internal/ archtest/ docs/*.go 2>/dev/null)" ]]; then
   ok "gofmt 无差异"
 else
   bad "gofmt 有未格式化文件"
-  gofmt -l cmd/ pkg/ docs/*.go 2>/dev/null | sed 's/^/      /'
+  gofmt -l cmd/ pkg/ internal/ archtest/ docs/*.go 2>/dev/null | sed 's/^/      /'
 fi
 
 # ---------------------------------------------------------------------------
 blue "② 单元测试与架构断言"
 # ---------------------------------------------------------------------------
-step "go test ./... -race" env GOCACHE="${GOCACHE:-/tmp/gocache-prism}" go test ./... -race -count=1 -timeout 300s
-# e2e 测试会调用 go build，与上面的并发测试互相干扰，因此单独顺序执行。
-step "go test -tags e2e（生成-编译集成）" env GOCACHE="${GOCACHE:-/tmp/gocache-prism}" go test -tags e2e ./cmd/prism -count=1 -timeout 300s
-step "archtest 架构断言"    env GOCACHE="${GOCACHE:-/tmp/gocache-prism}" go test ./archtest -count=1
+step "go test ./... -race" env GOCACHE="$GC" go test ./... -race -count=1 -timeout 300s
+step "archtest 架构断言"   env GOCACHE="$GC" go test ./archtest -count=1
+if [[ $FAST -eq 0 ]]; then
+  # 生成-编译-运行集成：会调用 go build，与上面的并发测试互相干扰，单独顺序跑。
+  step "生成性 e2e（生成 → 编译 → 起进程）" env GOCACHE="$GC" \
+    go test ./internal/gen -run 'TestC2C|TestCustomCodecEndToEnd|TestCISSCodecEndToEnd|TestServiceHandle' -count=1 -timeout 300s
+fi
 
 # ---------------------------------------------------------------------------
 blue "③ 构建 CLI"
 # ---------------------------------------------------------------------------
-step "构建 .bin/prism"             make -C "$ROOT" cli
+step "构建 .bin/prism" make -C "$ROOT" cli
 export PATH="$ROOT/.bin:$PATH"
+PRISM="$ROOT/.bin/prism"
 
-# 单二进制：生成器在进程内；PATH 里残留旧插件只提示（不影响本次生成）
 if command -v protoc-gen-prism >/dev/null 2>&1; then
   dim "注意：PATH 中残留旧插件 $(command -v protoc-gen-prism)，prism gen 已不再使用它，可安全删除"
 else
   ok "未安装旧版 protoc-gen-prism 插件"
 fi
 
+if [[ $FAST -eq 1 ]]; then
+  blue "④-⑦ 已按 --fast 跳过"
+else
+
 # ---------------------------------------------------------------------------
-blue "④ 小白流程：从零跑通（contracts 布局）"
+blue "④ 小白流程：init → 改契约 → gen → build"
 # ---------------------------------------------------------------------------
 D="$WORK/demo"
-mkdir -p "$D/contracts/group"
+mkdir -p "$D"
 cd "$D"
 
-# 先写契约，再 init —— 这是新的标准流程。
-cat > contracts/group/group.proto <<'EOF'
-syntax = "proto3";
-package group;
+step "prism init（生成可跑工程）" "$PRISM" init -m example.com/verify
 
+# 改契约：登录（bind）+ 上报
+cat > proto/echo/echo.proto <<'EOF'
+syntax = "proto3";
+package echo;
 
 message LoginReq { string client_id = 1; }
 message LoginAns { bool ok = 1; }
@@ -92,74 +100,66 @@ message ReportReq { string device_id = 1; }
 message ReportAns { bool accepted = 1; }
 EOF
 
-cat > contracts/group/group.server.toml <<'EOF'
-port = 19500
+cat > proto/echo/echo.server.toml <<'EOF'
+name   = "group_server"
+listen = "tcp://127.0.0.1:19500"
+proto  = "echo.proto"
 
-[[command]]
-group      = "group"
-initiator  = "client"
-req_cmd    = 0x01
-req_msg    = "LoginReq"
-resp_cmd   = 0x81
-resp_msg   = "LoginAns"
-bind_field = "client_id"
+[[route]]
+from     = "client"
+req      = "LoginReq"
+resp     = "LoginAns"
+req_cmd  = 0x01
+resp_cmd = 0x81
+bind     = "client_id"
 
-[[command]]
-group     = "group"
-initiator = "client"
-req_cmd   = 0x10
-req_msg   = "ReportReq"
-resp_cmd  = 0x90
-resp_msg  = "ReportAns"
+[[route]]
+from     = "client"
+req      = "ReportReq"
+resp     = "ReportAns"
+req_cmd  = 0x10
+resp_cmd = 0x90
 EOF
 
-cat > contracts/group/group.client.toml <<'EOF'
-port   = 19500
-target = "group-server"
+cat > proto/echo/echo.client.toml <<'EOF'
+name   = "group_client"
+dial   = "tcp://127.0.0.1:19500"
+proto  = "echo.proto"
 
-[[command]]
-group      = "group"
-initiator  = "client"
-req_cmd    = 0x01
-req_msg    = "LoginReq"
-resp_cmd   = 0x81
-resp_msg   = "LoginAns"
-bind_field = "client_id"
-
-[[command]]
-group     = "group"
-initiator = "client"
-req_cmd   = 0x10
-req_msg   = "ReportReq"
-resp_cmd  = 0x90
-resp_msg  = "ReportAns"
+[[route]]
+from     = "client"
+req      = "LoginReq"
+resp     = "LoginAns"
+req_cmd  = 0x01
+resp_cmd = 0x81
+bind     = "client_id"
+kind     = "once"
 EOF
 
-step "prism init（从已有 configs）"  "$ROOT/.bin/prism" init -m example.com/verify
-step "init 不生成空 prism.toml"     test ! -f prism.toml
+# init 铺的是 echo_server/echo_client 骨架，换成我们自己的服务名
+rm -rf services/echo_server services/echo_client internal/pb/echo internal/boot/echo_server internal/boot/echo_client
 
-step "prism config check"      "$ROOT/.bin/prism" config check
-step "prism gen"               "$ROOT/.bin/prism" gen
-step "fs: internal/pb/<group>/server 存在" test -f internal/pb/group/server/group_prism.go
-step "fs: internal/pb/<group>/client 存在" test -f internal/pb/group/client/group_prism.go
-step "fs: apps/<app>/internal 四层"     test -f apps/group-server/internal/controller/group/controller.go
-step "fs: apps/<app>/internal 四层"     test -f apps/group-client/internal/service/group/service.go
+step "prism check（契约 + 领域隔离）" "$PRISM" check
+step "prism gen"                      "$PRISM" gen
+step "fs: internal/pb/<group>"        test -f internal/pb/echo/echo.pb.go
+step "fs: internal/pb/z_prism.go"     test -f internal/pb/echo/z_prism.go
+step "fs: internal/boot/z_boot.go"    test -f internal/boot/z_boot.go
+step "fs: internal/boot/<svc>/z_run"  test -f internal/boot/group_server/z_run.go
+step "fs: internal/boot/<svc>/z_bind" test -f internal/boot/group_server/z_bind.go
+step "fs: app/common/log.go"          test -f app/common/log.go
+step "fs: services/<svc>/handler"     test -f services/group_server/handler/z_handler.go
+step "fs: 旧布局不再出现"             test ! -d services/group_server/store -a ! -d services/group_server/model
 
-# 依赖与编译
 go mod tidy >/dev/null 2>&1
-BEFORE=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo "")
-# 用本地 replace 编译（不依赖远端 tag）
 go mod edit -replace "github.com/lucas-sw/prism=$ROOT"
-step "go build ./..." env GOFLAGS=-mod=mod GOCACHE="${GOCACHE:-/tmp/gocache-prism}" go build ./...
+step "生成工程 go build ./..." env GOFLAGS=-mod=mod GOCACHE="$GC" go build ./...
 
 # ---------------------------------------------------------------------------
 blue "⑤ 功能修改：增字段 / 增命令"
 # ---------------------------------------------------------------------------
-# ① 新增字段
-cat > contracts/group/group.proto <<'EOF'
+cat > proto/echo/echo.proto <<'EOF'
 syntax = "proto3";
-package group;
-
+package echo;
 
 message LoginReq { string client_id = 1; }
 message LoginAns { bool ok = 1; }
@@ -169,130 +169,101 @@ message StatusReq { string device_id = 1; }
 message StatusAns { string state = 1; }
 EOF
 
-# ② 新增命令（两端同步加）
-for f in contracts/group/group.server.toml contracts/group/group.client.toml; do
+for f in proto/echo/echo.server.toml proto/echo/echo.client.toml; do
   cat >> "$f" <<'EOF'
 
-[[command]]
-group     = "group"
-initiator = "client"
-req_cmd   = 0x11
-req_msg   = "StatusReq"
-resp_cmd  = 0x91
-resp_msg  = "StatusAns"
+[[route]]
+from     = "client"
+req      = "StatusReq"
+resp     = "StatusAns"
+req_cmd  = 0x11
+resp_cmd = 0x91
 EOF
 done
 
-step "增字段+增命令后 prism gen"  "$ROOT/.bin/prism" gen
+step "增字段+增命令后 prism gen" "$PRISM" gen
+step "fs: 新报文文件已生成"      test -f services/group_server/handler/status.go
 
-# service 里补齐新方法（模拟用户改业务）
-cat > apps/group-server/internal/service/group/service.go <<'EOF'
-package group
+# 用户补业务方法（模拟真实改法：一报文一文件）
+cat > services/group_server/handler/status.go <<'EOF'
+package handler
 
 import (
 	"context"
-	"errors"
 
-	pb "example.com/verify/internal/pb/group"
+	pb "example.com/verify/internal/pb/echo"
 )
 
-var ErrNotImplemented = errors.New("service: not implemented")
-
-type Service struct{}
-
-func New() *Service { return &Service{} }
-
-// 方法签名统一为整对象透传：req *pb.<ReqMsg>，与 proto 字段增删解耦。
-func (s *Service) LoginReq(ctx context.Context, req *pb.LoginReq) (*pb.LoginAns, error) {
-	return &pb.LoginAns{Ok: true}, nil
-}
-
-func (s *Service) ReportReq(ctx context.Context, req *pb.ReportReq) (*pb.ReportAns, error) {
-	return &pb.ReportAns{Accepted: true}, nil
-}
-
-func (s *Service) StatusReq(ctx context.Context, req *pb.StatusReq) (*pb.StatusAns, error) {
+// Status 处理 StatusReq。
+func (h *Handler) Status(ctx context.Context, req *pb.StatusReq) (*pb.StatusAns, error) {
 	return &pb.StatusAns{State: "online"}, nil
 }
 EOF
-cat > apps/group-server/internal/controller/group/controller.go.keep <<'EOF'
-EOF
-rm -f apps/group-server/internal/controller/group/controller.go.keep
 
-# 重新生成以刷新 controller（方法签名随 proto 变化）
-step "改业务后重新 gen"          "$ROOT/.bin/prism" gen
-step "增字段+增命令后可编译"     env GOFLAGS=-mod=mod GOCACHE="${GOCACHE:-/tmp/gocache-prism}" go build ./...
-echo "$BEFORE" > /dev/null
+step "改业务后重新 gen"     "$PRISM" gen
+step "增字段+增命令后可编译" env GOFLAGS=-mod=mod GOCACHE="$GC" go build ./...
 
 # ---------------------------------------------------------------------------
-blue "⑥ 架构演进：新增协议（第二个 group）"
+blue "⑥ 架构演进：新增协议（第二个分组 + 两个服务）"
 # ---------------------------------------------------------------------------
-mkdir -p contracts/stat
-cat > contracts/stat/stat.proto <<'EOF'
+mkdir -p proto/stat
+cat > proto/stat/stat.proto <<'EOF'
 syntax = "proto3";
 package stat;
 
-
-message LoginReq { string client_id = 1; }
-message LoginAns { bool ok = 1; }
 message OnlineReq { string device_id = 1; }
 message OnlineAns { bool online = 1; }
 EOF
-cat > contracts/stat/stat.server.toml <<'EOF'
-port = 19501
-EOF
-cat > contracts/stat/stat.client.toml <<'EOF'
-port   = 19501
-target = "stat-server"
-EOF
-# 命令由用户写
-for pair in "server:19501" "client:19501"; do
-  role="${pair%%:*}"
-  file="contracts/stat/stat.${role}.toml"
-  if [[ "$role" == "client" ]]; then
-    printf 'port   = 19501\ntarget = "stat-server"\n' > "$file"
-  else
-    printf 'port = 19501\n' > "$file"
-  fi
-  cat >> "$file" <<'EOF'
 
-[[command]]
-group      = "stat"
-initiator  = "client"
-req_cmd    = 0x01
-req_msg    = "LoginReq"
-resp_cmd   = 0x81
-resp_msg   = "LoginAns"
-bind_field = "client_id"
+cat > proto/stat/stat.server.toml <<'EOF'
+name   = "stat_server"
+listen = "tcp://127.0.0.1:19501"
+proto  = "stat.proto"
 
-[[command]]
-group     = "stat"
-initiator = "client"
-req_cmd   = 0x10
-req_msg   = "OnlineReq"
-resp_cmd  = 0x90
-resp_msg  = "OnlineAns"
+[[route]]
+from     = "client"
+req      = "OnlineReq"
+resp     = "OnlineAns"
+req_cmd  = 0x01
+resp_cmd = 0x81
 EOF
-done
 
-step "新增协议后 prism config check"  "$ROOT/.bin/prism" config check
-step "新增协议后 prism gen"           "$ROOT/.bin/prism" gen
-step "新协议产物存在"                 test -f internal/pb/stat/server/stat_prism.go
-step "新服务目录存在"                 test -d apps/stat-server
-step "新增协议后可编译"               env GOFLAGS=-mod=mod GOCACHE="${GOCACHE:-/tmp/gocache-prism}" go build ./...
+cat > proto/stat/stat.client.toml <<'EOF'
+name   = "stat_client"
+dial   = "tcp://127.0.0.1:19501"
+proto  = "stat.proto"
+
+[[route]]
+from     = "client"
+req      = "OnlineReq"
+resp     = "OnlineAns"
+req_cmd  = 0x01
+resp_cmd = 0x81
+kind     = "periodic"
+interval = "5s"
+EOF
+
+step "新增协议后 prism check" "$PRISM" check
+step "新增协议后 prism gen"   "$PRISM" gen
+step "fs: 新协议 pb"          test -f internal/pb/stat/z_prism.go
+step "fs: 新服务 boot"        test -d internal/boot/stat_server
+step "fs: 新服务目录"         test -d services/stat_server
+step "新增协议后可编译"       env GOFLAGS=-mod=mod GOCACHE="$GC" go build ./...
 
 # ---------------------------------------------------------------------------
 blue "⑦ 生成幂等性"
 # ---------------------------------------------------------------------------
-"$ROOT/.bin/prism" gen >/dev/null 2>&1
-SNAP1=$(find protocol apps internal -type f -exec md5sum {} + 2>/dev/null | sort | md5sum)
-"$ROOT/.bin/prism" gen >/dev/null 2>&1
-SNAP2=$(find protocol apps internal -type f -exec md5sum {} + 2>/dev/null | sort | md5sum)
+"$PRISM" gen >/dev/null 2>&1
+SNAP1=$(find proto services app internal -type f -exec md5sum {} + 2>/dev/null | sort | md5sum)
+"$PRISM" gen >/dev/null 2>&1
+SNAP2=$(find proto services app internal -type f -exec md5sum {} + 2>/dev/null | sort | md5sum)
 if [[ "$SNAP1" == "$SNAP2" ]]; then
   ok "连续两次 gen 产物一致"
 else
   bad "gen 不幂等"
 fi
+
+fi  # --fast
 
 # ---------------------------------------------------------------------------
 echo

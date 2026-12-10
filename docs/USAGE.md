@@ -34,12 +34,13 @@ demo/
 │   └── <group>.spec.toml      可选：纯契约，供上面两份 use 复用
 ├── gen/                       ⚙️ 全自动生成，可随时删除重建
 │   ├── pb/<group>/            .pb.go + 命令号常量
-│   ├── p/                     跨服务门面：p.Log / p.<Service>
-│   └── boot/<service>/        codec.go / bind.go / envelope.go / run.go
+│   ├── app/service/           跨服务门面：app.Log / app.<Service>
+│   └── boot/<service>/        codec.go / bind.go / frame.go(自定义) / run.go
 ├── services/<service>/        ★ 你维护：业务实现
 │   ├── api.go                 public 路由生成；否则手写对外门面
 │   ├── handler/z_session.go     出站会话 Send / SendNoReply（生成，覆盖）
-│   ├── store/store.go         cache / db（首次生成）
+│   ├── infra/{cache,db,fileproxy}.go  框架中间件单例（声明才生成）
+│   ├── db/                    *.sql → struct + CRUD（生成）
 │   └── handler/
 │       ├── handler.go         结构体 + New + Outbound（首次生成）
 │       ├── z_handler.go       注册表（生成，覆盖）
@@ -71,14 +72,14 @@ demo/
 | 键 | 说明 |
 |---|---|
 | `proto` | 协议文件，默认同名 `.proto` |
-| `codec` | `cmd16` \| `cmd32` \| `envelope`，默认 `cmd16` |
+| `codec` | `cmd16` \| `cmd32` \| `[codec] type="custom"`，默认 `cmd16` |
 
 有参写法：
 
 ```toml
 [codec]
-type = "envelope"
-msg  = "Packet"   # oneof 信封只填 msg
+type = "custom"
+file = "dcps.go"   # 实现 wire.CodecFactory（见 TOML 参考 6c）
 ```
 
 ### 路由：`kind` 决定生成什么方法
@@ -90,7 +91,7 @@ req           = "LoginReq"     # 必填；方法名固定为 Login（与报文 1
 resp          = "LoginAns"
 kind          = "handle"       # 接收端：收 + 回
 bind          = "device_id"    # 收到后自动绑定连接身份
-public        = true           # 生成 api.go，其他服务经 p.<Svc> 调用
+public        = true           # 生成 api.go，其他服务经 app.<Svc> 调用
 
 [[route]]
 from          = "client"
@@ -119,13 +120,14 @@ name     = "CleanCache"
 interval = "10m"
 ```
 
-### 三种线格式
+### 线格式
 
 | codec | 线上格式 | 命令号来源 |
 |---|---|---|
 | `cmd16` | `[2B len][1B cmd][proto]` | 帧首字节 |
 | `cmd32` | `[4B len][2B cmd][4B seq][proto]` | 帧首 2 字节；seq 在头部，支持并发 |
-| `envelope` | `[2B len][Packet{oneof}]` | oneof 分支字段号（可省略 `req_cmd`） |
+| `custom` | 由业务 `wire.Codec` 决定（魔数/长度/CRC/加密） | 业务实现决定 |
+
 
 切换线格式只改 `codec` 一行，命令号与配对表由 `prism gen` 重新生成。
 
@@ -173,12 +175,51 @@ func (h *Handler) Ping(ctx context.Context, req *pb.PingReq) (*pb.PingAns, error
 `services/A` **禁止**直接 import `services/B`（`prism check` 会拦截）。一律经 `app/service`：
 
 ```go
-p.Log.Info("...")
-p.Cache.Set("k", "v")
-p.EchoServer.Version()
+common.Log.Info("...")            // 进程级日志
+app.EchoServer.Version()       // public 路由生成的接口
 ```
 
+缓存与数据库是**服务级**资源，走各自服务的 `infra.Cache()` / `infra.DB()`，不在门面里。
+
 `app/service` 只声明纯接口，永不 import `services/*`，因此不存在循环依赖。
+
+### 服务句柄（进程内嵌）
+
+除了包级 `Run`，每个服务的 `internal/boot/<svc>` 还生成一个可持有句柄。
+句柄只有两个方法：`Run` 与 `Stop`。
+
+```go
+import (
+    boot "example.com/demo/internal/boot/echo_server"
+)
+
+// 1. 只装配：不监听、不拨号
+svc, err := boot.New(logger)
+if err != nil {
+    return err
+}
+
+// 2. 运行：唯一的网络副作用入口，阻塞到 ctx 取消或 Stop
+go func() { runErr <- svc.Run(ctx) }()
+<-boot.Ready()                       // 服务端监听就绪（客户端为 nil）
+
+// 3. 句柄上直接拿到运行时/业务/门面
+ans, err := svc.API.Notify(ctx, &pb.NotifyReq{Text: "hi"})  // 仅 public 路由有 API
+
+// 4. 停止：幂等，可重复调用；Run 随后返回 nil
+_ = svc.Stop(shutdownCtx)
+```
+
+| 生成物 | 说明 |
+|---|---|
+| `New(logger) (*Service, error)` | 只做 `assembly.Build` 与依赖装配 |
+| `(*Service).Run(ctx) error` | 阻塞运行：注册任务 → 监听/拨号 → 一次性任务 → 周期任务 |
+| `(*Service).Stop(ctx) error` | 幂等停止；可先于 `Run` 调用 |
+| `svc.Runtime` / `svc.Handler` / `svc.API` | 运行时、业务 Handler、公开门面 |
+
+包级 `Run(ctx, logger)` = `New` + `svc.Run`，行为与旧版一致；
+`launcher` 与 `main.go` 无需修改。注意：契约启用 `[fileproxy]` 时，
+它的 HTTP 监听仍在**装配阶段**（`New`）启动，这是既有行为。
 
 ## 6. 出站：`h.Session`
 
@@ -209,7 +250,7 @@ func (h *Handler) Kick(ctx context.Context, req *pb.KickReq) (*pb.KickAns, error
 | 单向 | `h.Session.SendNoReply(ctx, cmd, req)` |
 | 定向（服务端） | `h.Session.Send(ctx, clientID, cmd, req, ans)` |
 | 改周期 | `h.SetTimer(TaskPing, 10*time.Second)`（≤0 恢复 `Timer` 默认值） |
-| 缓存 / 数据库 | `h.Cache` / `h.DB`（未启用对应契约时字段不存在） |
+| 缓存 / 数据库 | `infra.Cache()` / `infra.DB()`（未启用时返回 nil） |
 
 应答就是 `Send` 的返回值，没有额外回调。
 
@@ -231,5 +272,5 @@ prism doc web  # 打开 http://127.0.0.1:8099
 |---|---|
 | `未知顶层键` | 契约里有拼错或不支持的键；可用键见 `prism --help` |
 | `只支持 1 层继承` | 被 `use` 的文件里又写了 `use` |
-| `不得直接 import 服务` | 跨服务请改走 `p.<Service>` |
-| `未知编解码器` | `codec` 只能是 cmd16 / cmd32 / envelope |
+| `不得直接 import 服务` | 跨服务请改走 `app.<Service>` |
+| `未知编解码器` | `codec` 只能是 cmd16 / cmd32 / custom |

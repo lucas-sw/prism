@@ -14,7 +14,7 @@
 ```text
                     ┌──────────────────────────────────────────────┐
    L7  业务         │ services/<svc>/handler/<file>.go             │  手写
-                    │        api.go   store/   handler/z_session.go  │
+                    │        api.go   infra/   handler/z_session.go  │
                     └───────────────┬──────────────────────────────┘
                                     │ 只依赖生成物与运行时
                     ┌───────────────▼──────────────────────────────┐
@@ -28,13 +28,14 @@
                     │                  Scheduler / Hook            │
                     └───────────────┬──────────────────────────────┘
                     ┌───────────────▼──────────────────────────────┐
-   L3  会话         │ pkg/session   连接 / 绑定 / 配对 / 有序关闭  │  不反序列化
+   L3  会话         │ pkg/session   连接 / 绑定 / 配对 / 有序关闭  │  不拼帧、不解析载荷
                     └───────────────┬──────────────────────────────┘
                     ┌───────────────▼──────────────────────────────┐
-   L2  分帧         │ pkg/frame     帧体 → cmd / seq / 载荷       │  不 import protobuf
+   L2  线协议       │ pkg/wire      Frame / Codec / CodecFactory   │  不 import protobuf
+                    │               分帧 · 魔数 · 长度 · CRC · 加解密 │
                     └───────────────┬──────────────────────────────┘
                     ┌───────────────▼──────────────────────────────┐
-   L1  传输         │ pkg/net       TCP / UDP / 内存传输           │  不认识命令号
+   L1  传输         │ pkg/net       TCP / UDP / FrameIO            │  不解析协议字节
                     └──────────────────────────────────────────────┘
 
   可选基础设施（与通信栈平行，双向零耦合）
@@ -43,8 +44,12 @@
   └──────────────┘  └──────────────┘
 ```
 
-`archtest` 用 `go list -deps` 断言：只能向上依赖，`pkg/frame` 与 `pkg/session`
+`archtest` 用 `go list -deps` 断言：只能向上依赖，`pkg/wire` 与 `pkg/session`
 禁止 import protobuf，可选基础设施不得反向依赖通信核心。
+
+`pkg/net.FrameIO` 抹平了流与数据报的差异：TCP 交给 L2 一个缓冲流，
+UDP 先整包读入再交给 L2（避免半帧被当成完整帧）。L2 因此只面对 `io.Reader`，
+同一个 `wire.Codec` 在两种传输下都能工作。
 
 ## 二、契约（唯一事实来源）
 
@@ -58,12 +63,12 @@ name interval                                                                   
 |---|---|---|
 `listen` / `dial` | 决定角色与地址 | `tcp://` 或 `udp://`，二者只写一个 |
 `use` | 复用纯契约 `.spec.toml` | 只支持 1 层 |
-`codec` | 线格式 | `cmd16` / `cmd32` / `envelope` 或 `[codec] type=... msg=...` |
+`codec` | 线格式 | `cmd16` / `cmd32` / `[codec] type="custom"`（自带帧头） |
 `[cache]` | 服务级缓存参数 | `enabled/shards/ttl/max_entries` |
 `[db]` | 服务级数据库 | `enabled/dsn/log_sql/slow_threshold/busy_timeout/max_read_conns` |
-`bind` | 身份字段（key） | 仅 string；值取运行时 `ClientID`，生成 `ToXxx()` |
-`bind_method` | 覆盖身份方法名 | 连写字段用（`devicemac` → `ToDeviceMac`） |
-`public` | 暴露给其他服务 | 生成 `api.go`，经 `p.<Svc>` 调用 |
+`bind` | 登录帧 + 身份字段 | 唯一一条、必须有 `resp`；客户端自动推导为 `once` 且排第一 |
+`bind_method` | 身份格式校验规则 | `mac` / `uuid` / `sn` / `digits` / `ident` |
+`public` | 暴露给其他服务 | 生成 `api.go`，经 `app.<Svc>` 调用 |
 `kind` | 处理器形态 | `handle` / `notify` / `once` / `periodic`，不写按方向推导 |
 `interval` / `interval_from` | 周期 | 默认间隔 / 应答里可改周期的字段（秒） |
 `[[task]]` | 本地周期任务 | `name` + `interval`，不绑报文 |
@@ -76,7 +81,7 @@ name interval                                                                   
 ## 三、五种处理器形态
 
 形态由「方向」×「kind」决定；所有业务方法的第一个参数都是标准 `context.Context`，
-依赖统一挂在 `Handler` 上（`h.Session` / `h.Cache` / `h.DB` / `h.SetTimer`）。
+会话能力在 `Handler` 上（`h.Session` / `h.SetTimer`），缓存与数据库走 `infra.Cache()` / `infra.DB()`。
 
 | 形态 | 何时产生 | 业务方法 | 谁驱动 |
 |---|---|---|---|
@@ -93,41 +98,47 @@ name interval                                                                   
 
 | 线格式 | 帧结构 | seq 位置 | 并发 |
 |---|---|---|---|
-`cmd16` | `[1B cmd][proto]` | 无槽位 | 单命令单在途 |
-`cmd32` | `[2B cmd][4B seq][proto]` | 帧头 | 多路复用 |
-`envelope` | `Packet + oneof` | 信封 `seq` | 多路复用，cmd = 分支字段号 |
+`cmd16` | `[2B len][1B cmd][proto]` | 无槽位 | 单命令单在途 |
+`cmd32` | `[4B len][2B cmd][4B seq][proto]` | 帧头 | 多路复用 |
+`custom` | 业务 `wire.Codec` 决定（魔数/长度/CRC/加密） | 由业务实现 | 由 `CarriesSeq()` 决定 |
 
-| 传输 | 组帧 | 特点 |
+> 内置的两种线格式都是 `wire.LenCmdCodec` 的预设；`custom` 走同一个 `wire.Codec` 接口。
+
+| 传输 | 分帧 | 特点 |
 |---|---|---|
-`tcp://` | 长度前缀 | 真连接，断线重连 |
-`udp://` | 一报文一帧（不加长度前缀） | 无连接，受 MTU 限制 |
+`tcp://` | 协议自带长度（L2 从流里读） | 真连接，断线重连 |
+`udp://` | 一报文一帧（L1 整包交给 L2） | 无连接，受 MTU 限制 |
 
 ## 五、生成物
 
 | 路径 | 内容 | 策略 |
 |---|---|---|
-`app/pb/<group>/<group>.pb.go` | 消息代码 | protoc |
-`app/pb/<group>/prism_pb.go` | 命令号常量 | 覆盖 |
-`app/service/` | `p.Log` + 跨服务门面 `p.<Service>` | 覆盖 |
-`app/boot/boot.go` | 拉起全部服务 | 覆盖 |
-`app/boot/<svc>/codec.go` | 命令表 + 配对 + 消息工厂 | 覆盖 |
-`app/boot/<svc>/bind.go` | 身份提取 | 覆盖 |
-`app/boot/<svc>/run.go` | 装配：Config / 任务表 / 启停 | 覆盖 |
+`internal/pb/<group>/<group>.pb.go` | 消息代码 | protoc |
+`internal/pb/<group>/z_prism.go` | 命令号常量 | 覆盖 |
+`app/common/log.go` | `common.Log`（进程级日志） | 覆盖 |
+`app/service/` | 跨服务门面 `app.<Service>` | 覆盖 |
+`internal/boot/z_boot.go` | 拉起全部服务 | 覆盖 |
+`internal/boot/<svc>/z_run.go` | 服务句柄：`New` + `Run` / `Stop`（另含包级 `Run`） | 覆盖 |
+`internal/boot/<svc>/z_codec.go` | 命令表 + 配对 + 消息工厂 | 覆盖 |
+`internal/boot/<svc>/z_bind.go` | 身份提取 + 登录防呆 | 覆盖 |
+`internal/boot/<svc>/z_frame.go` | 自定义线格式适配器（仅 `codec = "custom"`） | 覆盖 |
 `services/<svc>/handler/z_session.go` | `Session.Send` / `SendNoReply` | 覆盖 |
 `services/<svc>/handler/z_handler.go` | 统一注册表 `Handlers()` | 覆盖 |
 `services/<svc>/handler/<msg>.go` | 业务方法（一报文一文件，全部平铺） | 首次生成
 `services/<svc>/handler/on_*.go` | 生命周期钩子（一函数一文件） | 首次生成
 `services/<svc>/handler/internal/` | 自起子服务：sender.go + example/ | 首次生成 |
-`services/<svc>/store/store.go` | cache / db 封装 | 首次生成 |
+`services/<svc>/infra/{cache,db,fileproxy}.go` | 每个工具一个单例文件，声明才生成 | 覆盖 |
 `services/<svc>/api.go` | 对外契约 | 首次生成 |
 
 ## 六、运行时能力
 
 | 能力 | 入口 |
 |---|---|
+进程内嵌服务 | `boot.New` → `svc.Run(ctx)` → `svc.API` → `svc.Stop(ctx)` |
 单发 / 请求应答 | `Egress.Send` / `Egress.Call` |
-定向发送 | `handler.To(id)`（由 `Runtime.PeerConn` 注入） |
-可替换查找 | `handler.SetLookup(fn)` |
+定向发送 | `h.Session.Send/SendNoReply(ctx, clientID, ...)` |
+设备清单 | `h.Session.Devices()` / `h.Session.Online(id)`（服务端） |
+登录前置 | 声明 `bind` 的服务端自动开启：登录前只放行登录帧 |
 周期任务 | `Scheduler`（ticker 驱动，`SetInterval` / `SetEnabled` / 暂停恢复） |
 报文观测 | `Runtime.Subscribe(hook)`（返回取消函数）/ `ToObserve()` 的 `/api/events` |
 身份设置 | `Runtime.SetClientID` / `Runtime.ClientID` |
@@ -160,7 +171,7 @@ QoS 去重 | UDP/MQTT 重复投递需业务幂等 |
 
 - 一个服务只能选一个 `codec`（不能按路由选线格式）
 - `use` 只支持 1 层继承
-- `cmd16` 无关联号槽位：同一命令单在途，并发要用 `cmd32` / `envelope`
-- `store/store.go` 首次生成；改契约 `[cache]` 参数后需手动同步 `New()`
-- 登录 handler 内 `ctx.To(id)` 不可用（绑定发生在 handler 返回之后），立即回包用 `ctx.Conn`
+- `cmd16` 无关联号槽位：同一命令单在途，并发要用 `cmd32`
+- `infra/*.go` 每次覆盖生成，契约参数自动同步
+- 登录 handler 内按身份定向发送不可用（绑定发生在 handler 返回之后）：立即回包用 `ctx.Conn`
 - UDP 下单帧受 MTU 限制，大报文需业务分片

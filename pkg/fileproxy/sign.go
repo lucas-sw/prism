@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 )
@@ -116,7 +117,9 @@ func (s signer) signV1(req *http.Request) {
 
 	resource := "/"
 	if u := req.URL; u != nil {
-		resource += strings.TrimPrefix(u.Path, "/")
+		// 必须用转义后的路径：URL.Path 是解码结果，带空格或中文的 key
+		// 会签出一个与线上请求不一致的串，表现为 403 SignatureDoesNotMatch。
+		resource += strings.TrimPrefix(u.EscapedPath(), "/")
 		// 子资源参与签名（如 ?versionId=）
 		if q := subResources(u.Query()); q != "" {
 			resource += "?" + q
@@ -150,7 +153,11 @@ func (s signer) signV4(req *http.Request) {
 	payloadHash := sha256Hex(nil)
 	req.Header.Set("X-Amz-Date", amzDate)
 	req.Header.Set("X-Amz-Content-Sha256", payloadHash)
-	req.Header.Set("Host", req.URL.Host)
+	// Host 必须走 req.Host：Go 的 Transport 忽略 Header 里的 "Host"，
+	// 只设 Header 会让签名的 host 与实际发出的主机名不一致。
+	if req.Host == "" {
+		req.Host = req.URL.Host
+	}
 
 	canonicalURI := req.URL.EscapedPath()
 	if canonicalURI == "" {
@@ -194,15 +201,63 @@ func subResources(q url.Values) string {
 	return strings.Join(parts, "&")
 }
 
-// canonicalQueryString 返回 V4 规范查询串（按键排序）。
+// canonicalQueryString 返回 V4 规范查询串。
+//
+// 不能用 url.Values.Encode：它按 application/x-www-form-urlencoded 把空格写成
+// "+"，而 AWS/OSS 的规范查询串要求 RFC 3986 的 "%20"。签名字节差一个字符
+// 就是 403，且只会在「查询串里带空格」的文件上偶发，很难排查。
 func canonicalQueryString(q url.Values) string {
-	enc := url.Values{}
+	if len(q) == 0 {
+		return ""
+	}
+	type pair struct{ k, v string }
+	var pairs []pair
 	for k, vs := range q {
+		if len(vs) == 0 {
+			pairs = append(pairs, pair{awsURIEncode(k), ""})
+			continue
+		}
 		for _, v := range vs {
-			enc.Add(k, v)
+			pairs = append(pairs, pair{awsURIEncode(k), awsURIEncode(v)})
 		}
 	}
-	return enc.Encode()
+	sort.Slice(pairs, func(i, j int) bool {
+		if pairs[i].k != pairs[j].k {
+			return pairs[i].k < pairs[j].k
+		}
+		return pairs[i].v < pairs[j].v
+	})
+	var b strings.Builder
+	for i, p := range pairs {
+		if i > 0 {
+			b.WriteByte('&')
+		}
+		b.WriteString(p.k)
+		b.WriteByte('=')
+		b.WriteString(p.v)
+	}
+	return b.String()
+}
+
+// awsURIEncode 按 RFC 3986 编码：只保留 A-Z a-z 0-9 - _ . ~。
+//
+// 与 url.QueryEscape 的差别正是空格（%20 而非 +）与 '*' 的处理。
+func awsURIEncode(s string) string {
+	const hexDigits = "0123456789ABCDEF"
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z',
+			c >= '0' && c <= '9', c == '-', c == '_', c == '.', c == '~':
+			b.WriteByte(c)
+		default:
+			b.WriteByte('%')
+			b.WriteByte(hexDigits[c>>4])
+			b.WriteByte(hexDigits[c&0x0f])
+		}
+	}
+	return b.String()
 }
 
 // sha256Hex 返回 sha256 的十六进制串。
