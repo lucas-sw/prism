@@ -32,3 +32,6 @@ Thumbs.db
 
 # 生成的 sqlite 数据与 WAL
 data/
+
+# 本地构建产物
+dist/
