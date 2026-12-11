@@ -94,6 +94,11 @@ type Blueprint struct {
 	// 在线状态回调：框架只提供事件，不做持久化补传。
 	OnOnline  func(clientID string)
 	OnOffline func(clientID string)
+	// OnOfflineReason 是带原因的离线回调（eof / lease / kick / shutdown）。
+	OnOfflineReason func(clientID, reason string)
+	// Lease 是空闲租约：超过该时长没有收到任何入站帧就判定离线并关闭连接。
+	// 0 表示关闭（只依赖 TCP 断开）。
+	Lease time.Duration
 
 	// OnListen 在监听端真正开始 accept 之后回调，参数是实际地址（:0 时已解析）。
 	//
@@ -584,7 +589,52 @@ func (r *Runtime) Start(ctx context.Context) error {
 	}
 	// 进程重启后先扫一次：此时可能还没连上，业务可以只恢复本地状态。
 	_, _, _ = r.TryResumeJobs(ctx, "")
+	if r.bp.Lease > 0 {
+		go r.sweepLease(ctx, r.bp.Lease)
+	}
 	return nil
+}
+
+// sweepLease 周期性回收空闲超出租约的连接。
+func (r *Runtime) sweepLease(ctx context.Context, lease time.Duration) {
+	interval := lease / 3
+	if interval <= 0 {
+		interval = time.Second
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-r.done:
+			return
+		case now := <-t.C:
+			for _, p := range r.peers() {
+				idle := p.Idle()
+				if idle <= 0 || idle < lease {
+					continue
+				}
+				r.log.Warn("lease expired", "client_id", p.ClientID(), "idle", idle.String())
+				_ = p.CloseWithReason("lease")
+			}
+			_ = now
+		}
+	}
+}
+
+// peers 返回当前全部连接（服务端注册表 + 客户端单连接）。
+func (r *Runtime) peers() []*session.Peer {
+	var out []*session.Peer
+	if r.srv != nil {
+		out = append(out, r.reg.All()...)
+	}
+	r.mu.RLock()
+	if r.peer != nil {
+		out = append(out, r.peer)
+	}
+	r.mu.RUnlock()
+	return out
 }
 
 func (r *Runtime) onLogin(p *session.Peer, device string) {
@@ -622,11 +672,18 @@ func (r *Runtime) onLogin(p *session.Peer, device string) {
 func (r *Runtime) onDisconnect(p *session.Peer) {
 	r.sched.Pause() // 断线期间不触发周期任务
 	device := p.ClientID()
+	reason := p.Reason()
+	if reason == "" {
+		reason = "eof"
+	}
 	// 面板类订阅者需要立刻知道设备离线；核心只暴露事件，不持有面板状态。
 	r.feed.emitLeave(device)
-	r.log.Info("offline", "client_id", device)
+	r.log.Info("offline", "client_id", device, "reason", reason)
 	if device != "" && r.bp.OnOffline != nil {
 		r.bp.OnOffline(device)
+	}
+	if device != "" && r.bp.OnOfflineReason != nil {
+		r.bp.OnOfflineReason(device, reason)
 	}
 }
 

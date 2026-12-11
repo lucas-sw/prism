@@ -235,6 +235,9 @@ func (r *runGen) blueprint(varName string) {
 	if svc.Role == ir.RoleServer {
 		g.L("\t\tOnListen: func(string) { readyOnce.Do(func() { close(readyCh) }) },")
 	}
+	if svc.Lease > 0 {
+		g.L("\t\tLease: %s,", durLit(svc.Lease))
+	}
 	g.L("\t}")
 	g.L("\t// Setup 只做资源装配：每个工具各自一个单例文件，声明了才装配。")
 	g.L("\t%s.Setup = func(rt *%s.Runtime) (map[uint32]%s.Handler, error) {", varName, r.asm, r.inter)

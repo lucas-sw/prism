@@ -42,6 +42,8 @@ type Service struct {
 	Order int
 	// Timeout 是 Call 默认超时。
 	Timeout time.Duration
+	// Lease 是空闲租约：超过该时长没有入站帧就判定离线。0 表示关闭。
+	Lease time.Duration
 	// Proto 是协议文件的绝对路径。
 	Proto string
 	// ProtoDir 是协议文件所在目录（用于把自写 codec 的文件路径换成 Go 导入路径）。

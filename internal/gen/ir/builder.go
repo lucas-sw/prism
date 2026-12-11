@@ -128,6 +128,10 @@ func normalize(raw *RawService) (Service, error) {
 	if err != nil {
 		return Service{}, fmt.Errorf("[ir:endpoint] %s: timeout: %w", rel(raw.Source), err)
 	}
+	lease, err := parseDur(raw.Lease, 0)
+	if err != nil || lease < 0 {
+		return Service{}, fmt.Errorf("[ir:endpoint] %s: lease 必须是非负时长（如 90s）", rel(raw.Source))
+	}
 
 	codecName := raw.CodecName
 	if codecName == "" {
@@ -146,6 +150,7 @@ func normalize(raw *RawService) (Service, error) {
 		Addr:      addr,
 		Reconnect: reconnect,
 		Timeout:   timeout,
+		Lease:     lease,
 		Proto:     protoPath,
 		ProtoDir:  filepath.Dir(protoPath),
 		Codec:     CodecSpec{Type: codecName, Options: raw.CodecOpts, Custom: raw.CodecFile},

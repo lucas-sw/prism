@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	stdnet "net"
 
@@ -73,7 +74,9 @@ func keyOf(cmd uint32, seq string) waitKey { return waitKey{cmd: cmd, seq: seq} 
 // 出站与入站共用同一个 wire.Codec 实例：协议头布局、校验、加解密
 // 以及「按连接协商出来的密钥」都在 L2，本层不感知。
 type Peer struct {
-	conn stdnet.Conn
+	lastSeen atomic.Int64
+	reason   atomic.Value // string
+	conn     stdnet.Conn
 	// fio 提供「一帧」的读写作用域（TCP 流 / UDP 单包）。
 	fio   *pnet.FrameIO
 	codec wire.Codec
@@ -135,6 +138,39 @@ func (p *Peer) start(handlers map[uint32]HandlerFunc) {
 
 // Done 在连接关闭后关闭。
 func (p *Peer) Done() <-chan struct{} { return p.done }
+
+// Touch 记录一次入站活动（readLoop 每读到一帧调用）。
+func (p *Peer) Touch() { p.lastSeen.Store(time.Now().UnixNano()) }
+
+// Idle 返回距最近一次入站活动的时长；从未活动时返回 0。
+func (p *Peer) Idle() time.Duration {
+	ns := p.lastSeen.Load()
+	if ns == 0 {
+		return 0
+	}
+	return time.Since(time.Unix(0, ns))
+}
+
+// CloseWithReason 关闭连接并记录原因（eof / lease / kick / shutdown）。
+func (p *Peer) CloseWithReason(reason string) error {
+	p.reason.Store(reason)
+	return p.Close()
+}
+
+// setReasonIfEmpty 只在尚未记录原因时写入（主动关闭的原因优先）。
+func (p *Peer) setReasonIfEmpty(reason string) {
+	if p.reason.Load() == nil {
+		p.reason.Store(reason)
+	}
+}
+
+// Reason 返回关闭原因；未关闭时为空串。
+func (p *Peer) Reason() string {
+	if v := p.reason.Load(); v != nil {
+		return v.(string)
+	}
+	return ""
+}
 
 // Device 返回连接持有的设备身份（服务端由 Bind 写入，客户端由 Dial 注入）。
 func (p *Peer) ClientID() string {
@@ -202,6 +238,7 @@ func (p *Peer) readLoop() {
 	for {
 		r, err := p.fio.ReadScope()
 		if err != nil {
+			p.setReasonIfEmpty("eof")
 			_ = p.Close()
 			return
 		}
@@ -209,6 +246,7 @@ func (p *Peer) readLoop() {
 		if err != nil {
 			// 坏帧（CRC 不符等）只丢这一帧；IO 错误才关连接。
 			if !errors.Is(err, wire.ErrBadFrame) {
+				p.setReasonIfEmpty("eof")
 				_ = p.Close()
 				return
 			}
@@ -216,6 +254,7 @@ func (p *Peer) readLoop() {
 			continue
 		}
 
+		p.Touch() // 任何合法入站帧都续约
 		isResp := false
 		if f.IsResp != nil {
 			isResp = *f.IsResp

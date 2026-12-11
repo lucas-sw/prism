@@ -25,6 +25,7 @@ type RawService struct {
 	Dial      string
 	Reconnect string
 	Timeout   string
+	Lease     string
 	Order     int `toml:"order"`
 	Proto     string
 	CodecName string
@@ -145,6 +146,7 @@ type fileRaw struct {
 	Dial      string       `toml:"dial"`
 	Reconnect string       `toml:"reconnect"`
 	Timeout   string       `toml:"timeout"`
+	Lease     string       `toml:"lease"`
 	Order     int          `toml:"order"`
 	Proto     string       `toml:"proto"`
 	Codec     any          `toml:"codec"`
@@ -180,6 +182,7 @@ func ParseService(path string) (*RawService, error) {
 		Dial:      raw.Dial,
 		Reconnect: raw.Reconnect,
 		Timeout:   raw.Timeout,
+		Lease:     raw.Lease,
 		Order:     raw.Order,
 		Proto:     raw.Proto,
 		Cache:     raw.Cache,

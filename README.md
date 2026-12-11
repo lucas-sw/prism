@@ -155,6 +155,7 @@ kind   = "emit"                    # 只生成发送方法，业务按需推送
 `codec` | `cmd16` | `cmd16` / `cmd32`；私有帧格式用 `[codec] type="custom"` + `file` |
 `use` | — | 复用 `*.spec.toml`（仅 1 层） |
 `reconnect` / `timeout` | `2s` / `5s` | 重拨间隔 / 请求超时 |
+`lease` | `0`（关闭） | 空闲租约：超过该时长没有入站帧就判定离线 |
 `order` | 未指定 | 启动次序，越小越先；默认 server 先、client 后 |
 `cache` | 关闭 | 服务级缓存 |
 `fileproxy` | 关闭 | 文件代理（OSS 回源 / U 盘 / 缓存） |
