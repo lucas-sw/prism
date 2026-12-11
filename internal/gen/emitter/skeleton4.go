@@ -1323,9 +1323,9 @@ func emitReplyHelpers(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc) ([]b
 
 		g := goFile("handler")
 		pb := g.Use(ProtoPkgModule(p, svc.Proto))
-		g.L("// accept 构造成功应答（报文由调用方使用，这里只填结果）。")
-		g.L("func accept() *%s.Reply {", pb)
-		g.L("\treturn &%s.Reply{Result: %s.%s_resultAccepted}", pb, pb, enumName)
+		g.L("// accept 构造成功应答。")
+		g.L("func accept(reason string) *%s.Reply {", pb)
+		g.L("\treturn &%s.Reply{Result: %s.%s_resultAccepted, Reason: reason}", pb, pb, enumName)
 		g.L("}")
 		g.L("")
 		g.L("// reject 构造失败应答。")
