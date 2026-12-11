@@ -42,7 +42,7 @@ prism gen && go mod tidy && go run .
 | **可插拔线格式** | `cmd16` / `cmd32` 内置，私有协议用 `[codec] type="custom"` 注入 `wire.Codec` |
 | **两种传输** | `tcp://` 与 `udp://`，业务代码完全无感（UDP 一报文一帧，不加长度前缀） |
 | **五种处理器形态** | `handle` 收+回 / `notify` 只收 / `once` 一次 / `periodic` 周期 / `emit` 按需推送 |
-| **依赖挂在 handler 上** | `h.Session` / `h.SetTimer`；缓存与数据库走 `infra.Cache()` / `infra.DB()`（每个工具一个单例文件） |
+| **依赖挂在 handler 上** | `h.Session` / `h.SetTimer`；缓存走 `cache.Set/Get`，数据库走 `db.DB()`，代理走 `fileproxy.Proxy()` |
 | **一报文一文件** | 每条路由一个文件，文件名 = 方法名，全部平铺在 `handler/` |
 | **`z_` 前缀 = 不要改** | `z_handler` / `z_tasks` / `z_session` 每次覆盖；`z_timer` 首次生成后归你 |
 | **public 暴露能力** | 入站路由暴露处理能力、`emit` 路由暴露发送能力，其他模块经 `app.<Svc>` 调用 |
@@ -197,10 +197,13 @@ internal/                      生成物，一般不用看
 
 services/<service>/            手写为主
 ├── api.go                     对外门面（有 public 路由时生成）
-├── infra/                     框架中间件：一个工具一个单例文件
-│   ├── cache.go               声明 [cache] 才有：infra.Cache()
-│   ├── db.go                  声明 [db] 或 *.sql 才有：infra.DB()
-│   └── fileproxy.go           声明 [fileproxy] 才有：infra.FileProxy()
+├── cache/                     声明 [cache] 才有
+│   ├── cache.go               单例 + 泛型 Set/Get/GetOrSet（覆盖）
+│   ├── key.go                 缓存键（首次生成，归你）
+│   └── cmodel.go              缓存类型与 TTL（首次生成，归你）
+├── fileproxy/                 声明 [fileproxy] 才有
+│   └── fileproxy.go           代理单例（覆盖）
+├── db/                        *.sql → struct + Create/Get/Modify/Remove，含 db.go 连接单例
 ├── db/                        *.sql → struct + Create/Get/Modify/Remove（生成）
 │   └── migrations/            SQLite 建表 DDL（生成）
 └── handler/
@@ -307,10 +310,10 @@ ans, err := app.Dcps.ChargingStatePull(ctx, &pb.ChargingStatePullReq{})
 
 ```go
 func (h *Handler) Report(ctx context.Context, req *pb.ReportReq) (*pb.ReportAns, error) {
-    // 缓存（契约未启用 [cache] 时为 nil）
-    v, _ := infra.Cache().GetString("lot:" + req.GetClientId())
+    // 缓存
+    v, _ := cache.Get[string]("lot:" + req.GetClientId())
     // 数据库（契约有 *.sql 或 [cache] 时可用）
-    _, _ = infra.DB().ExecContext(ctx,
+    _, _ = db.DB().ExecContext(ctx,
         "INSERT INTO samples (client_id) VALUES (?)", req.GetClientId())
     // 请求-应答 / 单向
     var ack pb.PushAns
@@ -324,7 +327,7 @@ func (h *Handler) Report(ctx context.Context, req *pb.ReportReq) (*pb.ReportAns,
 }
 ```
 
-`infra` 目录是**一个工具一个文件**：声明了 `[cache]` 才有 `infra.Cache()`，声明了 `[db]` 才有 `infra.DB()`，声明了 `[fileproxy]` 才有 `infra.FileProxy()`。没声明就不生成文件，用错在编译期报错。
+每个工具一个包：声明了 `[cache]` 才有 `cache.Set/Get`，声明了 `[db]` 才有 `db.DB()`，声明了 `[fileproxy]` 才有 `fileproxy.Proxy()`。没声明就不生成，用错在编译期报错。
 
 ## `*.sql` → model
 
@@ -362,7 +365,7 @@ list, total, _ := db.QueryOta().
 _ = got.Remove()
 ```
 
-方法不传 `db`：内部用 `infra.DB()`。建表 DDL 由 `db/migrations` 包内嵌，
+方法不传 `db`：内部用 `DB()`（同包）。建表 DDL 由 `db/migrations` 包内嵌，
 启动时 `db.Migrate` 执行（MySQL 结构自动转写为 SQLite）。
 
 ## `[fileproxy]`：文件代理

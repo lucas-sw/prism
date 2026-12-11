@@ -39,7 +39,9 @@ demo/
 ├── services/<service>/        ★ 你维护：业务实现
 │   ├── api.go                 public 路由生成；否则手写对外门面
 │   ├── handler/z_session.go     出站会话 Send / SendNoReply（生成，覆盖）
-│   ├── infra/{cache,db,fileproxy}.go  框架中间件单例（声明才生成）
+│   ├── cache/{cache,key,cmodel}.go     缓存单例 + 业务键/类型
+│   ├── fileproxy/fileproxy.go          代理单例
+│   ├── db/db.go                        数据库单例
 │   ├── db/                    *.sql → struct + CRUD（生成）
 │   └── handler/
 │       ├── handler.go         结构体 + New + Outbound（首次生成）
@@ -179,7 +181,7 @@ common.Log.Info("...")            // 进程级日志
 app.EchoServer.Version()       // public 路由生成的接口
 ```
 
-缓存与数据库是**服务级**资源，走各自服务的 `infra.Cache()` / `infra.DB()`，不在门面里。
+缓存与数据库是**服务级**资源，走各自服务的 `cache.Set/Get` 与 `db.DB()`，不在门面里。
 
 `app/service` 只声明纯接口，永不 import `services/*`，因此不存在循环依赖。
 
@@ -250,7 +252,7 @@ func (h *Handler) Kick(ctx context.Context, req *pb.KickReq) (*pb.KickAns, error
 | 单向 | `h.Session.SendNoReply(ctx, cmd, req)` |
 | 定向（服务端） | `h.Session.Send(ctx, clientID, cmd, req, ans)` |
 | 改周期 | `h.SetTimer(TaskPing, 10*time.Second)`（≤0 恢复 `Timer` 默认值） |
-| 缓存 / 数据库 | `infra.Cache()` / `infra.DB()`（未启用时返回 nil） |
+| 缓存 / 数据库 | `cache.Set/Get` / `db.DB()`（未启用时编译不过） |
 
 应答就是 `Send` 的返回值，没有额外回调。
 

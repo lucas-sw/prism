@@ -14,7 +14,7 @@ import (
 //
 //	app/common, app/service        用户可见
 //	internal/boot, internal/pb     生成物（z_ 前缀）
-//	services/<svc>/infra           一个工具一个单例文件（声明才生成）
+//	services/<svc>/cache|fileproxy|db  每个工具一个包（声明才生成）
 //	services/<svc>/db              *.sql → 表结构 + CRUD
 //
 // 任何一次路径调整都必须先改这里，避免「文档说一套、生成另一套」。
@@ -92,13 +92,15 @@ func TestZGeneratedLayout(t *testing.T) {
 		}
 	}
 
-	// services/<svc>：infra 一个工具一个文件 + db 表结构
+	// services/<svc>：每个工具一个包 + db 表结构
 	infra := map[string][]string{
-		"services/echo_server/infra/cache.go":              {"package infra", "func InitCache", "func Cache()", "func CloseCache"},
-		"services/echo_server/infra/db.go":                 {"package infra", "func InitDB", "func DB()", "func CloseDB"},
-		"services/echo_server/infra/fileproxy.go":          {"package infra", "func SetFileProxy", "func FileProxy()"},
+		"services/echo_server/cache/cache.go":              {"package cache", "func Init(", "func Set[", "func Get[", "func GetOrSet["},
+		"services/echo_server/cache/key.go":                {"package cache", "func ExampleKey"},
+		"services/echo_server/cache/cmodel.go":             {"package cache", "type Example struct"},
+		"services/echo_server/db/db.go":                    {"package db", "func Init(", "func DB()", "func Close()"},
 		"services/echo_server/db/ota.go":                   {"package db", "type Ota struct"},
 		"services/echo_server/db/migrations/migrations.go": {"package migrations"},
+		"services/echo_server/fileproxy/fileproxy.go":      {"package fileproxy", "func Init(", "func Proxy()"},
 	}
 	for path, wants := range infra {
 		src, ok := files[path]
@@ -122,7 +124,7 @@ func TestZGeneratedLayout(t *testing.T) {
 
 	// 装配：infra 三个工具各自初始化，且没有旧的 store.Init
 	run := files["internal/boot/echo_server/z_run.go"]
-	for _, want := range []string{"infra.InitCache", "infra.InitDB", "infra.SetFileProxy", "wire.Cmd16"} {
+	for _, want := range []string{"cache.Init(", "db.Init(", "fileproxy.Init(fp)", "wire.Cmd16"} {
 		if !strings.Contains(run, want) {
 			t.Fatalf("z_run.go 缺少 %q", want)
 		}

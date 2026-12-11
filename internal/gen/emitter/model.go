@@ -13,7 +13,7 @@ import (
 //
 // 方法风格对齐 warn/internal/model：Create / Get / Modify / Remove，
 // 外加 Query<Type>() 构建列表查询。db 不传参——model 直接用
-// infra.DB()（装配层 Init 一次；未启用 DB 时不会生成该文件）。
+// DB()（装配层 Init 一次；未启用 DB 时不会生成该文件）。
 //
 // 只依赖 pkg/db，不引入 gorm。
 
@@ -79,7 +79,6 @@ func emitModelFile(p *ir.Project, svc ir.Service, t sqlmodel.Table) ([]byte, err
 	g := goFileUser("db")
 
 	typ := modelType(t.Name)
-	infraPkg := g.Use(svc.Pkg(p.Module) + "/infra")
 	dbPkg := g.Use("github.com/lucas-sw/prism/pkg/db")
 	g.Use("context")
 	g.Use("fmt")
@@ -123,9 +122,9 @@ func emitModelFile(p *ir.Project, svc ir.Service, t sqlmodel.Table) ([]byte, err
 	}
 	g.L("\tq := fmt.Sprintf(\"INSERT INTO "+t.Name+" (%%s) VALUES (%%s)\", strings.Join(names, %q), strings.Join(marks, %q))", ", ", ", ")
 	if pk != "" && hasAutoInc(t) {
-		g.L("\tres, err := %s.DB().ExecContext(context.Background(), q, args...)", infraPkg)
+		g.L("\tres, err := DB().ExecContext(context.Background(), q, args...)")
 	} else {
-		g.L("\t_, err := %s.DB().ExecContext(context.Background(), q, args...)", infraPkg)
+		g.L("\t_, err := DB().ExecContext(context.Background(), q, args...)")
 	}
 	if pk != "" && hasAutoInc(t) {
 		g.L("\tif err == nil {")
@@ -146,7 +145,7 @@ func emitModelFile(p *ir.Project, svc ir.Service, t sqlmodel.Table) ([]byte, err
 	} else {
 		g.L("\tq := fmt.Sprintf(\"SELECT %%s FROM %%s WHERE %%s = ?\", %q, %q, %q)", selectCols(t), t.Name, pk)
 		g.L("\tout := &%s{}", typ)
-		g.L("\terr := %s.DB().QueryRowContext(context.Background(), q, row.%s).Scan(%s)", infraPkg, pkField, scanArgs(t, "out"))
+		g.L("\terr := DB().QueryRowContext(context.Background(), q, row.%s).Scan(%s)", pkField, scanArgs(t, "out"))
 		g.L("\tif err == sql.ErrNoRows {")
 		g.L("\t\treturn nil, nil")
 		g.L("\t}")
@@ -176,7 +175,7 @@ func emitModelFile(p *ir.Project, svc ir.Service, t sqlmodel.Table) ([]byte, err
 		g.L("\tsort.Strings(sets)")
 		g.L("\tqs := fmt.Sprintf(\"UPDATE "+t.Name+" SET %%s WHERE "+pk+" = ?\", strings.Join(sets, %q))", ", ")
 		g.L("\targs = append(args, row.%s)", pkField)
-		g.L("\t_, err := %s.DB().ExecContext(context.Background(), qs, args...)", infraPkg)
+		g.L("\t_, err := DB().ExecContext(context.Background(), qs, args...)")
 		g.L("\treturn err")
 	}
 	g.L("}")
@@ -191,8 +190,8 @@ func emitModelFile(p *ir.Project, svc ir.Service, t sqlmodel.Table) ([]byte, err
 		g.L("\tif row.%s == %s {", pkField, zeroOf(pkType))
 		g.L("\t\treturn nil")
 		g.L("\t}")
-		g.L("\t_, err := %s.DB().ExecContext(context.Background(), %q, row.%s)",
-			infraPkg, "DELETE FROM "+t.Name+" WHERE "+pk+" = ?", pkField)
+		g.L("\t_, err := DB().ExecContext(context.Background(), %q, row.%s)",
+			"DELETE FROM "+t.Name+" WHERE "+pk+" = ?", pkField)
 		g.L("\treturn err")
 	}
 	g.L("}")
@@ -329,7 +328,6 @@ func zeroOf(goType string) string {
 func emitQueryFile(p *ir.Project, svc ir.Service, tables []sqlmodel.Table) ([]byte, error) {
 	g := goFile("db")
 	dbPkg := g.Use("github.com/lucas-sw/prism/pkg/db")
-	infraPkg := g.Use(svc.Pkg(p.Module) + "/infra")
 	g.Use("context")
 	g.Use("database/sql")
 
@@ -338,7 +336,7 @@ func emitQueryFile(p *ir.Project, svc ir.Service, tables []sqlmodel.Table) ([]by
 	g.L("// 每个表一个文件，方法：Create / Get / Modify / Remove，")
 	g.L("// 列表查询用 Query<Type>() 构建。")
 	g.L("//")
-	g.L("// db 不传参：直接用 infra.DB()（装配层 Init 一次）。")
+	g.L("// db 不传参：直接用 DB()（装配层 Init 一次）。")
 	g.L("")
 	g.L("// Tables 返回本服务管理的全部表名。")
 	g.L("func Tables() []string {")
@@ -356,7 +354,7 @@ func emitQueryFile(p *ir.Project, svc ir.Service, tables []sqlmodel.Table) ([]by
 	g.L("")
 	g.L("// FindQuery 执行查询并把每行交给 scan。")
 	g.L("func FindQuery[T any](q *%s.Query, scan func(*sql.Rows) (*T, error)) ([]*T, int64, error) {", dbPkg)
-	g.L("\tctx := %s.WithContext(context.Background(), %s.DB())", dbPkg, infraPkg)
+	g.L("\tctx := %s.WithContext(context.Background(), DB())", dbPkg)
 	g.L("\treturn %s.FindContext(ctx, q, scan)", dbPkg)
 	g.L("}")
 	return g.Bytes()

@@ -461,7 +461,7 @@ import (
 	"sync"
 
 	"example.com/c2cfa/app/service"
-	"example.com/c2cfa/services/echo_client/infra"
+	"example.com/c2cfa/services/echo_client/cache"
 )
 
 // API 是服务对外门面。
@@ -480,8 +480,8 @@ func (a *API) Smoke() string {
 	app.EchoServer.Notify("dev-1")
 	v := app.EchoServer.Version()
 
-	// store 是单例：装配层在 Setup 里 Init，这里已可用。
-	if infra.Cache() == nil {
+	// cache 是单例：装配层在 Setup 里 Init，这里已可用。
+	if cache.Store() == nil {
 		return v + "-nocache"
 	}
 
@@ -490,10 +490,7 @@ func (a *API) Smoke() string {
 		wg.Add(1)
 		go func(n int) {
 			defer wg.Done()
-			key := fmt.Sprintf("k%d", n)
-			if c := infra.Cache(); c != nil {
-				c.SetString(key, "v")
-			}
+			cache.Set(fmt.Sprintf("k%d", n), "v")
 		}(i)
 	}
 	wg.Wait()

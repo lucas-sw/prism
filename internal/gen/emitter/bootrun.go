@@ -26,7 +26,9 @@ type runGen struct {
 	svc ir.Service
 
 	svcPkg   string
-	infraPkg string
+	cachePkg string
+	dbPkg    string
+	fpPkg    string
 	asm      string
 	inter    string
 	pnet     string
@@ -57,10 +59,15 @@ func (e BootEmitter) emitRunFile(p *ir.Project, svc ir.Service) ([]byte, error) 
 		public:         serviceHasPublic(p, svc.Name),
 		serverWaitBind: svc.Role == ir.RoleServer && svc.HasBind(),
 	}
-	// store 目录只在真的声明了 cache/db/fileproxy 时才存在；
-	// 没声明就不 import，否则生成工程会指向一个不存在的包。
-	if svc.Cache.Enabled || svc.DB.Enabled || len(p.SQL[svc.Name]) > 0 || svc.FileProxy.Enabled {
-		r.infraPkg = g.Use(p.Module + "/services/" + svc.Name + "/infra")
+	// 每个工具一个包：声明了才 import。
+	if svc.Cache.Enabled {
+		r.cachePkg = g.Use(p.Module + "/services/" + svc.Name + "/cache")
+	}
+	if svc.DB.Enabled || len(p.SQL[svc.Name]) > 0 {
+		r.dbPkg = g.Use(p.Module + "/services/" + svc.Name + "/db")
+	}
+	if svc.FileProxy.Enabled {
+		r.fpPkg = g.Use(p.Module + "/services/" + svc.Name + "/fileproxy")
 	}
 	g.Use("context")
 	g.Use("fmt")
@@ -242,21 +249,21 @@ func (r *runGen) blueprint(varName string) {
 	g.L("\t// Setup 只做资源装配：每个工具各自一个单例文件，声明了才装配。")
 	g.L("\t%s.Setup = func(rt *%s.Runtime) (map[uint32]%s.Handler, error) {", varName, r.asm, r.inter)
 	if svc.Cache.Enabled {
-		g.L("\t\t%s.InitCache(%s.CacheConfig{", r.infraPkg, r.infraPkg)
+		g.L("\t\t%s.Init(%s.Config{", r.cachePkg, r.cachePkg)
 		if svc.Cache.Shards > 0 {
 			g.L("\t\t\tShards: %d,", svc.Cache.Shards)
 		}
 		if svc.Cache.TTL > 0 {
-			g.L("\t\t\tTTLSeconds: %d,", int64(svc.Cache.TTL.Seconds()))
+			g.L("\t\t\tTTL: %s,", durLit(svc.Cache.TTL))
 		}
 		if svc.Cache.MaxEntries > 0 {
 			g.L("\t\t\tMaxEntries: %d,", svc.Cache.MaxEntries)
 		}
 		g.L("\t\t})")
-		g.L("\t\trt.OnClose(%s.CloseCache)", r.infraPkg)
+		g.L("\t\trt.OnClose(%s.Close)", r.cachePkg)
 	}
 	if svc.DB.Enabled || len(r.p.SQL[svc.Name]) > 0 {
-		g.L("\t\tif err := %s.InitDB(%s.DBConfig{", r.infraPkg, r.infraPkg)
+		g.L("\t\tif err := %s.Init(%s.Config{", r.dbPkg, r.dbPkg)
 		g.L("\t\t\tDSN: %s,", quote(dbDSN(svc)))
 		if len(r.p.SQL[svc.Name]) > 0 {
 			g.L("\t\t\tMigrate: true,")
@@ -264,7 +271,7 @@ func (r *runGen) blueprint(varName string) {
 		g.L("\t\t}); err != nil {")
 		g.L("\t\t\treturn nil, fmt.Errorf(%s, err)", quote("init db "+svc.Name+": %w"))
 		g.L("\t\t}")
-		g.L("\t\trt.OnClose(%s.CloseDB)", r.infraPkg)
+		g.L("\t\trt.OnClose(%s.Close)", r.dbPkg)
 	}
 	if fp := svc.FileProxy; fp.Enabled {
 		r.fileProxy()
@@ -315,7 +322,7 @@ func (r *runGen) fileProxy() {
 	g.L("\t\t}")
 	g.L("\t\trt.OnClose(func() error { return fp.Close() })")
 	g.L("\t\t// 注入 infra：业务用 infra.FileProxy().OSSURL(...) 拼下载地址下发。")
-	g.L("\t\t%s.SetFileProxy(fp)", r.infraPkg)
+	g.L("\t\t%s.Init(fp)", r.fpPkg)
 	g.L("\t\tlogger.Info(\"fileproxy\", \"addr\", fp.Addr(), \"base\", fp.BaseURL())")
 	g.L("")
 }

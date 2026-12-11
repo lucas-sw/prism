@@ -62,7 +62,7 @@ func apiPolicy(svc ir.Service) Policy {
 func (e SkeletonEmitter) emitServiceTree(p *ir.Project, svc ir.Service) ([]Artifact, error) {
 	dir := "services/" + svc.Name
 
-	infra, err := e.emitInfraPkg(p, svc)
+	infra, err := e.emitToolsPkgs(p, svc)
 	if err != nil {
 		return nil, err
 	}

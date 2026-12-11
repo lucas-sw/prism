@@ -38,28 +38,28 @@ func TestFileProxyStoreAccessor(t *testing.T) {
 	p, _ := fileproxyProject(t)
 	files := emit(t, emitter.SkeletonEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
 
-	fpFile := files["services/echo_server/infra/fileproxy.go"]
+	fpFile := files["services/echo_server/fileproxy/fileproxy.go"]
 	if fpFile == "" {
-		t.Fatal("缺少 infra/fileproxy.go")
+		t.Fatal("缺少 fileproxy/fileproxy.go")
 	}
 	assertParses(t, "fileproxy.go", fpFile)
 	for _, want := range []string{
 		"github.com/lucas-sw/prism/pkg/httpproxy",
-		"func FileProxy() *httpproxy.Proxy",
-		"func SetFileProxy(fp *httpproxy.Proxy)",
+		"func Proxy() *httpproxy.Proxy",
+		"func Init(p *httpproxy.Proxy)",
 	} {
 		if !strings.Contains(fpFile, want) {
-			t.Fatalf("infra/fileproxy.go 缺少 %q\n%s", want, fpFile)
+			t.Fatalf("fileproxy/fileproxy.go 缺少 %q\n%s", want, fpFile)
 		}
 	}
 
 	boot := emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
 	run := boot["internal/boot/echo_server/z_run.go"]
-	if !strings.Contains(run, "infra.SetFileProxy(fp)") {
-		t.Fatalf("run.go 必须把代理注入 infra：\n%s", run)
+	if !strings.Contains(run, "fileproxy.Init(fp)") {
+		t.Fatalf("run.go 必须把代理注入 fileproxy：\n%s", run)
 	}
 	// 注入必须发生在 Start 成功之后，否则拿到的是 nil。
-	if strings.Index(run, "httpproxy.Start") > strings.Index(run, "infra.SetFileProxy(fp)") {
+	if strings.Index(run, "httpproxy.Start") > strings.Index(run, "fileproxy.Init(fp)") {
 		t.Fatal("SetFileProxy 必须在 httpproxy.Start 之后")
 	}
 
@@ -74,7 +74,7 @@ func TestFileProxyStoreAccessor(t *testing.T) {
 // TestStoreFilesOnlyWhenDeclared：工具没声明就不生成对应文件。
 //
 // 这与「一个工具一个单例文件」配套：不声明 [fileproxy] 的工程里
-// 没有 infra/fileproxy.go，业务写 store.FileProxy() 会在编译期报错，
+// 没有 fileproxy/fileproxy.go，业务写 fileproxy.Proxy() 会在编译期报错，
 // 而不是运行期拿到 nil。
 func TestStoreFilesOnlyWhenDeclared(t *testing.T) {
 	s := svc(ir.RoleServer, "cmd16")
@@ -83,7 +83,7 @@ func TestStoreFilesOnlyWhenDeclared(t *testing.T) {
 
 	files := emit(t, emitter.SkeletonEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
 	for path := range files {
-		if strings.Contains(path, "/infra/") {
+		if strings.Contains(path, "/infra/") || strings.Contains(path, "/cache/") || strings.Contains(path, "/fileproxy/") {
 			t.Fatalf("未声明任何工具时不应生成 store 文件：%s", path)
 		}
 	}

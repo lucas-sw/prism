@@ -14,7 +14,7 @@
 ```text
                     ┌──────────────────────────────────────────────┐
    L7  业务         │ services/<svc>/handler/<file>.go             │  手写
-                    │        api.go   infra/   handler/z_session.go  │
+                    │        api.go   cache/   handler/z_session.go  │
                     └───────────────┬──────────────────────────────┘
                                     │ 只依赖生成物与运行时
                     ┌───────────────▼──────────────────────────────┐
@@ -81,7 +81,7 @@ name interval                                                                   
 ## 三、五种处理器形态
 
 形态由「方向」×「kind」决定；所有业务方法的第一个参数都是标准 `context.Context`，
-会话能力在 `Handler` 上（`h.Session` / `h.SetTimer`），缓存与数据库走 `infra.Cache()` / `infra.DB()`。
+会话能力在 `Handler` 上（`h.Session` / `h.SetTimer`），缓存走 `cache.Set/Get`，数据库走 `db.DB()`。
 
 | 形态 | 何时产生 | 业务方法 | 谁驱动 |
 |---|---|---|---|
@@ -130,7 +130,9 @@ name interval                                                                   
 `services/<svc>/handler/<msg>.go` | 业务方法（一报文一文件，全部平铺） | 首次生成
 `services/<svc>/handler/on_*.go` | 生命周期钩子（一函数一文件） | 首次生成
 `services/<svc>/handler/internal/` | 自起子服务：sender.go + example/ | 首次生成 |
-`services/<svc>/infra/{cache,db,fileproxy}.go` | 每个工具一个单例文件，声明才生成 | 覆盖 |
+`services/<svc>/cache/{cache,key,cmodel}.go` | 缓存单例 + 业务键/类型 | 覆盖 / 首建 |
+`services/<svc>/fileproxy/fileproxy.go` | 代理单例 | 覆盖 |
+`services/<svc>/db/db.go` | 数据库单例 | 覆盖 |
 `services/<svc>/api.go` | 对外契约 | 首次生成 |
 
 ## 六、运行时能力
@@ -175,6 +177,6 @@ QoS 去重 | UDP/MQTT 重复投递需业务幂等 |
 - 一个服务只能选一个 `codec`（不能按路由选线格式）
 - `use` 只支持 1 层继承
 - `cmd16` 无关联号槽位：同一命令单在途，并发要用 `cmd32`
-- `infra/*.go` 每次覆盖生成，契约参数自动同步
+- `cache.go` / `fileproxy.go` / `db.go` 每次覆盖生成，契约参数自动同步
 - 登录 handler 内按身份定向发送不可用（绑定发生在 handler 返回之后）：立即回包用 `ctx.Conn`
 - UDP 下单帧受 MTU 限制，大报文需业务分片

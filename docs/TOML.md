@@ -76,7 +76,7 @@ file = "dcps.go"         # 自定义线格式实现（见 6c 节）
 | `ttl` | duration | `0`（不过期） | 默认过期时间 |
 | `max_entries` | int | `0`（不限） | 单实例条目上限 |
 
-只生成**装配**：`services/<name>/infra/cache.go` 里的 `InitCache` 与 `Cache()`。
+只生成**装配**：`services/<name>/cache/cache.go` 里的 `Init` 与泛型 `Set/Get/GetOrSet`。
 键怎么命名、何时失效、穿透怎么办，全是业务代码的事。
 
 ## 4. `[db]`：服务级 SQLite 数据层
@@ -107,7 +107,7 @@ list, total, _ := model.QueryOtaTask().
     Find()
 ```
 
-- 方法不传 `db`：直接用 `infra.DB()`（装配层 Init 一次）。
+- 方法不传 `db`：直接用 `DB()`（同包，装配层 Init 一次）。
 - 建表：`pkg/db.Migrate` 执行由 MySQL 结构转写的 SQLite DDL。
 - 不引入 gorm，底层是 `pkg/db` 的轻量 `Query` 构造器。
 
@@ -239,14 +239,14 @@ list, total, _ := model.QueryOtaTask().
 | 本地任务 | `[[task]]` | `(ctx) error` + `Timer(task)` | 同上 |
 
 所有业务方法的第一个参数都是标准 `context.Context`；会话能力在 `h.Session` 上，
-缓存与数据库走 `infra.Cache()` / `infra.DB()`（每个工具一个单例文件）：
+缓存走 `cache.Set/Get`，数据库走 `db.DB()`（每个工具一个包）：
 
 ```go
 h.Session.Send(ctx, cmd, req, ans)         // 请求-应答
 h.Session.SendNoReply(ctx, cmd, req)       // 单向
 h.Session.Send(ctx, id, cmd, req, ans)     // 服务端定向（第一个参数是 clientID）
-infra.Cache()                      // 缓存；未启用 [cache] 时返回 nil
-infra.DB()                         // 数据库；未配置 DSN 时返回 nil
+cache.Set/Get                      // 缓存；未启用 [cache] 时编译不过
+db.DB()                            // 数据库；未配置 DSN 时返回 nil
 h.SetTimer(TaskPing, 10*time.Second)       // 运行期改周期，≤0 恢复 Timer 默认值
 ```
 
@@ -305,14 +305,14 @@ GET /oss/<path>     回源 OSS（带本地缓存与 singleflight 去重）
 
 **① 契约开启**（见上面的 `[fileproxy]` 示例），`prism gen` 后会随服务一起启动，无需业务代码。
 
-**② 业务里下发下载地址**：与 `infra.Cache()` 完全同款——契约声明了
+**② 业务里下发下载地址**：与 cache 完全同款——契约声明了
 `[fileproxy]` 就自动装配好，业务直接取单例；未声明时访问器照样存在、返回 nil
 （改契约开关不会让工程编译不过）。设备拿到的必须是**它自己能连**的地址，
 所以用 `OSSURL` / `USBURL` 拼，而不是手写字符串：
 
 ```go
 func (h *Handler) CheckOTA(ctx context.Context, req *pb.CheckOTAReq) (*pb.CheckOTAAns, error) {
-    fp := infra.FileProxy()
+    fp := fileproxy.Proxy()
     if fp == nil {
         return nil, errors.New("契约未启用 [fileproxy]") // 与 Cache() 一样，未启用时为 nil
     }
