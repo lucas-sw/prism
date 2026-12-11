@@ -5,7 +5,13 @@
 
 ## [Unreleased]
 
-### BREAKING：`prism gen` 更名为 `prism generate`
+### CLI：生成命令仍用 `prism gen`
+
+- 生成器包内部路径保持 `internal/generate`；
+- CLI 只暴露 `prism gen`，不再提供 `prism generate`；
+- init 输出固定为两步：`cd <dir> && prism gen`、`go mod tidy && go run .`。
+
+### 历史：生成器包 `gen` → `generate`
 
 - CLI 子命令 `gen` 改为 `generate`；
 - 生成器包 `internal/gen` 改为 `internal/generate`；

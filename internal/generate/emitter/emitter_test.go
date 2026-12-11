@@ -418,7 +418,7 @@ func TestProjectReadme(t *testing.T) {
 		t.Fatal("首屏不应堆砌分层说明或完整目录树")
 	}
 	// 必须点到「改哪里」与业务示例。
-	for _, want := range []string{"services/echo_server/handler/", "prism generate", "go run ."} {
+	for _, want := range []string{"services/echo_server/handler/", "prism gen", "go run ."} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("README 缺少 %q", want)
 		}

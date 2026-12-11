@@ -23,7 +23,7 @@ make cli && export PATH="$PWD/.bin:$PATH"
 
 prism init demo && cd demo
 go mod edit -replace github.com/lucas-sw/prism=$PRISM_REPO   # 未发版时指向本地
-prism generate && go mod tidy && go run .
+prism gen && go mod tidy && go run .
 ```
 
 **应该看到**双端在同一进程内跑通：
@@ -329,7 +329,7 @@ func (h *Handler) Report(ctx context.Context, req *pb.ReportReq) (*pb.ReportAns,
 
 ## `*.sql` → model
 
-把 `CREATE TABLE` 放在**契约同目录**，`prism generate` 生成 `services/<svc>/db/`：
+把 `CREATE TABLE` 放在**契约同目录**，`prism gen` 生成 `services/<svc>/db/`：
 
 ```sql
 CREATE TABLE `ota` (
@@ -453,7 +453,7 @@ QoS 去重 | UDP/MQTT 的重复投递需业务幂等 |
 
 ```bash
 prism init [dir] [-m <module>]   # 初始化可运行工程
-prism generate                        # 生成 app/，补 services/ 骨架与 model
+prism gen                        # 生成 app/，补 services/ 骨架与 model
 prism check                      # 契约校验 + 领域隔离红线
 prism tree                       # 查看分组 / 服务 / 文件归属
 prism doctor [-install]          # 工具链自检与安装

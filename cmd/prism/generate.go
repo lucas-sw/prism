@@ -7,7 +7,7 @@ import (
 	"github.com/lucas-sw/prism/internal/generate"
 )
 
-// cmdGenerate 实现 prism generate：proto/ → app/ + 缺失的 services/ 骨架。
+// cmdGenerate 实现 prism gen：proto/ → app/ + 缺失的 services/ 骨架。
 func cmdGenerate(args []string) int {
 	for _, a := range args {
 		switch a {
@@ -24,7 +24,7 @@ func cmdGenerate(args []string) int {
 		return 1
 	}
 	if err := generate.Run(root); err != nil {
-		fmt.Fprintln(os.Stderr, "✗ generate 失败:", err)
+		fmt.Fprintln(os.Stderr, "✗ gen 失败:", err)
 		return 1
 	}
 	return 0

@@ -39,7 +39,7 @@ prism doctor
 
 ```bash
 prism init demo
-cd demo && prism generate
+cd demo && prism gen
 go mod tidy && go run .
 ```
 
@@ -67,7 +67,7 @@ demo/
 
 - 写业务：`services/<svc>/handler/<msg>.go`
 - 改契约：`proto/<group>/*.toml`
-- 重生成：`prism generate`
+- 重生成：`prism gen`
 - 检查红线：`prism check`
 
 ---
@@ -119,7 +119,7 @@ proto  = "echo.proto"
 codec  = "cmd16"
 ```
 
-`prism generate` 读它，生成：
+`prism gen` 读它，生成：
 
 - 服务装配；
 - 编解码；
@@ -218,7 +218,7 @@ TOML 和 proto 是事实来源，生成物可以随时删掉：
 
 ```bash
 rm -rf internal app
-prism generate
+prism gen
 ```
 
 业务文件不动，胶水重新生成。
@@ -346,7 +346,7 @@ cache_dir = "/tools/repos"
 
 ## 3.6 错误会尽早暴露
 
-这些情况在 `prism generate` / `prism check` 阶段报错：
+这些情况在 `prism gen` / `prism check` 阶段报错：
 
 ```text
 listen 与 dial 同时存在

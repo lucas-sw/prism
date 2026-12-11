@@ -27,7 +27,7 @@ func customFrameTemplate(p *ir.Project, svc ir.Service) (Artifact, bool) {
 	g.L("// Package %s 是业务自写的线格式实现（契约 codec = \"custom\"）。", pkg)
 	g.L("//")
 	g.L("// 生成器只调用 WireCodec；帧格式完全由本文件决定。")
-	g.L("// prism generate 不会覆盖本文件。")
+	g.L("// prism gen 不会覆盖本文件。")
 	g.L("//")
 	g.L("// 下面是「魔数 + 长度 + 命令号 + 载荷 + CRC32」的示例布局")
 	g.L("// （与 DCPS 帧一致）；换成别的协议只改这两个方法。")

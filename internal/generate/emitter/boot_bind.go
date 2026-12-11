@@ -66,7 +66,7 @@ func emitInstallLoginBind(p *ir.Project, g *codegen.GoFile, svc ir.Service, r ir
 	pb := g.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
 	g.L("// 登录身份防呆：身份缺失或非法时登录失败（回包失败并断开），不再静默跳过绑定。")
 	g.L("//")
-	g.L("// 规则来源：由 prism generate 按契约 bind = %q / bind_method = %q 生成。", r.Bind, r.BindMethod)
+	g.L("// 规则来源：由 prism gen 按契约 bind = %q / bind_method = %q 生成。", r.Bind, r.BindMethod)
 	g.L("func init() {")
 	if rule := strings.TrimSpace(r.BindMethod); rule != "" && ir.BindRulePattern(rule) != "" {
 		g.Use("fmt")

@@ -13,7 +13,7 @@ import (
 	"github.com/lucas-sw/prism/internal/generate/ir"
 )
 
-// 本文件实现 V1 的领域隔离红线检查（prism check 与 prism generate 共用）。
+// 本文件实现 V1 的领域隔离红线检查（prism check 与 prism gen 共用）。
 //
 // 规则（单向 DAG）：
 //  1. services/A 不得直接 import services/B —— 跨服务一律经 app（app.<Service>）。

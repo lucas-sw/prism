@@ -62,8 +62,8 @@ func cmdTree(args []string) int {
 		fmt.Println(strings.Join(svcs, ", "))
 	}
 
-	// app/：生成物，每次 generate 覆盖。
-	fmt.Println("├── app/                   生成物（每次 generate 覆盖）")
+	// app/：生成物，每次 gen 覆盖。
+	fmt.Println("├── app/                   生成物（每次 gen 覆盖）")
 	for _, sub := range listDirs(filepath.Join(root, "app")) {
 		fmt.Printf("│   ├── %-10s %d 个文件\n", sub+"/", countFiles(filepath.Join(root, "app", sub)))
 	}

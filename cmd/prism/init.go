@@ -114,7 +114,7 @@ func initProjectV1(dir, module string) error {
 	if rel, err := filepath.Rel(mustGetwd(), abs); err == nil && rel != "." {
 		cd = "cd " + rel + " && "
 	}
-	fmt.Printf("\n  启动：\n    %sprism generate\n    go mod tidy && go run .\n", cd)
+	fmt.Printf("\n  启动：\n    %sprism gen\n    go mod tidy && go run .\n", cd)
 	return nil
 }
 
@@ -200,7 +200,7 @@ func echoProtoV1() string {
 
 package echo;
 
-// 不必写 option go_package：prism generate 会自动注入 internal/pb。
+// 不必写 option go_package：prism gen 会自动注入 internal/pb。
 
 message PingReq {
   uint64 seq = 1;

@@ -27,7 +27,7 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 	}
 	hf.L("// Handler 承载本服务的全部业务方法与依赖（一个报文 / 一个任务一个文件）。")
 	hf.L("//")
-	hf.L("// 这个类型归业务所有：prism generate 只在文件缺失时生成，之后可以自由加字段。")
+	hf.L("// 这个类型归业务所有：prism gen 只在文件缺失时生成，之后可以自由加字段。")
 	hf.L("//")
 
 	hf.L("// 缓存与数据库不在这里：用 infra.Cache() / infra.DB() 取。")

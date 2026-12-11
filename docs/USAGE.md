@@ -6,7 +6,7 @@
 
 ```bash
 prism init demo && cd demo
-prism generate
+prism gen
 go run .
 ```
 
@@ -131,11 +131,11 @@ interval = "10m"
 | `custom` | 由业务 `wire.Codec` 决定（魔数/长度/CRC/加密） | 业务实现决定 |
 
 
-切换线格式只改 `codec` 一行，命令号与配对表由 `prism generate` 重新生成。
+切换线格式只改 `codec` 一行，命令号与配对表由 `prism gen` 重新生成。
 
 ## 4. 写业务
 
-`prism generate` 只会创建缺失的文件，之后永不覆盖。
+`prism gen` 只会创建缺失的文件，之后永不覆盖。
 
 默认骨架是**空实现**：契约写完、`gen` 完就能跑通收发，先让链路通，再填业务。
 
@@ -262,7 +262,7 @@ func (h *Handler) Kick(ctx context.Context, req *pb.KickReq) (*pb.KickAns, error
 ## 7. 日常命令
 
 ```bash
-prism generate      # 契约 → app/，并补 services/ 缺失骨架
+prism gen      # 契约 → app/，并补 services/ 缺失骨架
 prism check    # 契约校验 + 领域隔离红线
 prism doctor   # 工具链自检
 prism doc web  # 打开 http://127.0.0.1:8099

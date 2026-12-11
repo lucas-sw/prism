@@ -29,7 +29,7 @@ func bindService(role Role, kind Kind) Service {
 // TestZBindClientInfersOnce：客户端只写 bind、不写 kind 时必须推导为 once。
 //
 // 回归背景：漏写 kind 时路由被推成入站 handle，既不生成登录方法、
-// Once() 也返回 nil，登录永远不发，而 prism generate 与 go build 全部成功。
+// Once() 也返回 nil，登录永远不发，而 prism gen 与 go build 全部成功。
 func TestZBindClientInfersOnce(t *testing.T) {
 	svc := bindService(RoleClient, KindNone)
 	if err := checkBindRules("t.toml", &svc); err != nil {

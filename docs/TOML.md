@@ -1,6 +1,6 @@
 # TOML 关键字参考（V1）
 
-> 一份 TOML 契约决定「这个服务是什么、说什么话、怎么说话」。`prism generate` 读它，
+> 一份 TOML 契约决定「这个服务是什么、说什么话、怎么说话」。`prism gen` 读它，
 > 其余（目录、胶水、命令号表、任务调度）全部自动生成。
 
 ## 0. 文件类型
@@ -65,7 +65,7 @@ file = "dcps.go"         # 自定义线格式实现（见 6c 节）
 - `cmd16` / `cmd32` **不接受任何 `[codec]` 额外键**，写了会报错。
 - `cmd32` 的命令号上限是 2 字节（`0xFFFF`），超出报错。
 - `custom` 不接受 `req_cmd` 之外的额外键；线格式由业务 `wire.Codec` 决定。
-- 换线格式只改这一行，`prism generate` 会重算命令号表与配对表。
+- 换线格式只改这一行，`prism gen` 会重算命令号表与配对表。
 
 ## 3. `[cache]`：服务级内存缓存
 
@@ -92,7 +92,7 @@ file = "dcps.go"         # 自定义线格式实现（见 6c 节）
 
 ## 4b. `*.sql`：数据表模型
 
-把 `CREATE TABLE` 放进**契约所在目录**，`prism generate` 会扫描并生成
+把 `CREATE TABLE` 放进**契约所在目录**，`prism gen` 会扫描并生成
 `services/<name>/model/`（一表一文件）：
 
 ```go
@@ -137,7 +137,7 @@ list, total, _ := model.QueryOtaTask().
   `h.Session.Send(ctx, "dev-1", ...)` / `h.Session.SendNoReply(ctx, "dev-1", ...)`；
   遍历在线设备用 `h.Session.OnlineClientIds()`，判在线用 `h.Session.IsClientOnline(id)`。
 
-  bind 有两条硬性约定，违反会在 `prism generate` 阶段报错：
+  bind 有两条硬性约定，违反会在 `prism gen` 阶段报错：
 
   1. **一个服务只能有一条 bind 路由**，且**必须有 `resp`**（登录必须回包，
      客户端才知道成败，也才有机会收到拒绝原因）；
@@ -169,7 +169,7 @@ list, total, _ := model.QueryOtaTask().
 
 - **`bind_method`**：身份的业务校验规则，在框架内置校验（非空 / 可打印 / ≤128 字节）
   之上追加格式约束。可选 `mac` / `uuid` / `sn` / `digits` / `ident`，写错会在
-  `prism generate` 阶段报错并列出全部可选值。
+  `prism gen` 阶段报错并列出全部可选值。
 - **`kind`**：决定生成哪种业务方法——
 
   | kind | 方向 | 生成的方法 | 驱动 |
@@ -308,7 +308,7 @@ GET /status         运行统计
 
 ### 怎么用
 
-**① 契约开启**，`prism generate` 后会随服务启动，无需业务代码。
+**① 契约开启**，`prism gen` 后会随服务启动，无需业务代码。
 
 **② 业务里拼下载地址**：
 
@@ -373,7 +373,7 @@ func FrameCodec(p *session.Peer) session.WireCodec
   `p.ClientID()` 或 `p.Conn().RemoteAddr()` 绑定。
 - 首次生成铺的骨架是「魔数 0x2323 + len(2) + cmd(1) + payload + crc32(4)」
   布局（即 DCPS 帧），换成别的协议只改骨架里的几个函数即可；骨架归业务，
-  `prism generate` 不会覆盖。
+  `prism gen` 不会覆盖。
 
 ## 7. `[[task]]`：本地周期任务
 
@@ -389,7 +389,7 @@ interval = "10m"
 
 ## 7. 校验规则速查
 
-`prism generate` / `prism check` 会在生成前把下面这些都拦下来：
+`prism gen` / `prism check` 会在生成前把下面这些都拦下来：
 
 | 报错关键字 | 触发条件 |
 |---|---|

@@ -154,7 +154,7 @@ name interval                                                                   
 
 ```bash
 prism init [dir] [-m module]   初始化（本地构建会写 replace，开箱即跑）
-prism generate                      生成 app/，补 services/ 骨架
+prism gen                      生成 app/，补 services/ 骨架
 prism check                    契约校验 + 领域隔离红线
 prism tree                     目录视图：分组 / 服务 / 文件归属
 prism doctor [-install]        工具链自检与安装

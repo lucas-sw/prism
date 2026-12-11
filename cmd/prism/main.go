@@ -16,7 +16,7 @@ var (
 	commit    = ""
 	buildTime = ""
 	// depVersion 是 prism init 写进生成工程 go.mod 的依赖版本。
-	depVersion = "v0.2.5"
+	depVersion = "v0.2.6"
 )
 
 func init() {
@@ -42,7 +42,7 @@ func run(args []string) int {
 	switch args[0] {
 	case "init":
 		return cmdInit(args[1:])
-	case "generate":
+	case "gen":
 		return cmdGenerate(args[1:])
 	case "tree":
 		return cmdTree(args[1:])
@@ -77,7 +77,7 @@ func usage() {
 用法:
   prism init [dir] [-m|--module <go-module>]
                           初始化一个开箱可运行的双端工程
-  prism generate               扫描 proto/ → 生成 app/ 与 internal/ 并按需创建 services/ 骨架
+  prism gen               扫描 proto/ → 生成 app/ 与 internal/ 并按需创建 services/ 骨架
   prism tree              查看工程目录：分组 / 服务 / 文件归属
   prism check             校验契约与领域隔离红线
   prism doctor [-install] 检查工具链（go / protoc / protoc-gen-go）
@@ -85,7 +85,7 @@ func usage() {
   prism version           打印版本
 
 示例:
-  prism init demo && cd demo && prism generate && go run .
+  prism init demo && cd demo && prism gen && go run .
 
 目录约定:
   proto/<group>/*.proto       消息定义（手写）

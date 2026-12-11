@@ -142,7 +142,7 @@ func emitProjectReadme(p *ir.Project) ([]byte, error) {
 
 **依赖**：Go 1.21+、` + "`protoc`" + ` 与 ` + "`protoc-gen-go`" + `（` + "`prism doctor`" + ` 可自检）。
 
-` + "```bash\n" + `prism generate      # 生成 app/ 并按需补 services/ 骨架
+` + "```bash\n" + `prism gen      # 生成 app/ 并按需补 services/ 骨架
 go mod tidy
 go run .       # 同时拉起全部服务
 ` + "```\n" + `
@@ -183,7 +183,7 @@ func (h *Handler) Ping(ctx context.Context) error {
     return h.Session.Send(ctx, pb.CmdPing, &pb.PingReq{Ts: time.Now().Unix()}, &ans)
 }
 ` + "```\n" + `
-新增一条消息：改 ` + "`proto/`" + ` 里的 ` + "`[[route]]`" + ` 后重跑 ` + "`prism generate`" + `，
+新增一条消息：改 ` + "`proto/`" + ` 里的 ` + "`[[route]]`" + ` 后重跑 ` + "`prism gen`" + `，
 会生成对应文件；已存在的文件永不覆盖。
 
 `)
