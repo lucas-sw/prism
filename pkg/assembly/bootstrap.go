@@ -622,7 +622,7 @@ func (r *Runtime) sweepLease(ctx context.Context, lease time.Duration) {
 					continue
 				}
 				r.log.Warn("lease expired", "client_id", p.ClientID(), "idle", idle.String())
-				_ = p.CloseWithReason("lease")
+				_ = p.Fail("lease", nil)
 			}
 			_ = now
 		}

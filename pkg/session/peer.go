@@ -76,6 +76,7 @@ func keyOf(cmd uint32, seq string) waitKey { return waitKey{cmd: cmd, seq: seq} 
 type Peer struct {
 	lastSeen atomic.Int64
 	reason   atomic.Value // string
+	closeErr error        // 首个 I/O 错误（mu 保护）
 	conn     stdnet.Conn
 	// fio 提供「一帧」的读写作用域（TCP 流 / UDP 单包）。
 	fio   *pnet.FrameIO
@@ -165,6 +166,29 @@ func (p *Peer) setReasonIfEmpty(reason string) {
 	}
 }
 
+// Fail 记录首个错误并关闭连接；读/写/租约/主动作废都走这里。
+//
+// 与标准库（net/http persistConn.close）一致：任何 I/O 错误都终结连接，
+// 只保留第一次原因，重复调用安全。
+func (p *Peer) Fail(reason string, err error) error {
+	p.mu.Lock()
+	if p.reason.Load() == nil {
+		p.reason.Store(reason)
+	}
+	if p.closeErr == nil && err != nil {
+		p.closeErr = err
+	}
+	p.mu.Unlock()
+	return p.Close()
+}
+
+// Err 返回首个 I/O 错误；正常关闭时为 nil。
+func (p *Peer) Err() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.closeErr
+}
+
 // Reason 返回关闭原因；未关闭时为空串。
 func (p *Peer) Reason() string {
 	if v := p.reason.Load(); v != nil {
@@ -239,16 +263,14 @@ func (p *Peer) readLoop() {
 	for {
 		r, err := p.fio.ReadScope()
 		if err != nil {
-			p.setReasonIfEmpty("eof")
-			_ = p.Close()
+			_ = p.Fail("eof", err)
 			return
 		}
 		f, err := p.codec.ReadFrame(r)
 		if err != nil {
 			// 坏帧（CRC 不符等）只丢这一帧；IO 错误才关连接。
 			if !errors.Is(err, wire.ErrBadFrame) {
-				p.setReasonIfEmpty("eof")
-				_ = p.Close()
+				_ = p.Fail("eof", err)
 				return
 			}
 			p.emit(Frame{Cmd: 0, ClientID: p.ClientID()})
@@ -443,9 +465,14 @@ func (p *Peer) writeFrame(f wire.Frame) error {
 	defer p.writeMu.Unlock()
 	w, done := p.fio.WriteScope()
 	if err := p.codec.WriteFrame(w, f); err != nil {
+		_ = p.Fail("write", err)
 		return err
 	}
-	return done()
+	if err := done(); err != nil {
+		_ = p.Fail("write", err)
+		return err
+	}
+	return nil
 }
 
 // Send 发送单向消息；连接不在线时返回 ErrOffline。
