@@ -47,6 +47,9 @@ TLS 只用于 **worker → 上游**；客户端侧（`/f/<key>`）是纯 HTTP，
 |---|---|
 | `GET /f/<key>` | 下载；支持 `Range`、`HEAD`、`ETag` |
 | `GET /status` | 运行统计（`Requests` / `Fetches` / `Failed` / `BytesSent` / 缓存体积） |
+| `GET /files` | 只读文件列表页（USB + 已缓存），`WebUI=true` 时启用 |
+| `GET /api/files` | 同上，JSON 格式 |
+| `GET /proxy?url=` | 网页/文件下载代理，`WebProxy=true` 时启用；默认拒绝内网地址 |
 
 ## 失败语义
 

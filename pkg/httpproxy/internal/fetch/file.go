@@ -83,6 +83,9 @@ func (f *fileFetcher) Open(ctx context.Context, key string, offset int64) (*Obje
 	}, nil
 }
 
+// Root 返回挂载目录（供文件浏览器列目录）。
+func (f *fileFetcher) Root() string { return f.cfg.Root }
+
 // Close 实现 Fetcher（无连接可释放）。
 func (f *fileFetcher) Close() error { return nil }
 

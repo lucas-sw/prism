@@ -15,6 +15,12 @@ type Config struct {
 	MaxSize int64
 	// Log 为真时输出结构化日志。
 	Log bool
+	// WebProxy 为真时启用内置 /proxy?url= 网页/文件下载代理（默认关闭）。
+	WebProxy bool
+	// AllowPrivateTargets 允许 /proxy 访问内网/回环地址（默认拒绝，防 SSRF）。
+	AllowPrivateTargets bool
+	// WebUI 为真时提供 /files 与 /api/files 文件列表（只读，默认关闭）。
+	WebUI bool
 	// Upstream 是 worker 的上游驱动，必填。
 	Upstream Upstream
 }

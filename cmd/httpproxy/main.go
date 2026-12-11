@@ -25,9 +25,12 @@ func main() {
 	urlTmpl := flag.String("url", "", "full URL template, use {key} as placeholder")
 	usbDir := flag.String("usb", "", "local directory (USB mount) to copy files from")
 	verbose := flag.Bool("log", true, "enable structured log")
+	web := flag.Bool("web", false, "enable built-in /proxy?url= web download proxy")
+	webPrivate := flag.Bool("web-private", false, "allow /proxy to reach private addresses (SSRF risk)")
+	webUI := flag.Bool("ui", false, "enable /files and /api/files read-only file browser")
 	flag.Parse()
 
-	cfg := httpproxy.Config{CacheDir: *cache, MaxSize: *maxSize, Log: *verbose}
+	cfg := httpproxy.Config{CacheDir: *cache, MaxSize: *maxSize, Log: *verbose, WebProxy: *web, AllowPrivateTargets: *webPrivate, WebUI: *webUI}
 	switch {
 	case *usbDir != "":
 		cfg.Upstream = httpproxy.Upstream{

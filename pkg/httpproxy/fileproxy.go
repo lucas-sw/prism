@@ -80,7 +80,29 @@ func New(cfg Config) (*Proxy, error) {
 
 // Handler 返回 http.Handler（路由 /f/<key>）。
 func (p *Proxy) Handler() http.Handler {
-	return &server.Handler{Bus: p.mgr, Obs: p.obs, Ctr: p.ctr}
+	h := &server.Handler{Bus: p.mgr, Obs: p.obs, Ctr: p.ctr}
+	if p.cfg.WebProxy {
+		h.Web = &server.WebProxy{AllowPrivate: p.cfg.AllowPrivateTargets}
+	}
+	if p.cfg.WebUI {
+		fb := &server.FileBrowser{}
+		if rooted, ok := p.f.(fetch.Rooted); ok {
+			fb.USB = rooted.Root()
+		}
+		fb.Cached = func() ([]server.FileEntry, error) {
+			metas, err := p.disk.List()
+			if err != nil {
+				return nil, err
+			}
+			out := make([]server.FileEntry, 0, len(metas))
+			for _, m := range metas {
+				out = append(out, server.FileEntry{Key: m.Key, Size: m.Size, MTime: m.MTime})
+			}
+			return out, nil
+		}
+		h.Files = fb
+	}
+	return h
 }
 
 // Stats 返回累计统计。

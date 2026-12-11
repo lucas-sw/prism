@@ -125,6 +125,30 @@ func (d *Disk) WriteMeta(key string, m Meta) error {
 	return os.Rename(tmp, objectPath(d.dir, key, ".meta"))
 }
 
+// List 返回全部已缓存对象的元数据（按 key 排序）。
+func (d *Disk) List() ([]Meta, error) {
+	entries, err := os.ReadDir(filepath.Join(d.dir, "objects"))
+	if err != nil {
+		return nil, err
+	}
+	var out []Meta
+	for _, e := range entries {
+		if filepath.Ext(e.Name()) != ".meta" {
+			continue
+		}
+		buf, err := os.ReadFile(filepath.Join(d.dir, "objects", e.Name()))
+		if err != nil {
+			continue
+		}
+		var m Meta
+		if err := json.Unmarshal(buf, &m); err == nil && m.Key != "" {
+			out = append(out, m)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out, nil
+}
+
 // Touch 刷新访问时间（淘汰按 atime）。
 func (d *Disk) Touch(key string) error {
 	now := time.Now()

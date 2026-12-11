@@ -36,6 +36,11 @@ type Fetcher interface {
 	Close() error
 }
 
+// Rooted 是可选接口：本地目录驱动暴露挂载路径（供文件浏览器）。
+type Rooted interface {
+	Root() string
+}
+
 // Config 是驱动配置。
 type Config struct {
 	// Driver 为空时等价于 "http"（默认方式：直接 HTTP 源站）。

@@ -27,6 +27,10 @@ type Handler struct {
 	Bus Bus
 	Obs observe.Observer
 	Ctr *observe.Counter
+	// Web 非空时提供 /proxy?url= 的网页/文件下载代理。
+	Web *WebProxy
+	// Files 非空时提供 /files 与 /api/files 文件列表。
+	Files *FileBrowser
 }
 
 // ServeHTTP 实现 http.Handler。
@@ -34,6 +38,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
+	}
+	if isProxyPath(r.URL.Path) {
+		h.serveProxy(w, r)
+		return
+	}
+	if h.Files != nil {
+		switch r.URL.Path {
+		case "/", "/files":
+			h.ServeFiles(w, r)
+			return
+		case "/api/files":
+			h.ServeFilesJSON(w, r)
+			return
+		}
 	}
 	key := strings.TrimPrefix(r.URL.Path, "/f/")
 	if key == "" || strings.Contains(key, "..") {
