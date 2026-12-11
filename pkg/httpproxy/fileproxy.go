@@ -102,6 +102,11 @@ func (p *Proxy) Handler() http.Handler {
 		}
 		h.Files = fb
 	}
+	if p.cfg.WebUI && p.cfg.UploadDir != "" && p.cfg.UploadToken != "" {
+		h.Uploader = &server.Uploader{
+			Dir: p.cfg.UploadDir, Token: p.cfg.UploadToken, MaxBytes: p.cfg.MaxUploadBytes,
+		}
+	}
 	return h
 }
 

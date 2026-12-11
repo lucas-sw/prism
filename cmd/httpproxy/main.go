@@ -28,9 +28,11 @@ func main() {
 	web := flag.Bool("web", false, "enable built-in /proxy?url= web download proxy")
 	webPrivate := flag.Bool("web-private", false, "allow /proxy to reach private addresses (SSRF risk)")
 	webUI := flag.Bool("ui", false, "enable /files and /api/files read-only file browser")
+	uploadDir := flag.String("upload-dir", "", "enable POST /api/upload, files land in this dir (e.g. USB mount)")
+	uploadToken := flag.String("upload-token", "", "token required for uploads (empty disables upload)")
 	flag.Parse()
 
-	cfg := httpproxy.Config{CacheDir: *cache, MaxSize: *maxSize, Log: *verbose, WebProxy: *web, AllowPrivateTargets: *webPrivate, WebUI: *webUI}
+	cfg := httpproxy.Config{CacheDir: *cache, MaxSize: *maxSize, Log: *verbose, WebProxy: *web, AllowPrivateTargets: *webPrivate, WebUI: *webUI, UploadDir: *uploadDir, UploadToken: *uploadToken}
 	switch {
 	case *usbDir != "":
 		cfg.Upstream = httpproxy.Upstream{
@@ -63,6 +65,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.Handle("/f/", p.Handler())
+	mux.Handle("/", p.Handler()) // /files /api/files /api/upload /proxy 等
 	mux.Handle("/status", newStatusHandler(func() interface{} { return p.Stats() }, *cache, started))
 
 	hs := &http.Server{

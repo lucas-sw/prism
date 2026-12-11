@@ -21,6 +21,12 @@ type Config struct {
 	AllowPrivateTargets bool
 	// WebUI 为真时提供 /files 与 /api/files 文件列表（只读，默认关闭）。
 	WebUI bool
+	// UploadDir 非空时启用 POST /api/upload，文件落到该目录（通常为 U 盘挂载点）。
+	UploadDir string
+	// UploadToken 是上传鉴权 token；为空时上传关闭。
+	UploadToken string
+	// MaxUploadBytes 是单次上传上限，默认 4GiB。
+	MaxUploadBytes int64
 	// Upstream 是 worker 的上游驱动，必填。
 	Upstream Upstream
 }

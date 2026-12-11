@@ -85,7 +85,7 @@ func (h *Handler) ServeFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = pageTmpl.Execute(w, list)
+	_ = pageTmpl.Execute(w, pageData{Files: list, Upload: h.Uploader != nil})
 }
 
 // ServeFilesJSON 输出 JSON 列表（供脚本消费）。
@@ -97,6 +97,12 @@ func (h *Handler) ServeFilesJSON(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(list)
+}
+
+// pageData 是渲染 /files 的数据。
+type pageData struct {
+	Files  []FileEntry
+	Upload bool
 }
 
 // pageTmpl 是极简文件列表页。
@@ -113,9 +119,17 @@ td.n{text-align:right;font-variant-numeric:tabular-nums}
 a{color:#0a7;text-decoration:none}a:hover{text-decoration:underline}
 .tag{font-size:12px;color:#888;border:1px solid #ddd;border-radius:4px;padding:0 4px}
 </style></head><body>
-<h3>可下载文件（{{len .}}）</h3>
+<h3>可下载文件（{{len .Files}}）</h3>
+{{if .Upload}}
+<form method="post" action="/api/upload" enctype="multipart/form-data" style="margin:1rem 0">
+  <input type="file" name="file" required>
+  <input type="text" name="key" placeholder="保存为（可选）">
+  <input type="password" name="token" placeholder="上传 token" required>
+  <button type="submit">上传</button>
+</form>
+{{end}}
 <table><tr><th>文件</th><th>来源</th><th class=n>大小</th><th>修改时间</th></tr>
-{{range .}}<tr>
+{{range .Files}}<tr>
 <td><a href="/f/{{.Key}}">{{.Key}}</a></td>
 <td><span class="tag">{{.Source}}</span></td>
 <td class=n>{{size .Size}}</td>

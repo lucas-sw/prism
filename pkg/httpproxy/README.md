@@ -50,6 +50,7 @@ TLS 只用于 **worker → 上游**；客户端侧（`/f/<key>`）是纯 HTTP，
 | `GET /files` | 只读文件列表页（USB + 已缓存），`WebUI=true` 时启用 |
 | `GET /api/files` | 同上，JSON 格式 |
 | `GET /proxy?url=` | 网页/文件下载代理，`WebProxy=true` 时启用；默认拒绝内网地址 |
+| `POST /api/upload` | 上传文件到 `UploadDir`（multipart：`file`/`key`/`token`），`UploadToken` 非空时启用 |
 
 ## 失败语义
 

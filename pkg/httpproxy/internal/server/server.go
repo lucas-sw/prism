@@ -31,10 +31,17 @@ type Handler struct {
 	Web *WebProxy
 	// Files 非空时提供 /files 与 /api/files 文件列表。
 	Files *FileBrowser
+	// Uploader 非空时提供 POST /api/upload 上传入口。
+	Uploader *Uploader
 }
 
 // ServeHTTP 实现 http.Handler。
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// 上传是 POST，必须放在方法白名单之前。
+	if h.Uploader != nil && r.URL.Path == "/api/upload" {
+		h.ServeUpload(w, r)
+		return
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
