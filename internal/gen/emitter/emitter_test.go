@@ -278,6 +278,7 @@ func TestCreateIfMissingPolicy(t *testing.T) {
 		generated := strings.HasSuffix(f.Path, "/handler/z_handler.go") ||
 			strings.HasSuffix(f.Path, "/handler/z_tasks.go") ||
 			strings.HasSuffix(f.Path, "/handler/z_session.go") ||
+			strings.HasSuffix(f.Path, "/handler/z_pb.go") ||
 			strings.HasSuffix(f.Path, "/infra/store.go") ||
 			strings.Contains(f.Path, "/model/")
 		if generated {

@@ -713,6 +713,11 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 
 	out := []Artifact{}
 
+	// ⓪ z_pb.go：accept / reject 应答构造（契约有 Reply 消息时覆盖生成）。
+	if zpb, name, ok := emitReplyHelpers(p, svc, e.descFor(svc)); ok {
+		out = append(out, Artifact{Path: dir + "/" + name, Content: zpb, Policy: Overwrite})
+	}
+
 	// ① handler.go：结构体 + 构造器。资源全部挂在 Handler 上。
 	hf := goFileUser("handler")
 	hf.Use("context")
@@ -1284,4 +1289,54 @@ func customFrameTemplate(p *ir.Project, svc ir.Service) (Artifact, bool) {
 		return Artifact{}, false
 	}
 	return Artifact{Path: filepath.ToSlash(rel), Content: content}, true
+}
+
+// emitReplyHelpers 生成 handler/z_pb.go：accept / reject 两个统一应答构造。
+//
+// 约定：契约里有一个名为 Reply 的消息，带枚举字段 result（含 accepted/rejected
+// 值）和字符串字段 reason。找不到时不生成文件（不同服务可以有自己的应答形状）。
+func emitReplyHelpers(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc) ([]byte, string, bool) {
+	if desc == nil {
+		return nil, "", false
+	}
+	for _, m := range desc.Messages {
+		if !strings.EqualFold(m.Name, "Reply") {
+			continue
+		}
+		var enumName string
+		var hasReason bool
+		for _, f := range m.Fields {
+			if strings.EqualFold(f.Name, "result") && f.TypeName != "" {
+				if i := strings.LastIndex(f.TypeName, "."); i >= 0 {
+					enumName = f.TypeName[i+1:]
+				} else {
+					enumName = f.TypeName
+				}
+			}
+			if strings.EqualFold(f.Name, "reason") {
+				hasReason = true
+			}
+		}
+		if enumName == "" || !hasReason {
+			return nil, "", false
+		}
+
+		g := goFile("handler")
+		pb := g.Use(ProtoPkgModule(p, svc.Proto))
+		g.L("// accept 构造成功应答（报文由调用方使用，这里只填结果）。")
+		g.L("func accept() *%s.Reply {", pb)
+		g.L("\treturn &%s.Reply{Result: %s.%s_resultAccepted}", pb, pb, enumName)
+		g.L("}")
+		g.L("")
+		g.L("// reject 构造失败应答。")
+		g.L("func reject(reason string) *%s.Reply {", pb)
+		g.L("\treturn &%s.Reply{Result: %s.%s_resultRejected, Reason: reason}", pb, pb, enumName)
+		g.L("}")
+		b, err := g.Bytes()
+		if err != nil {
+			return nil, "", false
+		}
+		return b, "z_pb.go", true
+	}
+	return nil, "", false
 }
