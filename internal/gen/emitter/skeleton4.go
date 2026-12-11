@@ -606,6 +606,55 @@ func emitSession(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc) ([]byte, 
 		g.L("")
 	}
 
+	// 取「本次请求的来源客户端」：数字 bind 用 GetClientId，字符串用 GetClientStr。
+	// 取不到时打印告警并返回零值，业务不用再判 ok。
+	{
+		g.Use("log/slog")
+		if id, ok := identityOf(desc, svc); ok && id.GoType != "string" {
+			g.L("// GetClientId 返回本次请求来源客户端的身份（%s）。", id.GoType)
+			g.L("//")
+			g.L("// 取不到时打印告警并返回 0；客户端侧回落到本端连接。")
+			g.L("func (h *Handler) GetClientId(ctx context.Context) %s {", id.GoType)
+			g.L("\tvar key string")
+			g.L("\tif c := %s.From(ctx); c != nil {", inter)
+			g.L("\t\tkey = c.ClientID()")
+			g.L("\t} else if h.conn != nil {")
+			g.L("\t\tif conn := h.conn(); conn != nil {")
+			g.L("\t\t\tkey = conn.ClientID()")
+			g.L("\t\t}")
+			g.L("\t}")
+			g.L("\tif key == \"\" {")
+			g.L("\t\tslog.Default().Warn(\"GetClientId: 没有来源连接\")")
+			g.L("\t\treturn 0")
+			g.L("\t}")
+			g.L("\tv, ok := %sParse(key)", id.Single)
+			g.L("\tif !ok {")
+			g.L("\t\tslog.Default().Warn(\"GetClientId: 身份无法解析\", \"key\", key)")
+			g.L("\t\treturn 0")
+			g.L("\t}")
+			g.L("\treturn v")
+			g.L("}")
+			g.L("")
+		} else {
+			g.L("// GetClientStr 返回本次请求来源客户端的身份（字符串）。")
+			g.L("//")
+			g.L("// 取不到时打印告警并返回空串；客户端侧回落到本端连接。")
+			g.L("func (h *Handler) GetClientStr(ctx context.Context) string {")
+			g.L("\tif c := %s.From(ctx); c != nil {", inter)
+			g.L("\t\treturn c.ClientID()")
+			g.L("\t}")
+			g.L("\tif h.conn != nil {")
+			g.L("\t\tif conn := h.conn(); conn != nil {")
+			g.L("\t\t\treturn conn.ClientID()")
+			g.L("\t\t}")
+			g.L("\t}")
+			g.L("\tslog.Default().Warn(\"GetClientStr: 没有来源连接\")")
+			g.L("\treturn \"\"")
+			g.L("}")
+			g.L("")
+		}
+	}
+
 	// 密钥协商等场景需要更新本连接的线格式状态：这里给出统一入口。
 	{
 		wirePkg := g.Use("github.com/lucas-sw/prism/pkg/wire")
