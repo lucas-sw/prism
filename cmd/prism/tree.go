@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/lucas-sw/prism/internal/gen/ir"
+	"github.com/lucas-sw/prism/internal/generate/ir"
 )
 
 // cmdTree 打印工程目录视图：分组 → 服务 → 文件归属。
@@ -19,7 +19,7 @@ func cmdTree(args []string) int {
 		fmt.Println(`用法: prism tree
 
 列出 proto/ 的分组、每个分组下的服务与其监听/拨号地址，
-以及 gen/（生成物）与 services/（手写为主）的文件归属。`)
+以及 app/（生成物）与 services/（手写为主）的文件归属。`)
 		return 0
 	}
 
@@ -62,10 +62,10 @@ func cmdTree(args []string) int {
 		fmt.Println(strings.Join(svcs, ", "))
 	}
 
-	// gen/：生成物，每次 gen 覆盖。
-	fmt.Println("├── gen/                   生成物（每次 gen 覆盖）")
-	for _, sub := range listDirs(filepath.Join(root, "gen")) {
-		fmt.Printf("│   ├── %-10s %d 个文件\n", sub+"/", countFiles(filepath.Join(root, "gen", sub)))
+	// app/：生成物，每次 generate 覆盖。
+	fmt.Println("├── app/                   生成物（每次 generate 覆盖）")
+	for _, sub := range listDirs(filepath.Join(root, "app")) {
+		fmt.Printf("│   ├── %-10s %d 个文件\n", sub+"/", countFiles(filepath.Join(root, "app", sub)))
 	}
 
 	// services/：首次生成骨架，之后手写为主。

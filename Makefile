@@ -15,7 +15,7 @@ DEP_VERSION ?= $(shell git describe --tags --abbrev=0 2>/dev/null || echo v0.2.1
 LDFLAGS   := -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildTime=$(BUILD_TIME) \
              -X main.moduleDir=$(CURDIR) -X main.depVersion=$(DEP_VERSION)
 
-.PHONY: all build test arch cli doctor clean verify verify-fast
+.PHONY: all build test arch cli doctor clean verify verify-fast selftest
 
 all: build test
 
@@ -28,7 +28,7 @@ test:
 arch:
 	GOCACHE=$(GOCACHE) go test ./archtest -v -count=1
 
-# prism CLI：脚手架 + 生成器（单二进制，生成逻辑在 internal/gen 进程内调用）
+# prism CLI：脚手架 + 生成器（单二进制，生成逻辑在 internal/generate 进程内调用）
 #
 # 刻意 phony：二进制里注入了 git 版本号，按文件时间戳判断会静默复用旧构建。
 # go build 自身有缓存，重复执行只多几十毫秒。
@@ -38,6 +38,9 @@ cli:
 
 doctor: cli
 	@$(BIN)/prism doctor
+
+selftest:
+	GOCACHE=$(GOCACHE) go run ./cmd/httpproxy-selftest
 
 # 每次改动后的完整验收：小白流程 + 功能修改 + 架构演进 + example 同步
 verify:

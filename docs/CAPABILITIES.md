@@ -21,7 +21,7 @@
    L6  装配         │ pkg/assembly   配置 + 生成物 → Runtime       │  Build 不联网
                     └───────────────┬──────────────────────────────┘
                     ┌───────────────▼──────────────────────────────┐
-   L5  生成         │ internal/gen   IR → Driver → Emitter → Sink  │  纯内存，单落盘点
+   L5  生成         │ internal/generate   IR → Driver → Emitter → Sink  │  纯内存，单落盘点
                     └───────────────┬──────────────────────────────┘
                     ┌───────────────▼──────────────────────────────┐
    L4  交互         │ pkg/interaction  Context / Pipeline / Egress │
@@ -76,7 +76,7 @@ name interval                                                                   
 旧写法 `[route.trigger]` 仍兼容：`interval` → `periodic`，`login_after` → `once`。
 
 严格解析：未知键、递归 `use`、端口冲突、重复命令号、模型与属性不匹配，
-全部在 `prism gen/check` 阶段报错并给 Hint。
+全部在 `prism app/check` 阶段报错并给 Hint。
 
 ## 三、五种处理器形态
 
@@ -119,7 +119,7 @@ name interval                                                                   
 `internal/pb/<group>/<group>.pb.go` | 消息代码 | protoc |
 `internal/pb/<group>/z_prism.go` | 命令号常量 | 覆盖 |
 `app/common/log.go` | `common.Log`（进程级日志） | 覆盖 |
-`app/service/` | 跨服务门面 `app.<Service>` | 覆盖 |
+`app/` | 跨服务门面 `app.<Service>` | 覆盖 |
 `internal/boot/z_boot.go` | 拉起全部服务 | 覆盖 |
 `internal/boot/<svc>/z_run.go` | 服务句柄：`New` + `Run` / `Stop`（另含包级 `Run`） | 覆盖 |
 `internal/boot/<svc>/z_codec.go` | 命令表 + 配对 + 消息工厂 | 覆盖 |
@@ -131,7 +131,7 @@ name interval                                                                   
 `services/<svc>/handler/on_*.go` | 生命周期钩子（一函数一文件） | 首次生成
 `services/<svc>/handler/internal/` | 自起子服务：sender.go + example/ | 首次生成 |
 `services/<svc>/cache/{cache,key,cmodel}.go` | 缓存单例 + 业务键/类型 | 覆盖 / 首建 |
-`services/<svc>/fileproxy/fileproxy.go` | 代理单例 | 覆盖 |
+`services/<svc>/httpproxy/httpproxy.go` | 代理单例 | 覆盖 |
 `services/<svc>/db/db.go` | 数据库单例 | 覆盖 |
 `services/<svc>/api.go` | 对外契约 | 首次生成 |
 
@@ -154,7 +154,7 @@ name interval                                                                   
 
 ```bash
 prism init [dir] [-m module]   初始化（本地构建会写 replace，开箱即跑）
-prism gen                      生成 gen/，补 services/ 骨架
+prism generate                      生成 app/，补 services/ 骨架
 prism check                    契约校验 + 领域隔离红线
 prism tree                     目录视图：分组 / 服务 / 文件归属
 prism doctor [-install]        工具链自检与安装
@@ -177,6 +177,6 @@ QoS 去重 | UDP/MQTT 重复投递需业务幂等 |
 - 一个服务只能选一个 `codec`（不能按路由选线格式）
 - `use` 只支持 1 层继承
 - `cmd16` 无关联号槽位：同一命令单在途，并发要用 `cmd32`
-- `cache.go` / `fileproxy.go` / `db.go` 每次覆盖生成，契约参数自动同步
+- `cache.go` / `httpproxy.go` / `db.go` 每次覆盖生成，契约参数自动同步
 - 登录 handler 内按身份定向发送不可用（绑定发生在 handler 返回之后）：立即回包用 `ctx.Conn`
 - UDP 下单帧受 MTU 限制，大报文需业务分片

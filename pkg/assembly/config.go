@@ -1,6 +1,6 @@
 // Package assembly 是 L6 装配层。
 //
-// 输入是生成器产出的 Config（`gen/boot/<svc>/run.go` 里以结构体字面量构造），
+// 输入是生成器产出的 Config（`app/boot/<svc>/run.go` 里以结构体字面量构造），
 // 唯一职责：把生成物 + 业务实现装配成可运行实例。
 // 红线：Build 阶段严禁 Listen/Dial。
 //

@@ -5,7 +5,7 @@ import (
 	"math/rand"
 	"time"
 
-	"github.com/lucas-sw/prism/pkg/httpproxy/internal/fetch"
+	"github.com/lucas-sw/prism/pkg/httpproxy/contract"
 )
 
 // 固定退避参数。
@@ -16,7 +16,7 @@ const (
 
 // Retryable 判断错误是否值得再试。
 func Retryable(err error) bool {
-	return err != nil && errors.Is(err, fetch.ErrTransient)
+	return err != nil && errors.Is(err, contract.ErrTransient)
 }
 
 // Backoff 返回第 n 次重试前的等待时间（带抖动）。

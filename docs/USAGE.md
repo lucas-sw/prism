@@ -6,7 +6,7 @@
 
 ```bash
 prism init demo && cd demo
-prism gen
+prism generate
 go run .
 ```
 
@@ -32,15 +32,15 @@ demo/
 │   ├── <group>.server.toml    listen → 服务端
 │   ├── <group>.client.toml    dial   → 客户端
 │   └── <group>.spec.toml      可选：纯契约，供上面两份 use 复用
-├── gen/                       ⚙️ 全自动生成，可随时删除重建
+├── app/                       ⚙️ 全自动生成，可随时删除重建
 │   ├── pb/<group>/            .pb.go + 命令号常量
-│   ├── app/service/           跨服务门面：app.Log / app.<Service>
+│   ├── app/           跨服务门面：app.Log / app.<Service>
 │   └── boot/<service>/        codec.go / bind.go / frame.go(自定义) / run.go
 ├── services/<service>/        ★ 你维护：业务实现
 │   ├── api.go                 public 路由生成；否则手写对外门面
 │   ├── handler/z_session.go     出站会话 Send / SendNoReply（生成，覆盖）
 │   ├── cache/{cache,key,cmodel}.go     缓存单例 + 业务键/类型
-│   ├── fileproxy/fileproxy.go          代理单例
+│   ├── httpproxy/httpproxy.go          代理单例
 │   ├── db/db.go                        数据库单例
 │   ├── db/                    *.sql → struct + CRUD（生成）
 │   └── handler/
@@ -52,7 +52,7 @@ demo/
 └── go.mod
 ```
 
-**所有权**：`gen/` 下全部会被重写；`services/` 与 `proto/` 只在缺失时创建，**永不覆盖**（`z_handler.go`、`z_tasks.go`、`z_session.go` 例外，它们随契约覆盖）。
+**所有权**：`app/` 下全部会被重写；`services/` 与 `proto/` 只在缺失时创建，**永不覆盖**（`z_handler.go`、`z_tasks.go`、`z_session.go` 例外，它们随契约覆盖）。
 
 ## 3. 契约关键字
 
@@ -131,11 +131,11 @@ interval = "10m"
 | `custom` | 由业务 `wire.Codec` 决定（魔数/长度/CRC/加密） | 业务实现决定 |
 
 
-切换线格式只改 `codec` 一行，命令号与配对表由 `prism gen` 重新生成。
+切换线格式只改 `codec` 一行，命令号与配对表由 `prism generate` 重新生成。
 
 ## 4. 写业务
 
-`prism gen` 只会创建缺失的文件，之后永不覆盖。
+`prism generate` 只会创建缺失的文件，之后永不覆盖。
 
 默认骨架是**空实现**：契约写完、`gen` 完就能跑通收发，先让链路通，再填业务。
 
@@ -174,7 +174,7 @@ func (h *Handler) Ping(ctx context.Context, req *pb.PingReq) (*pb.PingAns, error
 
 ## 5. 跨服务调用
 
-`services/A` **禁止**直接 import `services/B`（`prism check` 会拦截）。一律经 `app/service`：
+`services/A` **禁止**直接 import `services/B`（`prism check` 会拦截）。一律经 `app`：
 
 ```go
 common.Log.Info("...")            // 进程级日志
@@ -183,7 +183,7 @@ app.EchoServer.Version()       // public 路由生成的接口
 
 缓存与数据库是**服务级**资源，走各自服务的 `cache.Set/Get` 与 `db.DB()`，不在门面里。
 
-`app/service` 只声明纯接口，永不 import `services/*`，因此不存在循环依赖。
+`app` 只声明纯接口，永不 import `services/*`，因此不存在循环依赖。
 
 ### 服务句柄（进程内嵌）
 
@@ -220,7 +220,7 @@ _ = svc.Stop(shutdownCtx)
 | `svc.Runtime` / `svc.Handler` / `svc.API` | 运行时、业务 Handler、公开门面 |
 
 包级 `Run(ctx, logger)` = `New` + `svc.Run`，行为与旧版一致；
-`launcher` 与 `main.go` 无需修改。注意：契约启用 `[fileproxy]` 时，
+`launcher` 与 `main.go` 无需修改。注意：契约启用 `[httpproxy]` 时，
 它的 HTTP 监听仍在**装配阶段**（`New`）启动，这是既有行为。
 
 ## 6. 出站：`h.Session`
@@ -262,7 +262,7 @@ func (h *Handler) Kick(ctx context.Context, req *pb.KickReq) (*pb.KickAns, error
 ## 7. 日常命令
 
 ```bash
-prism gen      # 契约 → gen/，并补 services/ 缺失骨架
+prism generate      # 契约 → app/，并补 services/ 缺失骨架
 prism check    # 契约校验 + 领域隔离红线
 prism doctor   # 工具链自检
 prism doc web  # 打开 http://127.0.0.1:8099

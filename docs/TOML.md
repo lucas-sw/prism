@@ -1,6 +1,6 @@
 # TOML 关键字参考（V1）
 
-> 一份 TOML 契约决定「这个服务是什么、说什么话、怎么说话」。`prism gen` 读它，
+> 一份 TOML 契约决定「这个服务是什么、说什么话、怎么说话」。`prism generate` 读它，
 > 其余（目录、胶水、命令号表、任务调度）全部自动生成。
 
 ## 0. 文件类型
@@ -65,7 +65,7 @@ file = "dcps.go"         # 自定义线格式实现（见 6c 节）
 - `cmd16` / `cmd32` **不接受任何 `[codec]` 额外键**，写了会报错。
 - `cmd32` 的命令号上限是 2 字节（`0xFFFF`），超出报错。
 - `custom` 不接受 `req_cmd` 之外的额外键；线格式由业务 `wire.Codec` 决定。
-- 换线格式只改这一行，`prism gen` 会重算命令号表与配对表。
+- 换线格式只改这一行，`prism generate` 会重算命令号表与配对表。
 
 ## 3. `[cache]`：服务级内存缓存
 
@@ -92,7 +92,7 @@ file = "dcps.go"         # 自定义线格式实现（见 6c 节）
 
 ## 4b. `*.sql`：数据表模型
 
-把 `CREATE TABLE` 放进**契约所在目录**，`prism gen` 会扫描并生成
+把 `CREATE TABLE` 放进**契约所在目录**，`prism generate` 会扫描并生成
 `services/<name>/model/`（一表一文件）：
 
 ```go
@@ -137,7 +137,7 @@ list, total, _ := model.QueryOtaTask().
   `h.Session.Send(ctx, "dev-1", ...)` / `h.Session.SendNoReply(ctx, "dev-1", ...)`；
   遍历在线设备用 `h.Session.OnlineClientIds()`，判在线用 `h.Session.IsClientOnline(id)`。
 
-  bind 有两条硬性约定，违反会在 `prism gen` 阶段报错：
+  bind 有两条硬性约定，违反会在 `prism generate` 阶段报错：
 
   1. **一个服务只能有一条 bind 路由**，且**必须有 `resp`**（登录必须回包，
      客户端才知道成败，也才有机会收到拒绝原因）；
@@ -169,7 +169,7 @@ list, total, _ := model.QueryOtaTask().
 
 - **`bind_method`**：身份的业务校验规则，在框架内置校验（非空 / 可打印 / ≤128 字节）
   之上追加格式约束。可选 `mac` / `uuid` / `sn` / `digits` / `ident`，写错会在
-  `prism gen` 阶段报错并列出全部可选值。
+  `prism generate` 阶段报错并列出全部可选值。
 - **`kind`**：决定生成哪种业务方法——
 
   | kind | 方向 | 生成的方法 | 驱动 |
@@ -250,96 +250,93 @@ db.DB()                            // 数据库；未配置 DSN 时返回 nil
 h.SetTimer(TaskPing, 10*time.Second)       // 运行期改周期，≤0 恢复 Timer 默认值
 ```
 
-## 6b. `[fileproxy]`：文件代理（U 盘 / OSS / 本地缓存）
+## 6b. `[httpproxy]`：边缘文件代理（OSS / URL / 本地目录）
 
-随服务启动一个 HTTP 服务，供本机 OTA 与**其他板子**拉取升级包：
+随服务启动一个 HTTP 文件代理：
 
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `enabled` | `false` | 是否随服务启动 |
-| `addr` | `:8080` | 监听地址；`0.0.0.0:8080` 允许别的板子访问 |
-| `self_addr` | 空 | 「本机访问自己」的地址；空则由 `addr` 推导（`0.0.0.0`/`:` 回落 `127.0.0.1`） |
-| `oss` | 空 | 回源 OSS 基础地址 |
-| `usb_dir` | 空 | U 盘挂载目录，如 `/mnt/usb/ota` |
+| `addr` | `:8080` | 监听地址；`0.0.0.0:8080` 允许其他设备访问 |
+| `self_addr` | 空 | 对外访问基础地址；空则由 `addr` 推导 |
 | `cache_dir` | `/tools/repos` | 本地缓存目录 |
-| `max_size_mb` | `4096` | 缓存上限；淘汰按最久未访问，宽限 30s 内的文件受保护 |
-| `max_concurrent` | `8` | 同时回源 OSS 的文件数上限；超出排队而不拒绝 |
-| `download_timeout` | `10m` | 单次回源超时 |
-| `oss_sign` | 空 | `v1`（阿里云 OSS）/ `v4`（S3 兼容）；空表示不签名 |
-| `oss_ak` / `oss_sk` | 空 | 必须成对；只存内存，不落盘、不打印 |
-| `oss_region` | `us-east-1` | `v4` 用 |
-| `oss_tls_ca` | 空 | 自建网关 CA（PEM 内容，直接写变量） |
-| `oss_tls_cert` / `oss_tls_key` | 空 | 双向认证的客户端证书与私钥（PEM 内容） |
+| `max_size_mb` | `4096` | 缓存上限 |
+| `oss` | 空 | OSS 基础地址，如 `https://bucket.oss-cn-hangzhou.aliyuncs.com` |
+| `oss_ak` / `oss_sk` | 空 | 阿里云 OSS V1 签名；必须成对 |
+| `usb_dir` | 空 | 本地目录 / U 盘挂载点 |
+
+驱动选择：
+
+```text
+usb_dir 非空                     → file 驱动
+oss + oss_ak/oss_sk              → oss 驱动（V1 签名）
+oss 但无 AK/SK                   → url 驱动（<oss>/{key}）
+```
 
 ```toml
-[fileproxy]
-enabled          = true
-addr             = "0.0.0.0:8080"
-oss              = "https://bucket.oss-cn-hangzhou.aliyuncs.com"
-usb_dir          = "/mnt/usb/ota"
-cache_dir        = "/tools/repos"
-max_concurrent   = 8
-oss_sign         = "v1"
-oss_ak           = "LTAI..."
-oss_sk           = "..."
-oss_tls_ca       = """-----BEGIN CERTIFICATE-----..."""
-oss_tls_cert     = """-----BEGIN CERTIFICATE-----..."""
-oss_tls_key      = """-----BEGIN PRIVATE KEY-----..."""
+[httpproxy]
+enabled     = true
+addr        = "0.0.0.0:8080"
+self_addr   = "http://192.168.1.10:8080"
+cache_dir   = "/tools/repos"
+max_size_mb = 4096
+
+# OSS 签名模式
+oss         = "https://bucket.oss-cn-hangzhou.aliyuncs.com"
+oss_ak      = "LTAI..."
+oss_sk      = "..."
+
+# 或者本地目录 / U 盘
+# usb_dir   = "/mnt/usb/ota"
 ```
 
 对外路由：
 
+```text
+GET /f/<key>        下载；支持 Range / HEAD / ETag
 ```
-GET /health         健康检查
-GET /status         缓存命中率、体积、U 盘文件数
-GET /api/usb        列出 U 盘可下载文件
-GET /usb/<path>     U 盘直读
-GET /oss/<path>     回源 OSS（带本地缓存与 singleflight 去重）
 
-`/status` 额外暴露 `pending`（在途回源数）与 `max_concurrent`；
-`/oss/` 失败时按上游语义返回状态码：上游 404/403 原样透传、上游 5xx 归 502、
-回源超时归 504，响应头 `X-OTA-Error` 带失败原因。
+`cmd/httpproxy` 额外提供：
+
+```text
+GET /proxy?url=     网页/文件下载代理（默认拒绝内网地址）
+GET /files          只读文件列表
+GET /api/files      文件列表 JSON
+POST /api/upload    上传（UploadDir + UploadToken）
+GET /status         运行统计
 ```
 
 ### 怎么用
 
-**① 契约开启**（见上面的 `[fileproxy]` 示例），`prism gen` 后会随服务一起启动，无需业务代码。
+**① 契约开启**，`prism generate` 后会随服务启动，无需业务代码。
 
-**② 业务里下发下载地址**：与 cache 完全同款——契约声明了
-`[fileproxy]` 就自动装配好，业务直接取单例；未声明时访问器照样存在、返回 nil
-（改契约开关不会让工程编译不过）。设备拿到的必须是**它自己能连**的地址，
-所以用 `OSSURL` / `USBURL` 拼，而不是手写字符串：
+**② 业务里拼下载地址**：
 
 ```go
-func (h *Handler) CheckOTA(ctx context.Context, req *pb.CheckOTAReq) (*pb.CheckOTAAns, error) {
-    fp := fileproxy.Proxy()
-    if fp == nil {
-        return nil, errors.New("契约未启用 [fileproxy]") // 与 Cache() 一样，未启用时为 nil
-    }
-    // 产出 http://<self_addr 或监听地址>/oss/fw/app_v2.bin（路径按段转义）
-    return &pb.CheckOTAAns{Url: fp.OSSURL("fw/app_v2.bin")}, nil
+fp := httpproxy.Proxy()
+if fp == nil {
+    return nil, errors.New("契约未启用 [httpproxy]")
 }
+// http://<self_addr>/f/fw/app_v2.bin
+return &pb.CheckOTAAns{Url: httpproxy.URL("fw/app_v2.bin")}, nil
 ```
 
-`BaseURL()` 的取法：优先 `self_addr`；未配置时由 `addr` 推导（监听在
-`0.0.0.0`/`:` 回落 `127.0.0.1`）。别的板子来拉包时，把 `addr` 设为
-`0.0.0.0:8080`、`self_addr` 设为本机对外 IP，下发的地址才是对的。
+`httpproxy.URL` 由生成器按 `self_addr` 生成；未配置 `self_addr` 时用监听地址推导。
 
-**③ 设备侧下载**：普通 HTTP GET，支持 Range 断点续传与 HEAD：
+**③ 设备侧下载**：
 
 ```bash
-curl -O http://192.168.1.10:8080/oss/fw/app_v2.bin        # 首次回源并缓存
-curl -C - -O http://192.168.1.10:8080/oss/fw/app_v2.bin   # 断点续传
-curl -I http://192.168.1.10:8080/oss/fw/app_v2.bin        # 只看大小
+curl -O http://192.168.1.10:8080/f/fw/app_v2.bin
+curl -C - -O http://192.168.1.10:8080/f/fw/app_v2.bin
+curl -I http://192.168.1.10:8080/f/fw/app_v2.bin
 ```
 
-**④ 运行期换源**（如 OSS 切到备用桶）：`fp.SetOSS("https://backup.oss-cn-hangzhou.aliyuncs.com")`，
-无需重启；`fp.ClearCache()` 清空本地缓存，`fp.Status()` 读命中率与在途数。
+说明：
 
-**⑤ 观测**：`GET /status` 的 `hits`/`misses`/`hit_rate` 判断缓存是否有效，
-`pending` 与 `max_concurrent` 判断是上游慢还是本地并发压满。
-
-TLS 材料只从配置变量读取，**不落 certs 目录**；构造 Transport 后不再保留 PEM。
+- 新引擎是 worker 边下边写 `.part`，客户端可以同时读；
+- 同一 key 只回源一次；
+- 失败重试 3 次后所有等待客户端一起失败；
+- 不再有 `oss_sign` / `oss_region` / `max_concurrent` / `download_timeout` / `oss_tls_*` 这些旧字段。
 
 ## 6c. `[codec] type = "custom"`：自定义帧格式
 
@@ -376,7 +373,7 @@ func FrameCodec(p *session.Peer) session.WireCodec
   `p.ClientID()` 或 `p.Conn().RemoteAddr()` 绑定。
 - 首次生成铺的骨架是「魔数 0x2323 + len(2) + cmd(1) + payload + crc32(4)」
   布局（即 DCPS 帧），换成别的协议只改骨架里的几个函数即可；骨架归业务，
-  `prism gen` 不会覆盖。
+  `prism generate` 不会覆盖。
 
 ## 7. `[[task]]`：本地周期任务
 
@@ -392,7 +389,7 @@ interval = "10m"
 
 ## 7. 校验规则速查
 
-`prism gen` / `prism check` 会在生成前把下面这些都拦下来：
+`prism generate` / `prism check` 会在生成前把下面这些都拦下来：
 
 | 报错关键字 | 触发条件 |
 |---|---|

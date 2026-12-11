@@ -1,0 +1,150 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="920" viewBox="0 0 1280 920" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans CJK SC','PingFang SC',sans-serif">
+<defs>
+  <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <path d="M 0 0 L 10 5 L 0 10 z" fill="#57606a"/>
+  </marker>
+  <style>
+    .title { font-size: 24px; font-weight: 700; fill:#1f2328; }
+    .sub   { font-size: 13px; fill:#656d76; }
+    .pkg   { font-size: 13px; font-weight: 700; fill:#1f2328; }
+    .desc  { font-size: 11px; fill:#57606a; }
+    .small { font-size: 10.5px; fill:#656d76; }
+    .panel { font-size: 14px; font-weight: 700; fill:#ffffff; }
+    .rule  { font-size: 12px; fill:#1f2328; }
+  </style>
+</defs>
+<rect width="1280" height="920" fill="#ffffff"/>
+
+<text x="40" y="46" class="title" text-anchor="start">Prism 目标架构</text>
+<text x="40" y="70" class="sub" text-anchor="start">构建时 / 运行时 / 可选边缘三层平面 · 依赖单向 · 每层可独立运行</text>
+<rect x="40" y="100" width="360" height="720" rx="10" fill="#f6faff" stroke="#b6d7f7"/>
+<rect x="40" y="100" width="360" height="34" rx="10" fill="#0969da"/>
+<text x="58" y="123" class="panel" text-anchor="start">① 构建时（build-time）</text>
+<rect x="64" y="156" width="312" height="54" rx="10" fill="#ffffff" stroke="#0969da"/>
+<rect x="64" y="156" width="6" height="54" rx="3" fill="#0969da"/>
+<text x="82" y="177" class="pkg" text-anchor="start">cmd/prism</text>
+<text x="82" y="195" class="desc" text-anchor="start">main / init / gen / check / doctor</text>
+<line x1="220" y1="210" x2="220" y2="238" stroke="#0969da" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="64" y="238" width="312" height="344" rx="10" fill="#ffffff" stroke="#b6d7f7"/>
+<text x="82" y="262" class="pkg" text-anchor="start">internal/generate</text>
+<rect x="82" y="278" width="132" height="48" rx="10" fill="#f6faff" stroke="#388bfd"/>
+<rect x="82" y="278" width="6" height="48" rx="3" fill="#388bfd"/>
+<text x="100" y="299" class="pkg" text-anchor="start">ir</text>
+<text x="100" y="317" class="desc" text-anchor="start">TOML → 契约模型</text>
+<rect x="226" y="278" width="132" height="48" rx="10" fill="#f6faff" stroke="#388bfd"/>
+<rect x="226" y="278" width="6" height="48" rx="3" fill="#388bfd"/>
+<text x="244" y="299" class="pkg" text-anchor="start">codec</text>
+<text x="244" y="317" class="desc" text-anchor="start">cmd16/32 · custom</text>
+<rect x="82" y="336" width="132" height="48" rx="10" fill="#f6faff" stroke="#388bfd"/>
+<rect x="82" y="336" width="6" height="48" rx="3" fill="#388bfd"/>
+<text x="100" y="357" class="pkg" text-anchor="start">emitter</text>
+<text x="100" y="375" class="desc" text-anchor="start">纯内存 Artifact</text>
+<rect x="226" y="336" width="132" height="48" rx="10" fill="#f6faff" stroke="#388bfd"/>
+<rect x="226" y="336" width="6" height="48" rx="3" fill="#388bfd"/>
+<text x="244" y="357" class="pkg" text-anchor="start">codegen</text>
+<text x="244" y="375" class="desc" text-anchor="start">GoFile / import</text>
+<rect x="82" y="394" width="132" height="48" rx="10" fill="#f6faff" stroke="#388bfd"/>
+<rect x="82" y="394" width="6" height="48" rx="3" fill="#388bfd"/>
+<text x="100" y="415" class="pkg" text-anchor="start">sqlmodel</text>
+<text x="100" y="433" class="desc" text-anchor="start">SQL → 表模型</text>
+<rect x="226" y="394" width="132" height="48" rx="10" fill="#f6faff" stroke="#388bfd"/>
+<rect x="226" y="394" width="6" height="48" rx="3" fill="#388bfd"/>
+<text x="244" y="415" class="pkg" text-anchor="start">sink</text>
+<text x="244" y="433" class="desc" text-anchor="start">唯一落盘点</text>
+<text x="82" y="470" class="desc" text-anchor="start">IR → emitter → sink</text>
+<text x="82" y="490" class="desc" text-anchor="start">pruneStale 清理过期生成物</text>
+<line x1="220" y1="582" x2="220" y2="606" stroke="#0969da" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="64" y="606" width="312" height="82" rx="10" fill="#ffffff" stroke="#0969da"/>
+<rect x="64" y="606" width="6" height="82" rx="3" fill="#0969da"/>
+<text x="82" y="627" class="pkg" text-anchor="start">生成的工程</text>
+<text x="82" y="645" class="desc" text-anchor="start">proto / app / services / main.go</text>
+<text x="82" y="720" class="small" text-anchor="start">生成器不 import 运行时核心</text>
+<rect x="440" y="100" width="480" height="720" rx="10" fill="#f4fcf8" stroke="#b7e4c7"/>
+<rect x="440" y="100" width="480" height="34" rx="10" fill="#1a7f37"/>
+<text x="458" y="123" class="panel" text-anchor="start">② 运行时（runtime）</text>
+<rect x="480" y="156" width="400" height="46" rx="10" fill="#ffffff" stroke="#1a7f37"/>
+<rect x="480" y="156" width="6" height="46" rx="3" fill="#1a7f37"/>
+<text x="498" y="177" class="pkg" text-anchor="start">generated main / app/boot</text>
+<text x="498" y="195" class="desc" text-anchor="start">New / Run / Stop</text>
+<line x1="680" y1="202" x2="680" y2="226" stroke="#1a7f37" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="480" y="226" width="400" height="46" rx="10" fill="#ffffff" stroke="#2da44e"/>
+<rect x="480" y="226" width="6" height="46" rx="3" fill="#2da44e"/>
+<text x="498" y="247" class="pkg" text-anchor="start">pkg/launcher</text>
+<text x="498" y="265" class="desc" text-anchor="start">Order / server 先 / Ready</text>
+<line x1="680" y1="272" x2="680" y2="296" stroke="#1a7f37" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="480" y="296" width="400" height="62" rx="10" fill="#ffffff" stroke="#2da44e"/>
+<rect x="480" y="296" width="6" height="62" rx="3" fill="#2da44e"/>
+<text x="498" y="317" class="pkg" text-anchor="start">pkg/assembly</text>
+<text x="498" y="335" class="desc" text-anchor="start">Config + Blueprint → Runtime</text>
+<text x="498" y="351" class="desc" text-anchor="start">Build 不联网</text>
+<line x1="680" y1="358" x2="680" y2="374" stroke="#1a7f37" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="480" y="374" width="400" height="62" rx="10" fill="#ffffff" stroke="#2da44e"/>
+<rect x="480" y="374" width="6" height="62" rx="3" fill="#2da44e"/>
+<text x="498" y="395" class="pkg" text-anchor="start">pkg/interaction</text>
+<text x="498" y="413" class="desc" text-anchor="start">Payload ↔ 消息 / Pipeline</text>
+<text x="498" y="429" class="desc" text-anchor="start">Hook / Egress / Scheduler</text>
+<line x1="680" y1="436" x2="680" y2="452" stroke="#1a7f37" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="480" y="452" width="400" height="62" rx="10" fill="#ffffff" stroke="#2da44e"/>
+<rect x="480" y="452" width="6" height="62" rx="3" fill="#2da44e"/>
+<text x="498" y="473" class="pkg" text-anchor="start">pkg/session</text>
+<text x="498" y="491" class="desc" text-anchor="start">连接 / 身份 / 配对</text>
+<text x="498" y="507" class="desc" text-anchor="start">派发 / lease</text>
+<line x1="680" y1="514" x2="680" y2="530" stroke="#1a7f37" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="480" y="530" width="400" height="62" rx="10" fill="#ffffff" stroke="#2da44e"/>
+<rect x="480" y="530" width="6" height="62" rx="3" fill="#2da44e"/>
+<text x="498" y="551" class="pkg" text-anchor="start">pkg/wire</text>
+<text x="498" y="569" class="desc" text-anchor="start">Frame / Codec</text>
+<text x="498" y="585" class="desc" text-anchor="start">cmd16 / cmd32 / custom</text>
+<line x1="680" y1="592" x2="680" y2="608" stroke="#1a7f37" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="480" y="608" width="400" height="62" rx="10" fill="#ffffff" stroke="#2da44e"/>
+<rect x="480" y="608" width="6" height="62" rx="3" fill="#2da44e"/>
+<text x="498" y="629" class="pkg" text-anchor="start">pkg/net</text>
+<text x="498" y="647" class="desc" text-anchor="start">TCP / UDP / FrameIO</text>
+<text x="480" y="706" class="small" text-anchor="start">组合根只允许出现在 assembly；</text>
+<text x="480" y="724" class="small" text-anchor="start">生成 main 不直接 import 下层细节。</text>
+<rect x="960" y="100" width="280" height="290" rx="10" fill="#fffaf0" stroke="#f0d9a8"/>
+<rect x="960" y="100" width="280" height="34" rx="10" fill="#9a6700"/>
+<text x="978" y="123" class="panel" text-anchor="start">③ 横切（cross-cutting）</text>
+<rect x="980" y="156" width="240" height="44" rx="10" fill="#ffffff" stroke="#bf8700"/>
+<rect x="980" y="156" width="6" height="44" rx="3" fill="#bf8700"/>
+<text x="998" y="177" class="pkg" text-anchor="start">pkg/trace</text>
+<text x="998" y="195" class="desc" text-anchor="start">trace_id / ctx</text>
+<rect x="980" y="214" width="240" height="44" rx="10" fill="#ffffff" stroke="#bf8700"/>
+<rect x="980" y="214" width="6" height="44" rx="3" fill="#bf8700"/>
+<text x="998" y="235" class="pkg" text-anchor="start">pkg/log</text>
+<text x="998" y="253" class="desc" text-anchor="start">Builder + Sink</text>
+<rect x="980" y="272" width="240" height="44" rx="10" fill="#ffffff" stroke="#bf8700"/>
+<rect x="980" y="272" width="6" height="44" rx="3" fill="#bf8700"/>
+<text x="998" y="293" class="pkg" text-anchor="start">pkg/observe</text>
+<text x="998" y="311" class="desc" text-anchor="start">Hook / Do / Counter</text>
+<line x1="1100" y1="200" x2="1100" y2="214" stroke="#bf8700" stroke-width="1.8" marker-end="url(#arrow)"/>
+<line x1="1100" y1="258" x2="1100" y2="272" stroke="#bf8700" stroke-width="1.8" marker-end="url(#arrow)"/>
+<text x="980" y="340" class="small" text-anchor="start">trace ← log ← observe</text>
+<rect x="960" y="410" width="280" height="410" rx="10" fill="#fff7f0" stroke="#f0c9a8"/>
+<rect x="960" y="410" width="280" height="34" rx="10" fill="#bc4c00"/>
+<text x="978" y="433" class="panel" text-anchor="start">④ 可选 / 边缘</text>
+<rect x="980" y="466" width="240" height="42" rx="10" fill="#ffffff" stroke="#bc4c00"/>
+<rect x="980" y="466" width="6" height="42" rx="3" fill="#bc4c00"/>
+<text x="998" y="487" class="pkg" text-anchor="start">pkg/cache</text>
+<text x="998" y="505" class="desc" text-anchor="start">分片内存 KV</text>
+<rect x="980" y="514" width="240" height="42" rx="10" fill="#ffffff" stroke="#bc4c00"/>
+<rect x="980" y="514" width="6" height="42" rx="3" fill="#bc4c00"/>
+<text x="998" y="535" class="pkg" text-anchor="start">pkg/db</text>
+<text x="998" y="553" class="desc" text-anchor="start">SQLite + Query</text>
+<rect x="980" y="562" width="240" height="42" rx="10" fill="#ffffff" stroke="#bc4c00"/>
+<rect x="980" y="562" width="6" height="42" rx="3" fill="#bc4c00"/>
+<text x="998" y="583" class="pkg" text-anchor="start">pkg/jobs</text>
+<text x="998" y="601" class="desc" text-anchor="start">可持久化任务</text>
+<rect x="980" y="620" width="240" height="150" rx="10" fill="#ffffff" stroke="#bc4c00"/>
+<text x="996" y="642" class="pkg" text-anchor="start">pkg/httpproxy</text>
+<text x="996" y="662" class="small" text-anchor="start">contract / server / drivers</text>
+<text x="996" y="680" class="small" text-anchor="start">internal/{entry,store,worker,bus}</text>
+<text x="996" y="698" class="small" text-anchor="start">cmd/httpproxy</text>
+<text x="996" y="716" class="small" text-anchor="start">cmd/httpproxy-selftest</text>
+<text x="996" y="744" class="small" text-anchor="start">独立子系统，不 import 核心</text>
+<rect x="40" y="840" width="1200" height="56" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="58" y="864" class="pkg" text-anchor="start">依赖铁律：</text>
+<text x="150" y="864" class="rule" text-anchor="start">build-time ↛ runtime core   ·   optional ↛ core   ·   public ↛ internal   ·   server ↛ driver   ·   driver ↛ server</text>
+<text x="58" y="886" class="rule" text-anchor="start">可独立运行：contract / entry / store / worker / bus / server / drivers / httpproxy 都能单独测试；cmd 只做参数解析。</text>
+</svg>

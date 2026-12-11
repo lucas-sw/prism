@@ -23,7 +23,7 @@ make cli && export PATH="$PWD/.bin:$PATH"
 
 prism init demo && cd demo
 go mod edit -replace github.com/lucas-sw/prism=$PRISM_REPO   # 未发版时指向本地
-prism gen && go mod tidy && go run .
+prism generate && go mod tidy && go run .
 ```
 
 **应该看到**双端在同一进程内跑通：
@@ -42,21 +42,21 @@ prism gen && go mod tidy && go run .
 | **可插拔线格式** | `cmd16` / `cmd32` 内置，私有协议用 `[codec] type="custom"` 注入 `wire.Codec` |
 | **两种传输** | `tcp://` 与 `udp://`，业务代码完全无感（UDP 一报文一帧，不加长度前缀） |
 | **五种处理器形态** | `handle` 收+回 / `notify` 只收 / `once` 一次 / `periodic` 周期 / `emit` 按需推送 |
-| **依赖挂在 handler 上** | `h.Session` / `h.SetTimer`；缓存走 `cache.Set/Get`，数据库走 `db.DB()`，代理走 `fileproxy.Proxy()` |
+| **依赖挂在 handler 上** | `h.Session` / `h.SetTimer`；缓存走 `cache.Set/Get`，数据库走 `db.DB()`，代理走 `httpproxy.Proxy()` |
 | **一报文一文件** | 每条路由一个文件，文件名 = 方法名，全部平铺在 `handler/` |
 | **`z_` 前缀 = 不要改** | `z_handler` / `z_tasks` / `z_session` 每次覆盖；`z_timer` 首次生成后归你 |
 | **public 暴露能力** | 入站路由暴露处理能力、`emit` 路由暴露发送能力，其他模块经 `app.<Svc>` 调用 |
 | **可持有句柄** | `boot.New` 只装配；`svc.Run` 才监听（阻塞）；`svc.Stop` 幂等；`svc.API/svc.Handler` 可直接调 |
 | **SQL → model** | 契约同目录的 `*.sql` 自动生成 gorm 风格的 model（基于 `pkg/db`，不引入 gorm） |
-| **文件代理** | `[fileproxy]` 随服务启动：OSS 回源（AK/SK 签名）+ U 盘直读 + 本地缓存 |
-| **零循环依赖** | `services/A` 禁止 import `services/B`，跨服务只经 `app/service` |
+| **文件代理** | `[httpproxy]` 随服务启动：OSS 回源（AK/SK 签名）+ U 盘直读 + 本地缓存 |
+| **零循环依赖** | `services/A` 禁止 import `services/B`，跨服务只经 `app` |
 
 ## 分层架构
 
 ```text
 L7 业务    services/<svc>/handler/*.go        手写
 L6 装配    pkg/assembly                       Config + Blueprint → Runtime
-L5 生成    internal/gen                       IR → Driver → Emitter → Sink
+L5 生成    internal/generate                       IR → Driver → Emitter → Sink
 L4 交互    pkg/interaction                    消息编解码 / 中间件 / Hook / Egress
 L3 会话    pkg/session                        配对 / 派发 / 身份 / 有序关闭
 L2 线协议  pkg/wire                           Frame / Codec / CodecFactory
@@ -104,15 +104,14 @@ enabled = true
 shards  = 8
 ttl     = "10m"
 
-[fileproxy]                        # 可选：随服务启动的文件代理
-enabled    = true
-addr       = "0.0.0.0:8080"        # 别的板子也能来拉包
-cache_dir  = "/tools/repos"
-oss        = "https://bucket.oss-cn-hangzhou.aliyuncs.com"
-usb_dir    = "/mnt/usb/ota"
-oss_sign   = "v1"                  # 阿里云 OSS；v4 用于 S3 兼容
-oss_ak     = "LTAI..."
-oss_sk     = "..."
+[httpproxy]                        # 可选：随服务启动的边缘文件代理
+enabled     = true
+addr        = "0.0.0.0:8080"       # 别的板子也能来拉包
+cache_dir   = "/tools/repos"
+max_size_mb = 4096
+oss         = "https://bucket.oss-cn-hangzhou.aliyuncs.com"
+oss_ak      = "LTAI..."            # 配 AK/SK 走 OSS 驱动；不配则按 URL 模板回源
+oss_sk      = "..."
 
 [[route]]
 from     = "client"
@@ -158,7 +157,7 @@ kind   = "emit"                    # 只生成发送方法，业务按需推送
 `lease` | `0`（关闭） | 空闲租约：超过该时长没有入站帧就判定离线 |
 `order` | 未指定 | 启动次序，越小越先；默认 server 先、client 后 |
 `cache` | 关闭 | 服务级缓存 |
-`fileproxy` | 关闭 | 文件代理（OSS 回源 / U 盘 / 缓存） |
+`httpproxy` | 关闭 | 文件代理（OSS 回源 / U 盘 / 缓存） |
 `[[task]]` | — | 不绑报文的本地周期任务：`name` + `interval` |
 
 `[[route]]`：
@@ -173,7 +172,7 @@ kind   = "emit"                    # 只生成发送方法，业务按需推送
 `interval_from` | — | 应答里可改周期的字段名（仅客户端） |
 `bind` | — | 客户端登录帧的身份字段（整数会转成十进制字符串） |
 `bind_method` | `To`+字段 | 覆盖身份方法名 |
-`public` | `false` | 暴露到 `api.go` / `app/service`（入站路由或 `emit`） |
+`public` | `false` | 暴露到 `api.go` / `app`（入站路由或 `emit`） |
 
 方法名固定为报文名去掉 `Req` 后缀（`CheckOTAReq` → `CheckOTA`），不能自定义。
 
@@ -201,10 +200,9 @@ services/<service>/            手写为主
 │   ├── cache.go               单例 + 泛型 Set/Get/GetOrSet（覆盖）
 │   ├── key.go                 缓存键（首次生成，归你）
 │   └── cmodel.go              缓存类型与 TTL（首次生成，归你）
-├── fileproxy/                 声明 [fileproxy] 才有
-│   └── fileproxy.go           代理单例（覆盖）
-├── db/                        *.sql → struct + Create/Get/Modify/Remove，含 db.go 连接单例
-├── db/                        *.sql → struct + Create/Get/Modify/Remove（生成）
+├── httpproxy/                 声明 [httpproxy] 才有
+│   └── httpproxy.go           代理单例（覆盖）
+├── db/                        *.sql → struct + CRUD，含 db.go 连接单例
 │   └── migrations/            SQLite 建表 DDL（生成）
 └── handler/
     ├── handler.go             Handler 结构体（手写，可加字段）
@@ -281,7 +279,7 @@ kind     = "emit"
 public   = true
 ```
 
-生成 `services/<svc>/api.go`（每次覆盖）与 `app/service/global.go`：
+生成 `services/<svc>/api.go`（每次覆盖）与 `app/facade.go`：
 
 ```go
 // services/<svc>/api.go
@@ -289,7 +287,7 @@ func (a *API) ChargingStatePull(ctx context.Context, req *pb.ChargingStatePullRe
     return a.h.ChargingStatePull(ctx, req)
 }
 
-// app/service/global.go
+// app/facade.go
 var Dcps DcpsAPI
 type DcpsAPI interface {
     ChargingStatePull(ctx context.Context, req *pb.ChargingStatePullReq) (*pb.ChargingStatePullRes, error)
@@ -330,11 +328,11 @@ func (h *Handler) Report(ctx context.Context, req *pb.ReportReq) (*pb.ReportAns,
 }
 ```
 
-每个工具一个包：声明了 `[cache]` 才有 `cache.Set/Get`，声明了 `[db]` 才有 `db.DB()`，声明了 `[fileproxy]` 才有 `fileproxy.Proxy()`。没声明就不生成，用错在编译期报错。
+每个工具一个包：声明了 `[cache]` 才有 `cache.Set/Get`，声明了 `[db]` 才有 `db.DB()`，声明了 `[httpproxy]` 才有 `httpproxy.Proxy()`。没声明就不生成，用错在编译期报错。
 
 ## `*.sql` → model
 
-把 `CREATE TABLE` 放在**契约同目录**，`prism gen` 生成 `services/<svc>/db/`：
+把 `CREATE TABLE` 放在**契约同目录**，`prism generate` 生成 `services/<svc>/db/`：
 
 ```sql
 CREATE TABLE `ota` (
@@ -371,27 +369,52 @@ _ = got.Remove()
 方法不传 `db`：内部用 `DB()`（同包）。建表 DDL 由 `db/migrations` 包内嵌，
 启动时 `db.Migrate` 执行（MySQL 结构自动转写为 SQLite）。
 
-## `[fileproxy]`：文件代理
+## `[httpproxy]`：边缘文件代理
 
-随服务启动一个 HTTP 服务，供本机 OTA 与**其他板子**拉包：
+随服务启动一个 HTTP 文件代理，供本机 OTA 与其他设备拉包：
 
-```
-GET /health        健康检查
-GET /status        命中率、缓存体积、U 盘文件数
-GET /api/usb       U 盘可下载文件清单
-GET /usb/<path>    U 盘直读
-GET /oss/<path>    回源 OSS（本地缓存 + singleflight 去重）
+```text
+GET /f/<key>        下载；支持 Range / HEAD / ETag
+GET /proxy?url=     网页/文件下载代理（需在独立 cmd/httpproxy 或 Config 里开启）
+GET /files          只读文件列表（需开启 WebUI）
+GET /api/files      文件列表 JSON
+POST /api/upload    上传到指定目录（需配置 UploadDir + UploadToken）
 ```
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `addr` | `:8080` | 监听地址；`0.0.0.0:8080` 允许别的板子访问 |
-| `self_addr` | 空 | 本机回访地址；空则由 `addr` 推导（`0.0.0.0` → `127.0.0.1`） |
+| `enabled` | `false` | 是否随服务启动 |
+| `addr` | `:8080` | 监听地址 |
+| `self_addr` | 空 | 对外访问基础地址；空则由 `addr` 推导 |
 | `cache_dir` | `/tools/repos` | 缓存目录 |
-| `max_concurrent` | `8` | 同时回源 OSS 的文件数上限；超出排队 |
-| `oss_sign` | 空 | `v1`（阿里云 OSS）/ `v4`（S3 兼容） |
-| `oss_ak` / `oss_sk` | 空 | 成对配置；只存内存 |
-| `oss_tls_ca` / `oss_tls_cert` / `oss_tls_key` | 空 | PEM 内容直接写变量，**不落 certs 目录** |
+| `max_size_mb` | `4096` | 缓存上限 |
+| `oss` | 空 | OSS 基础地址；配 AK/SK 走 OSS 驱动，否则走 URL 模板 |
+| `oss_ak` / `oss_sk` | 空 | OSS 签名；必须成对 |
+| `usb_dir` | 空 | 本地目录 / U 盘挂载点，走 `file` 驱动 |
+
+```toml
+[httpproxy]
+enabled     = true
+addr        = "0.0.0.0:8080"
+self_addr   = "http://192.168.1.10:8080"
+cache_dir   = "/tools/repos"
+max_size_mb = 4096
+oss         = "https://bucket.oss-cn-hangzhou.aliyuncs.com"
+oss_ak      = "LTAI..."
+oss_sk      = "..."
+```
+
+业务里拼下载地址：
+
+```go
+fp := httpproxy.Proxy()
+if fp == nil {
+    return nil, errors.New("契约未启用 [httpproxy]")
+}
+return &pb.CheckOTAAns{Url: httpproxy.URL("fw/app_v2.bin")}, nil
+```
+
+`httpproxy.URL` 生成 `http://<self_addr>/f/<key>`；`Proxy()` 用于直接操作代理。
 
 ## 边界
 
@@ -435,7 +458,7 @@ QoS 去重 | UDP/MQTT 的重复投递需业务幂等 |
 
 ```bash
 prism init [dir] [-m <module>]   # 初始化可运行工程
-prism gen                        # 生成 app/，补 services/ 骨架与 model
+prism generate                        # 生成 app/，补 services/ 骨架与 model
 prism check                      # 契约校验 + 领域隔离红线
 prism tree                       # 查看分组 / 服务 / 文件归属
 prism doctor [-install]          # 工具链自检与安装

@@ -50,7 +50,7 @@ func Register(s Spec) {
 	}
 	for _, old := range registry {
 		if old.Name == s.Name {
-			panic("app: 服务 " + s.Name + " 重复注册 -> Hint: gen/boot/boot.go 的 RegisterAll 只应注册一次")
+			panic("app: 服务 " + s.Name + " 重复注册 -> Hint: app/boot/boot.go 的 RegisterAll 只应注册一次")
 		}
 	}
 	registry = append(registry, s)
@@ -107,7 +107,7 @@ func Run(ctx context.Context, logger *slog.Logger, opts ...Option) error {
 		return err
 	}
 	if len(selected) == 0 {
-		return fmt.Errorf("app: 没有可启动的服务 -> Hint: 检查 gen/boot/boot.go 的 RegisterAll")
+		return fmt.Errorf("app: 没有可启动的服务 -> Hint: 检查 app/boot/boot.go 的 RegisterAll")
 	}
 
 	names := make([]string, len(selected))

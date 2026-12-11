@@ -48,13 +48,13 @@ func run(args []string) int {
 	}
 	switch args[0] {
 	case "init":
-		return cmdInitV1(args[1:])
-	case "gen":
-		return cmdGenV1(args[1:])
+		return cmdInit(args[1:])
+	case "generate":
+		return cmdGenerate(args[1:])
 	case "tree":
 		return cmdTree(args[1:])
 	case "check":
-		return cmdCheckV1(args[1:])
+		return cmdCheck(args[1:])
 	case "doctor":
 		return cmdDoctor(args[1:])
 	case "doc":
@@ -84,7 +84,7 @@ func usage() {
 用法:
   prism init [dir] [-m|--module <go-module>]
                           初始化一个开箱可运行的双端工程
-  prism gen               扫描 proto/ → 生成 gen/ 并按需创建 services/ 骨架
+  prism generate               扫描 proto/ → 生成 app/ 与 internal/ 并按需创建 services/ 骨架
   prism tree              查看工程目录：分组 / 服务 / 文件归属
   prism check             校验契约与领域隔离红线
   prism doctor [-install] 检查工具链（go / protoc / protoc-gen-go）
@@ -92,14 +92,14 @@ func usage() {
   prism version           打印版本
 
 示例:
-  prism init demo && cd demo && prism gen && go run .
+  prism init demo && cd demo && prism generate && go run .
 
 目录约定:
   proto/<group>/*.proto       消息定义（手写）
   proto/<group>/*.toml        契约：1 个 TOML = 1 个服务（含 listen 或 dial）
   proto/<group>/*.spec.toml   纯契约（不含端点），供端点契约 use 复用
   app/pb/                     消息代码与命令号常量（生成）
-  app/service/                      跨服务门面 p.Log / p.Cache / p.DB / p.<Service>（生成）
+  app/                      跨服务门面 p.Log / p.Cache / p.DB / p.<Service>（生成）
   app/boot/<service>/         编解码装配、路由分发、启停编排（生成）
   services/<service>/         handler.go / api.go（手写，gen 不覆盖）
 

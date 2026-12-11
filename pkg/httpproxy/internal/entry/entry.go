@@ -10,48 +10,23 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/lucas-sw/prism/pkg/httpproxy/contract"
 )
 
-// State 是 Entry 的生命周期。
-type State int
+// State / Snapshot 的公共契约在 contract 包；这里保留别名便于调用方使用。
+type State = contract.State
 
 const (
-	StateNew State = iota
-	StateFetching
-	StateRetrying
-	StateStreaming
-	StateReady
-	StateFailed
+	StateNew       = contract.StateNew
+	StateFetching  = contract.StateFetching
+	StateRetrying  = contract.StateRetrying
+	StateStreaming = contract.StateStreaming
+	StateReady     = contract.StateReady
+	StateFailed    = contract.StateFailed
 )
 
-// String 返回状态名。
-func (s State) String() string {
-	switch s {
-	case StateNew:
-		return "new"
-	case StateFetching:
-		return "fetching"
-	case StateRetrying:
-		return "retrying"
-	case StateStreaming:
-		return "streaming"
-	case StateReady:
-		return "ready"
-	case StateFailed:
-		return "failed"
-	}
-	return "unknown"
-}
-
-// Snapshot 是给 server 与观测读的一致性快照。
-type Snapshot struct {
-	Written int64
-	Size    int64 // -1 表示未知
-	ETag    string
-	State   State
-	Err     error
-	Since   time.Time // 最近一次失败时间（冷却用）
-}
+type Snapshot = contract.Snapshot
 
 // Entry 是一个缓存对象的唯一可变状态。
 type Entry struct {
@@ -63,9 +38,11 @@ type Entry struct {
 	file *os.File
 }
 
+var _ contract.Entry = (*Entry)(nil)
+
 // New 创建状态。
 func New(key string) *Entry {
-	e := &Entry{Key: key, snap: Snapshot{Size: -1}}
+	e := &Entry{Key: key, snap: Snapshot{Key: key, Size: -1}}
 	e.cond = sync.NewCond(&e.mu)
 	return e
 }
@@ -202,6 +179,18 @@ func (e *Entry) Revive() {
 	}
 	e.mu.Unlock()
 	e.cond.Broadcast()
+}
+
+// Close 关闭 Entry 持有的文件句柄（幂等）。
+func (e *Entry) Close() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.file == nil {
+		return nil
+	}
+	err := e.file.Close()
+	e.file = nil
+	return err
 }
 
 // Reader 返回从 off 到 end 的读者；end=-1 表示到文件尾。

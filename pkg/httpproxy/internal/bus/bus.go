@@ -6,10 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lucas-sw/prism/pkg/httpproxy/contract"
 	"github.com/lucas-sw/prism/pkg/httpproxy/internal/entry"
-	"github.com/lucas-sw/prism/pkg/httpproxy/internal/fetch"
-	"github.com/lucas-sw/prism/pkg/httpproxy/internal/observe"
-	"github.com/lucas-sw/prism/pkg/httpproxy/internal/store"
 	"github.com/lucas-sw/prism/pkg/httpproxy/internal/worker"
 )
 
@@ -18,10 +16,10 @@ const Cooldown = 30 * time.Second
 
 // Manager 维护 key → Entry，并按需启动 Worker。
 type Manager struct {
-	St  *store.Disk
-	F   fetch.Fetcher
-	Obs observe.Observer
-	Ctr *observe.Counter
+	St  contract.Store
+	F   contract.Fetcher
+	Obs contract.Observer
+	Ctr contract.Metrics
 	Ctx context.Context
 
 	mu      sync.Mutex
@@ -30,7 +28,7 @@ type Manager struct {
 }
 
 // New 创建编排器。
-func New(ctx context.Context, st *store.Disk, f fetch.Fetcher, obs observe.Observer, ctr *observe.Counter) *Manager {
+func New(ctx context.Context, st contract.Store, f contract.Fetcher, obs contract.Observer, ctr contract.Metrics) *Manager {
 	return &Manager{
 		St: st, F: f, Obs: obs, Ctr: ctr, Ctx: ctx,
 		entries: make(map[string]*entry.Entry), running: make(map[string]bool),
@@ -40,7 +38,7 @@ func New(ctx context.Context, st *store.Disk, f fetch.Fetcher, obs observe.Obser
 // Get 返回 key 的 Entry；必要时启动 Worker。
 //
 // 第二个返回值为 true 表示处于失败冷却期，调用方应回 503。
-func (m *Manager) Get(key string) (*entry.Entry, bool) {
+func (m *Manager) Get(key string) (contract.EntryReader, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -56,11 +54,14 @@ func (m *Manager) Get(key string) (*entry.Entry, bool) {
 			return e, true
 		}
 		e.Revive()
+		if m.Obs != nil {
+			m.Obs.State(contract.StateEvent{Key: key, From: snap.State.String(), To: e.Snapshot().State.String()})
+		}
 	}
 
 	if !m.running[key] {
 		m.running[key] = true
-		w := &worker.Worker{Entry: e, Store: m.St, Fetch: m.F, Obs: m.Obs, Ctr: m.Ctr}
+		w := &worker.Worker{Key: key, Entry: e, Store: m.St, Fetch: m.F, Obs: m.Obs, Ctr: m.Ctr}
 		go func() {
 			defer func() {
 				m.mu.Lock()

@@ -10,10 +10,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/lucas-sw/prism/pkg/httpproxy/internal/entry"
-	"github.com/lucas-sw/prism/pkg/httpproxy/internal/fetch"
-	"github.com/lucas-sw/prism/pkg/httpproxy/internal/observe"
-	"github.com/lucas-sw/prism/pkg/httpproxy/internal/store"
+	"github.com/lucas-sw/prism/pkg/httpproxy/contract"
 )
 
 // Attempts 是固定尝试次数（不暴露配置）。
@@ -21,11 +18,22 @@ const Attempts = 3
 
 // Worker 执行单个 key 的下载。
 type Worker struct {
-	Entry *entry.Entry
-	Store *store.Disk
-	Fetch fetch.Fetcher
-	Obs   observe.Observer
-	Ctr   *observe.Counter
+	Key   string
+	Entry contract.EntryWriter
+	Store contract.Store
+	Fetch contract.Fetcher
+	Obs   contract.Observer
+	Ctr   contract.Metrics
+}
+
+// transition 执行一次状态修改并上报状态迁移。
+func (w *Worker) transition(fn func()) {
+	from := w.Entry.Snapshot().State
+	fn()
+	to := w.Entry.Snapshot().State
+	if from != to && w.Obs != nil {
+		w.Obs.State(contract.StateEvent{Key: w.Key, From: from.String(), To: to.String()})
+	}
 }
 
 // Run 最多尝试 Attempts 次；全部失败则 Entry.Fail(err)。
@@ -33,7 +41,7 @@ func (w *Worker) Run(ctx context.Context) {
 	var last error
 	for i := 1; i <= Attempts; i++ {
 		if i > 1 {
-			w.Entry.Retrying(i)
+			w.transition(func() { w.Entry.Retrying(i) })
 			select {
 			case <-time.After(BackoffFn(i)):
 			case <-ctx.Done():
@@ -56,51 +64,51 @@ func (w *Worker) Run(ctx context.Context) {
 // finish 记录失败并广播。
 func (w *Worker) finish(err error) {
 	if w.Ctr != nil {
-		w.Ctr.Failed.Add(1)
+		w.Ctr.AddFailed()
 	}
-	w.Entry.Fail(err)
+	w.transition(func() { w.Entry.Fail(err) })
 }
 
 // attempt 是一次完整尝试（握手 + 收流 + 提交）。
 func (w *Worker) attempt(ctx context.Context) error {
-	w.Entry.Begin()
+	w.transition(w.Entry.Begin)
 
 	// 已有完整 .bin：直接复用（进程重启后也能命中缓存）。
 	if f, size, etag, ok := w.reuse(); ok {
-		w.Entry.SetSize(size, etag)
+		w.transition(func() { w.Entry.SetSize(size, etag) })
 		w.Entry.SetFile(f, size)
-		w.Entry.Done(f, size)
+		w.transition(func() { w.Entry.Done(f, size) })
 		return nil
 	}
 
-	p, err := w.Store.OpenPart(w.Entry.Key)
+	p, err := w.Store.OpenPart(w.Key)
 	if err != nil {
 		return Local(err)
 	}
 	written := p.Size
 
-	obj, err := w.Fetch.Open(ctx, w.Entry.Key, written)
+	obj, err := w.Fetch.Open(ctx, w.Key, written)
 	if err != nil {
 		return err
 	}
 	if w.Ctr != nil {
-		w.Ctr.Fetches.Add(1)
+		w.Ctr.AddFetch()
 	}
 	defer obj.Body.Close()
 
 	// 上游不支持续传（回了 200）：清空重下。
 	if obj.Start != written {
-		if err := w.Store.TruncatePart(w.Entry.Key); err != nil {
+		if err := w.Store.TruncatePart(w.Key); err != nil {
 			return Local(err)
 		}
 		if err := p.File.Truncate(0); err != nil {
 			return Local(err)
 		}
 		written = 0
-		w.Entry.Reset()
+		w.transition(w.Entry.Reset)
 	}
 
-	w.Entry.SetSize(obj.Size, obj.ETag)
+	w.transition(func() { w.Entry.SetSize(obj.Size, obj.ETag) })
 	w.Entry.SetFile(p.File, written)
 
 	start := time.Now()
@@ -118,21 +126,21 @@ func (w *Worker) attempt(ctx context.Context) error {
 			break
 		}
 		if rerr != nil {
-			return fmt.Errorf("%w: read upstream: %v", fetch.ErrTransient, rerr)
+			return fmt.Errorf("%w: read upstream: %v", contract.ErrTransient, rerr)
 		}
 	}
 
 	if obj.Size >= 0 && written != obj.Size {
-		return fmt.Errorf("%w: short read: got %d, want %d", fetch.ErrTransient, written, obj.Size)
+		return fmt.Errorf("%w: short read: got %d, want %d", contract.ErrTransient, written, obj.Size)
 	}
 
-	if err := w.Store.Commit(w.Entry.Key, written, obj.ETag); err != nil {
+	if err := w.Store.Commit(w.Key, written, obj.ETag); err != nil {
 		return Local(err)
 	}
-	w.Entry.Done(p.File, written)
+	w.transition(func() { w.Entry.Done(p.File, written) })
 	if w.Obs != nil {
-		w.Obs.Fetch(observe.FetchEvent{
-			Key: w.Entry.Key, Attempt: 1, Status: 200,
+		w.Obs.Fetch(contract.FetchEvent{
+			Key: w.Key, Attempt: 1, Status: 200,
 			Bytes: written, Dur: time.Since(start),
 		})
 	}
@@ -141,7 +149,7 @@ func (w *Worker) attempt(ctx context.Context) error {
 
 // reuse 检查是否已有完整 .bin，返回只读句柄（进程重启后也能命中缓存）。
 func (w *Worker) reuse() (*os.File, int64, string, bool) {
-	bin := w.Store.ObjectPath(w.Entry.Key, ".bin")
+	bin := w.Store.ObjectPath(w.Key, ".bin")
 	st, err := os.Stat(bin)
 	if err != nil || st.Size() <= 0 {
 		return nil, 0, "", false
@@ -151,7 +159,7 @@ func (w *Worker) reuse() (*os.File, int64, string, bool) {
 		return nil, 0, "", false
 	}
 	etag := ""
-	if m, ok, err := w.Store.Meta(w.Entry.Key); err == nil && ok {
+	if m, ok, err := w.Store.Meta(w.Key); err == nil && ok {
 		etag = m.ETag
 	}
 	return f, st.Size(), etag, true

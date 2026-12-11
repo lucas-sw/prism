@@ -69,3 +69,30 @@ type Observer interface {
     State(StateEvent)
 }
 ```
+
+## 包布局
+
+```text
+pkg/httpproxy/
+├── contract/            公共契约：Entry / Fetcher / Store / Observer
+├── httputil/            公共 HTTP 工具：BuildObject / NewTransport
+├── origin/              云驱动公共配置与签名工具
+├── server/              HTTP 层：/f/<key>、Range、HEAD、/proxy、/files、上传
+├── oss/                 阿里云 OSS 驱动
+├── cos/                 腾讯云 COS 驱动
+├── obs/                 华为云 OBS 驱动
+├── kodo/                七牛云 Kodo 驱动
+├── s3/                  S3 兼容驱动
+├── httporigin/          明文 HTTP 源站
+├── urlorigin/           URL 模板
+├── fileorigin/          本地目录 / U 盘
+├── internal/bus/        key → Entry，单 worker 编排
+├── internal/entry/      .part 状态与 tailReader
+├── internal/worker/     回源、重试、commit
+├── internal/store/      .part / .bin / .meta
+├── internal/observe/    Counter 实现
+└── httpproxy.go        公共门面：Config / New / Handler / Stats
+```
+
+`server` 不 import 驱动，驱动不 import `server`；所有 public 子包只依赖
+`contract` / `httputil` / `origin`，不依赖 `internal`。

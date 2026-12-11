@@ -5,6 +5,23 @@
 
 ## [Unreleased]
 
+### BREAKING：`prism gen` 更名为 `prism generate`
+
+- CLI 子命令 `gen` 改为 `generate`；
+- 生成器包 `internal/gen` 改为 `internal/generate`；
+- 入口文件 `cmd/prism/genv1.go` 改为 `generatev1.go`；
+- 生成目录统一为 `app/`（消息 / 门面 / boot），不再使用旧 `gen/` 目录；
+- 文档、archtest、Makefile 同步更新。
+
+### BREAKING：清理旧 fileproxy 命名，统一到 httpproxy
+
+- TOML 契约段 `[fileproxy]` 更名为 `[httpproxy]`；
+- 生成目录 `services/<svc>/fileproxy/` 更名为 `services/<svc>/httpproxy/`；
+- 生成访问器改为 `httpproxy.Proxy()` / `httpproxy.URL(key)`，下载路径统一为 `/f/<key>`；
+- 删除 `pkg/httpproxy.LegacyConfig` 与 `compat.go`，生成器直接装配 `Config`；
+- 旧字段 `oss_sign` / `oss_region` / `max_concurrent` / `download_timeout` / `oss_tls_*`
+  不再生成；OSS 配 AK/SK 走 `oss` 驱动，不配走 `url` 驱动。
+
 ### 生成器：修复 `Modify` 多字段更新的参数错位
 
 - `services/<svc>/db` 模型的 `Modify(map[string]any)` 之前按 map 迭代顺序

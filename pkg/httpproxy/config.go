@@ -2,9 +2,16 @@ package httpproxy
 
 import (
 	"fmt"
-	"time"
 
-	"github.com/lucas-sw/prism/pkg/httpproxy/internal/fetch"
+	"github.com/lucas-sw/prism/pkg/httpproxy/cos"
+	"github.com/lucas-sw/prism/pkg/httpproxy/fileorigin"
+	"github.com/lucas-sw/prism/pkg/httpproxy/httporigin"
+	"github.com/lucas-sw/prism/pkg/httpproxy/kodo"
+	"github.com/lucas-sw/prism/pkg/httpproxy/obs"
+	"github.com/lucas-sw/prism/pkg/httpproxy/origin"
+	"github.com/lucas-sw/prism/pkg/httpproxy/oss"
+	"github.com/lucas-sw/prism/pkg/httpproxy/s3"
+	"github.com/lucas-sw/prism/pkg/httpproxy/urlorigin"
 )
 
 // Config 是对外的全部配置。
@@ -51,38 +58,31 @@ type Upstream struct {
 }
 
 // OSS 是阿里云 OSS 驱动配置（worker → 上游，走 TLS）。
-type OSS = fetch.OSSConfig
+type OSS = oss.Config
 
 // HTTPOrigin 是明文 HTTP 源站配置（默认方式）。
-type HTTPOrigin = fetch.HTTPConfig
+type HTTPOrigin = httporigin.Config
 
 // COS 是腾讯云 COS 驱动配置。
-type COS = fetch.COSConfig
+type COS = cos.Config
 
 // OBS 是华为云 OBS 驱动配置。
-type OBS = fetch.OBSConfig
+type OBS = obs.Config
 
 // Kodo 是七牛云 Kodo 驱动配置。
-type Kodo = fetch.KodoConfig
+type Kodo = kodo.Config
 
 // S3 是 S3 兼容存储驱动配置（AWS / MinIO 等）。
-type S3 = fetch.S3Config
+type S3 = s3.Config
 
 // URLOrigin 是「完整 URL 模板」驱动配置（适用于预签名 URL）。
-type URLOrigin = fetch.URLConfig
+type URLOrigin = urlorigin.Config
 
 // FileOrigin 是本地目录（U 盘 / 挂载盘）驱动配置。
-type FileOrigin = fetch.FileConfig
+type FileOrigin = fileorigin.Config
 
 // BaseConfig 是各驱动共用的连接与签名参数。
-type BaseConfig = fetch.BaseConfig
-
-// 内部默认值。
-const (
-	defaultExpires = 10 * time.Minute
-	defaultDial    = 10 * time.Second
-	defaultRead    = 60 * time.Second
-)
+type BaseConfig = origin.BaseConfig
 
 // withDefaults 填充默认值。
 func (c *Config) withDefaults() {
@@ -102,12 +102,7 @@ func (c *Config) withDefaults() {
 	case "file", "usb":
 		c.Upstream.File.SetDefaults()
 	case "http", "":
-		if c.Upstream.HTTP.DialTimeout <= 0 {
-			c.Upstream.HTTP.DialTimeout = defaultDial
-		}
-		if c.Upstream.HTTP.ReadTimeout <= 0 {
-			c.Upstream.HTTP.ReadTimeout = defaultRead
-		}
+		c.Upstream.HTTP.SetDefaults()
 	}
 }
 
@@ -125,29 +120,4 @@ func (c *Config) Validate() error {
 	default:
 		return fmt.Errorf("httpproxy: unknown upstream driver %q (want oss/cos/obs/kodo/s3/url/http)", c.Upstream.Driver)
 	}
-}
-
-// toFetch 转成驱动配置。
-func (c Config) toFetch() fetch.Config {
-	return fetch.Config{
-		Driver: c.Upstream.Driver,
-		OSS:    c.Upstream.OSS,
-		COS:    c.Upstream.COS,
-		OBS:    c.Upstream.OBS,
-		Kodo:   c.Upstream.Kodo,
-		S3:     c.Upstream.S3,
-		URL:    c.Upstream.URL,
-		File:   c.Upstream.File,
-		HTTP:   c.Upstream.HTTP,
-	}
-}
-
-// fillBase 给某个驱动的公共参数填默认值。
-func fillBase(b interface {
-	SetDefaults()
-}, enabled bool) {
-	if !enabled {
-		return
-	}
-	b.SetDefaults()
 }

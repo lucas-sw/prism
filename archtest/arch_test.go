@@ -118,7 +118,7 @@ func TestFrameworkHasNoPanel(t *testing.T) {
 	for _, pkg := range []string{
 		mod + "/pkg/net", mod + "/pkg/wire", mod + "/pkg/session",
 		mod + "/pkg/interaction", mod + "/pkg/assembly", mod + "/cmd/prism",
-		mod + "/internal/gen",
+		mod + "/internal/generate",
 	} {
 		deps := depsOf(t, pkg)
 		for bad := range forbidden {
@@ -240,7 +240,7 @@ func TestCoreStackDoesNotImportOptionalOrAssembly(t *testing.T) {
 		mod + "/pkg/wire",
 		mod + "/pkg/session",
 		mod + "/pkg/interaction",
-		mod + "/internal/gen",
+		mod + "/internal/generate",
 	} {
 		deps := depsOf(t, pkg)
 		for _, bad := range forbidden {
@@ -256,7 +256,7 @@ func TestOptionalInfraHasNoReverseCoupling(t *testing.T) {
 	core := []string{
 		mod + "/pkg/net", mod + "/pkg/wire", mod + "/pkg/session",
 		mod + "/pkg/interaction", mod + "/pkg/assembly",
-		mod + "/cmd/prism", mod + "/internal/gen",
+		mod + "/cmd/prism", mod + "/internal/generate",
 	}
 	for _, infra := range []string{mod + "/pkg/cache", mod + "/pkg/db", mod + "/pkg/httpproxy"} {
 		deps := depsOf(t, infra)
@@ -319,6 +319,85 @@ func TestFrameworkDoesNotDependOnJobs(t *testing.T) {
 	} {
 		if depsOf(t, pkg)[mod+"/pkg/jobs"] {
 			t.Fatalf("%s 反向依赖了 pkg/jobs", pkg)
+		}
+	}
+}
+
+// TestHTTPProxyPackageLayers 锁定 httpproxy 的包布局：
+// server 只处理 HTTP，oss 只处理上游，二者不能互相 import，也不能
+// 把编排/存储/worker 拉到同一层。
+func TestHTTPProxyPackageLayers(t *testing.T) {
+	cases := []struct {
+		name      string
+		pkg       string
+		forbidden []string
+	}{
+		{
+			name: "server 不依赖上游驱动与编排",
+			pkg:  mod + "/pkg/httpproxy/server",
+			forbidden: []string{
+				mod + "/pkg/httpproxy/oss",
+				mod + "/pkg/httpproxy/internal/bus",
+				mod + "/pkg/httpproxy/internal/worker",
+				mod + "/pkg/httpproxy/internal/store",
+			},
+		},
+		{
+			name: "oss 不依赖 server/编排/存储",
+			pkg:  mod + "/pkg/httpproxy/oss",
+			forbidden: []string{
+				mod + "/pkg/httpproxy/server",
+				mod + "/pkg/httpproxy/internal/bus",
+				mod + "/pkg/httpproxy/internal/worker",
+				mod + "/pkg/httpproxy/internal/store",
+				mod + "/pkg/httpproxy/internal/entry",
+			},
+		},
+		{
+			name: "drivers 不依赖 server、编排或存储",
+			pkg:  mod + "/pkg/httpproxy/cos",
+			forbidden: []string{
+				mod + "/pkg/httpproxy/server",
+				mod + "/pkg/httpproxy/internal/bus",
+				mod + "/pkg/httpproxy/internal/worker",
+				mod + "/pkg/httpproxy/internal/store",
+				mod + "/pkg/httpproxy/internal/entry",
+			},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			deps := depsOf(t, c.pkg)
+			for _, bad := range c.forbidden {
+				if deps[bad] {
+					t.Fatalf("%s 依赖了 %s", c.pkg, bad)
+				}
+			}
+		})
+	}
+}
+
+// TestHTTPProxyPublicPackagesDoNotImportInternal 锁死 public 子包边界。
+func TestHTTPProxyPublicPackagesDoNotImportInternal(t *testing.T) {
+	for _, pkg := range []string{
+		mod + "/pkg/httpproxy/contract",
+		mod + "/pkg/httpproxy/httputil",
+		mod + "/pkg/httpproxy/origin",
+		mod + "/pkg/httpproxy/server",
+		mod + "/pkg/httpproxy/oss",
+		mod + "/pkg/httpproxy/cos",
+		mod + "/pkg/httpproxy/obs",
+		mod + "/pkg/httpproxy/kodo",
+		mod + "/pkg/httpproxy/s3",
+		mod + "/pkg/httpproxy/httporigin",
+		mod + "/pkg/httpproxy/urlorigin",
+		mod + "/pkg/httpproxy/fileorigin",
+	} {
+		deps := depsOf(t, pkg)
+		for dep := range deps {
+			if strings.Contains(dep, "/pkg/httpproxy/internal/") {
+				t.Fatalf("%s 依赖了 internal 包 %s", pkg, dep)
+			}
 		}
 	}
 }

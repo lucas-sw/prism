@@ -6,6 +6,7 @@
 /demo
 /protoc-gen-prism
 /prism
+/httpproxy-selftest
 
 # ---- 生成临时文件 ----
 *.desc

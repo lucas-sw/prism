@@ -1,31 +1,30 @@
 package httpproxy
 
 import (
-	"github.com/lucas-sw/prism/pkg/httpproxy/internal/fetch"
-	"github.com/lucas-sw/prism/pkg/httpproxy/internal/observe"
+	"github.com/lucas-sw/prism/pkg/httpproxy/contract"
 	"github.com/lucas-sw/prism/pkg/log"
 )
 
 // Observer 接收代理的运行事件；用户可实现它接入自己的日志/指标系统。
-type Observer = observe.Observer
+type Observer = contract.Observer
 
 // RequestEvent 是一次客户端请求。
-type RequestEvent = observe.RequestEvent
+type RequestEvent = contract.RequestEvent
 
 // FetchEvent 是一次回源尝试。
-type FetchEvent = observe.FetchEvent
+type FetchEvent = contract.FetchEvent
 
 // StateEvent 是状态迁移。
-type StateEvent = observe.StateEvent
+type StateEvent = contract.StateEvent
 
 // Noop 是默认实现。
-type Noop = observe.Noop
+type Noop = contract.Noop
 
 // 上游错误，供调用方判断。
 var (
-	ErrNotFound  = fetch.ErrNotFound
-	ErrForbidden = fetch.ErrForbidden
-	ErrTransient = fetch.ErrTransient
+	ErrNotFound  = contract.ErrNotFound
+	ErrForbidden = contract.ErrForbidden
+	ErrTransient = contract.ErrTransient
 )
 
 // logObserver 把事件写成结构化日志。
