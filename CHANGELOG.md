@@ -5,6 +5,34 @@
 
 ## [Unreleased]
 
+### httpproxy：重写文件代理（替代 pkg/fileproxy）
+
+- 新引擎：worker 边下边传（`.part`），客户端可实时读取；同 key 单飞
+- 多驱动：`oss` / `cos` / `obs` / `kodo` / `s3` / `url` / `file`（U 盘）
+- 客户端侧纯 HTTP；TLS 只用于 worker → 上游
+- 内置 `/proxy?url=` 网页下载代理（默认拒绝内网地址）、`/files` + `/api/files`
+  文件列表、`POST /api/upload` 上传（token 鉴权）
+- `/status` 暴露 Requests / Fetches / Failed / BytesSent 与缓存体积
+- 旧 `pkg/fileproxy` 的 USB/签名等能力由新驱动取代
+
+### 生成器：工具拆包 + 泛型缓存
+
+- `services/<svc>/infra/` 拆为 `cache/` + `fileproxy/` + `db/`
+- `cache/cache.go` 生成单例与泛型 API：`Set/Get/GetOrSet/Delete/Has`，
+  支持 `WithTTL` / `WithCodec`（Auto：proto.Message 走 proto，其余 JSON）
+- `cache/key.go` / `cache/cmodel.go` 首次生成，归业务：键、类型、TTL
+- `db/db.go` 与表模型同包，模型直接调 `DB()`
+
+### 会话：空闲租约与失败统一
+
+- 契约新增 `lease`：超过该时长没有入站帧即判定离线
+- 服务端：注册表剔除 + `OnOffline` + `OnOfflineReason(reason)`
+- 客户端：自动重连并重新登录（未配 reconnect 时以 lease 为间隔）
+- `Peer.Fail(reason, err)`：读失败 / 写失败 / 租约到期统一关闭连接，
+  首因留存、关闭幂等（对齐 net/http persistConn）
+- 测试矩阵：服务端租约下线、客户端租约重登、心跳续约不误杀、写失败关闭
+
+
 ### BREAKING：重划 L1–L4 分层，移除信封（envelope）编解码
 
 - 新增 **L2 `pkg/wire`**：`Frame` / `Codec` / `CodecFactory` 与内置 `LenCmdCodec`
