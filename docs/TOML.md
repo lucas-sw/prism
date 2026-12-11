@@ -177,7 +177,7 @@ list, total, _ := model.QueryOtaTask().
   | `notify` | 对端发起 + 无 `resp` | `(ctx, req) error` | 收到报文 |
   | `once` | 本端发起 | `(ctx) error` | 连接建立后一次 |
   | `periodic` | 本端发起 | `(ctx) error` | 按 `Timer` 周期 |
-  | `emit` | 本端发起 | `(ctx, req) (*pb.Ans, error)` | **业务自己调**，框架不调度 |
+  | `emit` | 本端发起 | 服务端：`(ctx, ids []T, req) ([]*pb.Ans, error)`；客户端：`(ctx, req) (*pb.Ans, error)` | **业务自己调**，框架不调度 |
 
   四种驱动方式一览：
 

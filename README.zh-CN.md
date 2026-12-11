@@ -221,7 +221,7 @@ main.go                        入口，只调用 boot.MustRun(ctx)
 | `notify` | 对端发起 + 无 `resp` | `(ctx, req) error` | 收到报文，不回包 |
 | `once` | 本端发起 + `kind = "once"` | `(ctx) error` | 连接建立后一次（登录） |
 | `periodic` | 本端发起 + `kind = "periodic"` | `(ctx) error` + `Timer(task)` | 按周期（心跳、上报） |
-| `emit` | 本端发起 + `kind = "emit"` | `(ctx, req) (*pb.Ans, error)` | **业务按需调**，框架不调度 |
+| `emit` | 本端发起 + `kind = "emit"` | 服务端：`(ctx, ids []T, req) ([]*pb.Ans, error)`；客户端：`(ctx, req) (*pb.Ans, error)` | **业务按需调**，框架不调度 |
 
 ```go
 // handle：收 + 回
