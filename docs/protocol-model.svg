@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1000" viewBox="0 0 1500 1000" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans CJK SC','PingFang SC',sans-serif">
+<defs>
+  <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#57606a"/></marker>
+  <style>
+    .title{font-size:24px;font-weight:700;fill:#1f2328}
+    .sub{font-size:13px;fill:#656d76}
+    .pkg{font-size:14px;font-weight:700;fill:#1f2328}
+    .desc{font-size:11.5px;fill:#57606a}
+    .note{font-size:11.5px;fill:#1f2328}
+    .head{font-size:13px;font-weight:700;fill:#ffffff}
+    .code{font-family:ui-monospace,Menlo,monospace;font-size:10px;fill:#e6edf3}
+  </style>
+</defs>
+<rect width="1500" height="1000" fill="#ffffff"/>
+
+<text x="40" y="44" class="title" text-anchor="start">Prism 多协议模型</text>
+<text x="40" y="68" class="sub" text-anchor="start">同一套 Handler / Session / Pipeline，换 wire.Codec 就换线格式；TCP / UDP 由 net.FrameIO 收口</text>
+<rect x="40" y="96" width="660" height="800" rx="12" fill="#f7fbff" stroke="#b6d7f7"/>
+<rect x="40" y="96" width="660" height="32" rx="10" fill="#0969da"/>
+<text x="58" y="117" class="head" text-anchor="start">协议栈（从下往上）</text>
+<rect x="100" y="700" width="540" height="66" rx="10" fill="#eef6ff" stroke="#b6d7f7"/>
+<text x="118" y="725" class="pkg" text-anchor="start" style="fill:#1f2328">网络</text>
+<text x="118" y="747" class="desc" text-anchor="start" style="fill:#1f2328">TCP / UDP：字节流 / 数据报</text>
+<rect x="100" y="590" width="540" height="66" rx="10" fill="#a5d6ff" stroke="#79c0ff"/>
+<text x="118" y="615" class="pkg" text-anchor="start" style="fill:#1f2328">pkg/net · FrameIO</text>
+<text x="118" y="637" class="desc" text-anchor="start" style="fill:#1f2328">TCP：流式一帧作用域；UDP：一报文一帧</text>
+<rect x="100" y="480" width="540" height="66" rx="10" fill="#79c0ff" stroke="#388bfd"/>
+<text x="118" y="505" class="pkg" text-anchor="start" style="fill:#ffffff">pkg/wire · Codec</text>
+<text x="118" y="527" class="desc" text-anchor="start" style="fill:#ffffff">ReadFrame / WriteFrame；cmd16 / cmd32 / custom</text>
+<rect x="100" y="370" width="540" height="66" rx="10" fill="#58a6ff" stroke="#1f6feb"/>
+<text x="118" y="395" class="pkg" text-anchor="start" style="fill:#ffffff">pkg/session · Peer</text>
+<text x="118" y="417" class="desc" text-anchor="start" style="fill:#ffffff">方向判定 / seq / 请求应答配对 / 分发</text>
+<rect x="100" y="260" width="540" height="66" rx="10" fill="#388bfd" stroke="#0550ae"/>
+<text x="118" y="285" class="pkg" text-anchor="start" style="fill:#ffffff">pkg/interaction</text>
+<text x="118" y="307" class="desc" text-anchor="start" style="fill:#ffffff">Payload ↔ proto；Pipeline / Hook / Egress</text>
+<rect x="100" y="150" width="540" height="66" rx="10" fill="#0969da" stroke="#0550ae"/>
+<text x="118" y="175" class="pkg" text-anchor="start" style="fill:#ffffff">业务 Handler</text>
+<text x="118" y="197" class="desc" text-anchor="start" style="fill:#ffffff">只处理业务消息，不感知帧格式</text>
+<line x1="370" y1="700" x2="370" y2="656" stroke="#0969da" stroke-width="2" marker-end="url(#arrow)"/>
+<line x1="370" y1="590" x2="370" y2="546" stroke="#0969da" stroke-width="2" marker-end="url(#arrow)"/>
+<line x1="370" y1="480" x2="370" y2="436" stroke="#0969da" stroke-width="2" marker-end="url(#arrow)"/>
+<line x1="370" y1="370" x2="370" y2="326" stroke="#0969da" stroke-width="2" marker-end="url(#arrow)"/>
+<line x1="370" y1="260" x2="370" y2="216" stroke="#0969da" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="740" y="96" width="720" height="800" rx="12" fill="#f4fcf8" stroke="#b7e4c7"/>
+<rect x="740" y="96" width="720" height="32" rx="10" fill="#1a7f37"/>
+<text x="758" y="117" class="head" text-anchor="start">协议由 TOML 选择，由 CodecFactory 实例化</text>
+<rect x="780" y="150" width="640" height="60" rx="10" fill="#ffffff" stroke="#2da44e"/>
+<text x="798" y="175" class="pkg" text-anchor="start" style="fill:#1f2328">[codec] type = "cmd16"</text>
+<text x="798" y="197" class="desc" text-anchor="start" style="fill:#1f2328">固定 1 字节命令号；无 seq；同一命令单在飞</text>
+<rect x="780" y="225" width="640" height="60" rx="10" fill="#ffffff" stroke="#2da44e"/>
+<text x="798" y="250" class="pkg" text-anchor="start" style="fill:#1f2328">[codec] type = "cmd32"</text>
+<text x="798" y="272" class="desc" text-anchor="start" style="fill:#1f2328">4 字节命令号 + seq；同一命令可并发</text>
+<rect x="780" y="300" width="640" height="72" rx="10" fill="#ffffff" stroke="#2da44e"/>
+<text x="798" y="325" class="pkg" text-anchor="start" style="fill:#1f2328">[codec] type = "custom"</text>
+<text x="798" y="347" class="desc" text-anchor="start" style="fill:#1f2328">实现 WireCodec() wire.CodecFactory；每条连接一个实例</text>
+<text x="780" y="390" class="note" text-anchor="start">custom 实现文件示例：</text>
+<rect x="780" y="404" width="640" height="120" rx="8" fill="#0d1117"/>
+<text x="800" y="432" class="code" text-anchor="start">func WireCodec() wire.CodecFactory {</text>
+<text x="800" y="454" class="code" text-anchor="start">    return func() wire.Codec { return codec{} }</text>
+<text x="800" y="476" class="code" text-anchor="start">}</text>
+<text x="800" y="498" class="code" text-anchor="start">func (codec) ReadFrame(r io.Reader) (wire.Frame, error)</text>
+<text x="800" y="520" class="code" text-anchor="start">func (codec) WriteFrame(w io.Writer, f wire.Frame) error</text>
+<text x="780" y="560" class="note" text-anchor="start">同一个 Handler 不用改；换 codec 只改契约与线格式实现。</text>
+<text x="780" y="590" class="note" text-anchor="start">TCP / UDP 差异由 FrameIO 吸收：</text>
+<text x="780" y="615" class="desc" text-anchor="start">TCP：ReadScope 包住「一帧」的读；UDP：一次读一个数据报。</text>
+<text x="780" y="640" class="desc" text-anchor="start">payload 仍是 protobuf；加解密、魔数、CRC 都在 Codec 里。</text>
+<rect x="780" y="680" width="300" height="110" rx="10" fill="#f6faff" stroke="#b6d7f7"/>
+<text x="798" y="705" class="pkg" text-anchor="start" style="fill:#1f2328">cmd16</text>
+<text x="798" y="727" class="desc" text-anchor="start" style="fill:#1f2328">1 字节 cmd</text>
+<text x="798" y="744" class="desc" text-anchor="start" style="fill:#1f2328">无 seq</text>
+<text x="798" y="761" class="desc" text-anchor="start" style="fill:#1f2328">单在飞</text>
+<text x="798" y="778" class="desc" text-anchor="start" style="fill:#1f2328">紧凑</text>
+<rect x="1100" y="680" width="320" height="110" rx="10" fill="#f6faff" stroke="#b6d7f7"/>
+<text x="1118" y="705" class="pkg" text-anchor="start" style="fill:#1f2328">cmd32</text>
+<text x="1118" y="727" class="desc" text-anchor="start" style="fill:#1f2328">4 字节 cmd</text>
+<text x="1118" y="744" class="desc" text-anchor="start" style="fill:#1f2328">seq 配对</text>
+<text x="1118" y="761" class="desc" text-anchor="start" style="fill:#1f2328">可并发</text>
+<text x="1118" y="778" class="desc" text-anchor="start" style="fill:#1f2328">可多路</text>
+<rect x="780" y="810" width="640" height="60" rx="10" fill="#fffaf0" stroke="#f0d9a8"/>
+<text x="798" y="835" class="pkg" text-anchor="start" style="fill:#1f2328">custom</text>
+<text x="798" y="857" class="desc" text-anchor="start" style="fill:#1f2328">DCPS / CISS / 私有帧：完全由业务 Codec 决定</text>
+<rect x="40" y="920" width="1420" height="34" rx="6" fill="#fff8f0" stroke="#f0c9a8"/>
+<text x="58" y="942" class="note" text-anchor="start">关键：协议差异止于 wire.Codec；业务层只看到 proto.Message 与 cmd。</text>
+</svg>

@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1040" viewBox="0 0 1500 1040" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans CJK SC','PingFang SC',sans-serif">
+<defs>
+  <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#57606a"/></marker>
+  <style>
+    .title{font-size:24px;font-weight:700;fill:#1f2328}
+    .sub{font-size:13px;fill:#656d76}
+    .ak{font-size:13px;font-weight:700;fill:#1f2328}
+    .msg{font-size:11px;fill:#1f2328}
+    .desc{font-size:11px;fill:#57606a}
+    .note{font-size:11.5px;fill:#1f2328}
+    .head{font-size:13px;font-weight:700;fill:#ffffff}
+  </style>
+</defs>
+<rect width="1500" height="1040" fill="#ffffff"/>
+
+<text x="40" y="44" class="title" text-anchor="start">Prism 消息发送模型</text>
+<text x="40" y="68" class="sub" text-anchor="start">业务只调用 Session / Egress；关联号、等待表、分帧、编解码都在下面完成</text>
+<rect x="45" y="90" width="170" height="58" rx="10" fill="#ffffff" stroke="#0969da"/>
+<text x="130" y="118" class="ak" text-anchor="middle">Handler</text>
+<line x1="130" y1="148" x2="130" y2="930" stroke="#c9d1d9" stroke-dasharray="5 5"/>
+<rect x="245" y="90" width="170" height="58" rx="10" fill="#ffffff" stroke="#0969da"/>
+<text x="330" y="118" class="ak" text-anchor="middle">Session</text>
+<line x1="330" y1="148" x2="330" y2="930" stroke="#c9d1d9" stroke-dasharray="5 5"/>
+<rect x="445" y="90" width="170" height="58" rx="10" fill="#ffffff" stroke="#0969da"/>
+<text x="530" y="118" class="ak" text-anchor="middle">Egress</text>
+<line x1="530" y1="148" x2="530" y2="930" stroke="#c9d1d9" stroke-dasharray="5 5"/>
+<rect x="645" y="90" width="170" height="58" rx="10" fill="#ffffff" stroke="#0969da"/>
+<text x="730" y="118" class="ak" text-anchor="middle">Peer (L3)</text>
+<line x1="730" y1="148" x2="730" y2="930" stroke="#c9d1d9" stroke-dasharray="5 5"/>
+<rect x="845" y="90" width="170" height="58" rx="10" fill="#ffffff" stroke="#0969da"/>
+<text x="930" y="118" class="ak" text-anchor="middle">Wire.C (L2)</text>
+<line x1="930" y1="148" x2="930" y2="930" stroke="#c9d1d9" stroke-dasharray="5 5"/>
+<rect x="1045" y="90" width="170" height="58" rx="10" fill="#ffffff" stroke="#0969da"/>
+<text x="1130" y="118" class="ak" text-anchor="middle">Net (L1)</text>
+<line x1="1130" y1="148" x2="1130" y2="930" stroke="#c9d1d9" stroke-dasharray="5 5"/>
+<rect x="1245" y="90" width="170" height="58" rx="10" fill="#ffffff" stroke="#1a7f37"/>
+<text x="1330" y="118" class="ak" text-anchor="middle">Remote</text>
+<line x1="1330" y1="148" x2="1330" y2="930" stroke="#c9d1d9" stroke-dasharray="5 5"/>
+<line x1="130" y1="215" x2="330" y2="215" stroke="#0969da" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="230.0" y="207" class="msg" text-anchor="middle">Send(ctx, cmd, req, resp)</text>
+<line x1="330" y1="265" x2="530" y2="265" stroke="#0969da" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="430.0" y="257" class="msg" text-anchor="middle">Call(conn, cmd, req, resp)</text>
+<path d="M 530 295 h 90 v 34 h -90" fill="none" stroke="#0969da" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="630" y="299" class="msg" text-anchor="start">Encode + timeout / retry / Hook</text>
+<line x1="530" y1="365" x2="730" y2="365" stroke="#0969da" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="630.0" y="357" class="msg" text-anchor="middle">Call(ctx, cmd, payload)</text>
+<path d="M 730 395 h 90 v 34 h -90" fill="none" stroke="#0969da" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="830" y="399" class="msg" text-anchor="start">seq / waiting[(replyCmd,seq)]</text>
+<line x1="730" y1="465" x2="930" y2="465" stroke="#0969da" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="830.0" y="457" class="msg" text-anchor="middle">WriteFrame(Cmd, Seq, Payload)</text>
+<line x1="930" y1="515" x2="1130" y2="515" stroke="#0969da" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="1030.0" y="507" class="msg" text-anchor="middle">WriteScope / bytes</text>
+<line x1="1130" y1="565" x2="1330" y2="565" stroke="#0969da" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="1230.0" y="557" class="msg" text-anchor="middle">network (TCP / UDP)</text>
+<line x1="1330" y1="625" x2="1130" y2="625" stroke="#1a7f37" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="1230.0" y="617" class="msg" text-anchor="middle">response bytes</text>
+<line x1="1130" y1="675" x2="930" y2="675" stroke="#1a7f37" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="1030.0" y="667" class="msg" text-anchor="middle">ReadScope / bytes</text>
+<line x1="930" y1="725" x2="730" y2="725" stroke="#1a7f37" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="830.0" y="717" class="msg" text-anchor="middle">ReadFrame</text>
+<path d="M 730 755 h 90 v 34 h -90" fill="none" stroke="#1a7f37" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="830" y="759" class="msg" text-anchor="start">deliver(replyCmd, seq)</text>
+<line x1="730" y1="825" x2="530" y2="825" stroke="#1a7f37" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="630.0" y="817" class="msg" text-anchor="middle">ch &lt;- payload</text>
+<line x1="530" y1="875" x2="330" y2="875" stroke="#1a7f37" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="430.0" y="867" class="msg" text-anchor="middle">Unmarshal(resp)</text>
+<line x1="330" y1="925" x2="130" y2="925" stroke="#1a7f37" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="230.0" y="917" class="msg" text-anchor="middle">return</text>
+<text x="40" y="985" class="note" text-anchor="start">关键语义：</text>
+<text x="130" y="985" class="desc" text-anchor="start">cmd16 → seq 为空 → 同一命令单在飞；cmd32 → seq 唯一 → 可并发；SendNoReply → 不分配 seq，不等待。</text>
+<text x="40" y="1008" class="desc" text-anchor="start">入站请求：Net → Wire → Peer.readLoop → serve → Pipeline → Handler → writeReply；Egress 负责 Encode/Decode、timeout、retry、Hook。</text>
+</svg>

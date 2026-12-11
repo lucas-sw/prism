@@ -9,7 +9,7 @@
 [![Go](https://img.shields.io/badge/go-1.21%2B-00ADD8)](https://go.dev)
 [![License](https://img.shields.io/github/license/lucas-sw/prism)](LICENSE)
 
-[使用手册](docs/USAGE.md) · [TOML 关键字](docs/TOML.md) · [整体分层](docs/OVERALL-LAYERS.md) · [生成工程](docs/GENERATED-PROJECT.md) · [生成器](docs/GENERATE.md)
+[使用手册](docs/USAGE.md) · [TOML 关键字](docs/TOML.md) · [核心模型](docs/MODELS.md) · [整体分层](docs/OVERALL-LAYERS.md) · [生成工程](docs/GENERATED-PROJECT.md) · [生成器](docs/GENERATE.md)
 
 </div>
 
@@ -488,4 +488,5 @@ services/       业务为主
 - 使用手册：[docs/USAGE.md](docs/USAGE.md)
 - 整体分层：[docs/OVERALL-LAYERS.md](docs/OVERALL-LAYERS.md)
 - 生成工程架构：[docs/GENERATED-PROJECT.md](docs/GENERATED-PROJECT.md)
+- 核心模型：消息发送 / 多服务隔离 / 多协议：[docs/MODELS.md](docs/MODELS.md)
 - 生成器实现：[docs/GENERATE.md](docs/GENERATE.md)
