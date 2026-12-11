@@ -13,7 +13,7 @@ BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 # 与 VERSION 分开：VERSION 可能是 v0.2.1-dirty 或短 commit，那样写进 go.mod 会解析失败。
 DEP_VERSION ?= $(shell git describe --tags --abbrev=0 2>/dev/null || echo v0.2.1)
 LDFLAGS   := -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildTime=$(BUILD_TIME) \
-             -X main.moduleDir=$(CURDIR) -X main.depVersion=$(DEP_VERSION)
+             -X main.depVersion=$(DEP_VERSION)
 
 .PHONY: all build test arch cli doctor clean verify verify-fast selftest
 

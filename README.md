@@ -38,17 +38,9 @@ prism doctor
 ## 创建并运行一个双端工程
 
 ```bash
-PRISM_REPO=$(pwd)
-
 prism init demo
-cd demo
-
-# 未发版时，把依赖指向本地仓库
-go mod edit -replace github.com/lucas-sw/prism="$PRISM_REPO"
-
-prism generate
-go mod tidy
-go run .
+cd demo && prism generate
+go mod tidy && go run .
 ```
 
 应该看到双端在同一进程内跑通：

@@ -15,15 +15,8 @@ var (
 	// commit 与 buildTime 同样由构建注入，缺省为空。
 	commit    = ""
 	buildTime = ""
-	// moduleDir 是构建时所在仓库的绝对路径（make cli 注入）。
-	// 有它时 prism init 直接写 replace，指向本地源码，做到开箱即用；
-	// 发布版没有它，则退回 require 已发布版本。
-	moduleDir = ""
-	// depVersion 是 prism init 写进生成工程 go.mod 的依赖版本（make cli 注入
-	// 最近的 tag，如 v0.2.1）。它必须是仓库里真实存在的 tag：写成从未发布过的
-	// v0.0.0（本地 replace 的占位版本）会让别的机器 go mod tidy 直接报
-	// "unknown revision v0.0.0"。
-	depVersion = "v0.2.4"
+	// depVersion 是 prism init 写进生成工程 go.mod 的依赖版本。
+	depVersion = "v0.2.5"
 )
 
 func init() {
