@@ -31,6 +31,7 @@ type Upstream struct {
 	Kodo   Kodo
 	S3     S3
 	URL    URLOrigin
+	File   FileOrigin
 	HTTP   HTTPOrigin
 }
 
@@ -52,8 +53,11 @@ type Kodo = fetch.KodoConfig
 // S3 是 S3 兼容存储驱动配置（AWS / MinIO 等）。
 type S3 = fetch.S3Config
 
-// URLOrigin 是「完整 URL 模板」驱动配置（适用于预签名地址）。
+// URLOrigin 是「完整 URL 模板」驱动配置（适用于预签名 URL）。
 type URLOrigin = fetch.URLConfig
+
+// FileOrigin 是本地目录（U 盘 / 挂载盘）驱动配置。
+type FileOrigin = fetch.FileConfig
 
 // BaseConfig 是各驱动共用的连接与签名参数。
 type BaseConfig = fetch.BaseConfig
@@ -80,6 +84,8 @@ func (c *Config) withDefaults() {
 		c.Upstream.S3.SetDefaults()
 	case "url":
 		c.Upstream.URL.SetDefaults()
+	case "file", "usb":
+		c.Upstream.File.SetDefaults()
 	case "http", "":
 		if c.Upstream.HTTP.DialTimeout <= 0 {
 			c.Upstream.HTTP.DialTimeout = defaultDial
@@ -99,7 +105,7 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("httpproxy: max_size must be non-negative")
 	}
 	switch c.Upstream.Driver {
-	case "", "http", "oss", "cos", "obs", "kodo", "s3", "url":
+	case "", "http", "oss", "cos", "obs", "kodo", "s3", "url", "file", "usb":
 		return nil
 	default:
 		return fmt.Errorf("httpproxy: unknown upstream driver %q (want oss/cos/obs/kodo/s3/url/http)", c.Upstream.Driver)
@@ -116,6 +122,7 @@ func (c Config) toFetch() fetch.Config {
 		Kodo:   c.Upstream.Kodo,
 		S3:     c.Upstream.S3,
 		URL:    c.Upstream.URL,
+		File:   c.Upstream.File,
 		HTTP:   c.Upstream.HTTP,
 	}
 }

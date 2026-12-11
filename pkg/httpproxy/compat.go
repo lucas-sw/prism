@@ -32,13 +32,14 @@ type LegacyConfig struct {
 
 // Start 兼容旧生成器：按 LegacyConfig 创建代理并监听端口。
 func Start(cfg LegacyConfig) (*Proxy, error) {
+	up := Upstream{Driver: "url", URL: URLOrigin{Template: strings.TrimRight(cfg.OSSBase, "/") + "/{key}"}}
+	if cfg.USBDir != "" {
+		up = Upstream{Driver: "file", File: FileOrigin{Root: cfg.USBDir}}
+	}
 	p, err := New(Config{
 		CacheDir: cfg.CacheDir,
 		MaxSize:  cfg.MaxSizeMB << 20,
-		Upstream: Upstream{
-			Driver: "url",
-			URL:    URLOrigin{Template: strings.TrimRight(cfg.OSSBase, "/") + "/{key}"},
-		},
+		Upstream: up,
 	})
 	if err != nil {
 		return nil, err

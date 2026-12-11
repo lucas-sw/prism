@@ -333,7 +333,7 @@ func emitQueryFile(p *ir.Project, svc ir.Service, tables []sqlmodel.Table) ([]by
 	g.Use("context")
 	g.Use("database/sql")
 
-	g.L("// Package model 是服务 %s 的数据表模型（由 .sql 生成）。", svc.Name)
+	g.L("// Package db 是服务 %s 的数据表模型（由 .sql 生成）。", svc.Name)
 	g.L("//")
 	g.L("// 每个表一个文件，方法：Create / Get / Modify / Remove，")
 	g.L("// 列表查询用 Query<Type>() 构建。")

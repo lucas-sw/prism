@@ -23,11 +23,17 @@ func main() {
 	maxSize := flag.Int64("max-size", 20<<30, "cache limit in bytes (0 = unlimited)")
 	origin := flag.String("origin", "", "http origin base, e.g. https://bucket.example.com/fw")
 	urlTmpl := flag.String("url", "", "full URL template, use {key} as placeholder")
+	usbDir := flag.String("usb", "", "local directory (USB mount) to copy files from")
 	verbose := flag.Bool("log", true, "enable structured log")
 	flag.Parse()
 
 	cfg := httpproxy.Config{CacheDir: *cache, MaxSize: *maxSize, Log: *verbose}
 	switch {
+	case *usbDir != "":
+		cfg.Upstream = httpproxy.Upstream{
+			Driver: "file",
+			File:   httpproxy.FileOrigin{Root: *usbDir},
+		}
 	case *urlTmpl != "":
 		cfg.Upstream = httpproxy.Upstream{
 			Driver: "url",
@@ -42,7 +48,7 @@ func main() {
 			HTTP:   httpproxy.HTTPOrigin{Base: *origin},
 		}
 	default:
-		log.Fatal("need -origin or -url")
+		log.Fatal("need -origin, -url or -usb")
 	}
 
 	started := time.Now()

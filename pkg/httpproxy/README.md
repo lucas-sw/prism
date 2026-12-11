@@ -28,11 +28,14 @@ http.Handle("/f/", p.Handler())
 |---|---|---|---|
 | `""` / `http` | 默认：直接 HTTP 源站 | 无 | `HTTP.Base` |
 | `url` | 任意完整 URL 模板 | 无 | `URL.Template`（含 `{key}` 或固定地址） |
+| `file` / `usb` | 本地目录 / U 盘 | 无 | `File.Root`（挂载目录） |
 | `oss` | 阿里云 OSS | V1 查询串签名 | `Endpoint/Bucket/AccessKey/SecretKey/Prefix` |
 | `cos` | 腾讯云 COS | `q-sign-algorithm=sha1` | `Bucket/Region/SecretID/SecretKey/Prefix` |
 | `obs` | 华为云 OBS | S3 V2 查询串签名 | `Endpoint/Bucket/AccessKey/SecretKey/Prefix` |
 | `kodo` | 七牛云 Kodo | 私有下载 URL | `Domain/AccessKey/SecretKey/Prefix` |
 | `s3` | AWS / MinIO 等 | SigV4 预签名 | `Endpoint/Bucket/Region/AccessKey/SecretKey/PathStyle` |
+
+`file` 驱动把 U 盘文件复制进本地缓存：落盘完成后源盘可拔掉，后续请求由缓存提供。
 
 所有云驱动共享默认值：`UseSSL=true`、`Expires=10m`、`DialTimeout=10s`、`ReadTimeout=60s`。
 

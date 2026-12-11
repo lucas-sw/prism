@@ -301,6 +301,9 @@ func (r *runGen) fileProxy() {
 	if fp.OSS != "" {
 		g.L("\t\t\tOSSBase:  %s,", quote(fp.OSS))
 	}
+	if fp.USBDir != "" {
+		g.L("\t\t\tUSBDir:   %s,", quote(fp.USBDir))
+	}
 	g.L("\t\t\tCacheDir: %s,", quote(fp.CacheDir))
 	g.L("\t\t\tMaxSizeMB: %d,", fp.MaxSizeMB)
 	g.L("\t\t})")

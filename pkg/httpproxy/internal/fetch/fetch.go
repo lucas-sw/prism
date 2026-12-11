@@ -46,6 +46,7 @@ type Config struct {
 	Kodo   KodoConfig
 	S3     S3Config
 	URL    URLConfig
+	File   FileConfig
 	HTTP   HTTPConfig
 }
 
@@ -89,7 +90,9 @@ func New(cfg Config) (Fetcher, error) {
 		return newS3(cfg.S3)
 	case "url":
 		return newURL(cfg.URL)
+	case "file", "usb":
+		return newFile(cfg.File)
 	default:
-		return nil, fmt.Errorf("httpproxy: unknown upstream driver %q (want oss/cos/obs/kodo/s3/url/http)", cfg.Driver)
+		return nil, fmt.Errorf("httpproxy: unknown upstream driver %q (want oss/cos/obs/kodo/s3/url/file/http)", cfg.Driver)
 	}
 }
