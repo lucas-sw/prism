@@ -28,6 +28,9 @@ type LegacyConfig struct {
 	OSSAK, OSSSK, OSSRegion                  string
 	OSSSign                                  string
 	OSSTLSCA, OSSTLSClientCert, OSSClientKey string
+
+	// Observer 可选：把代理运行事件接到调用方的日志 / 指标。
+	Observer Observer
 }
 
 // Start 兼容旧生成器：按 LegacyConfig 创建代理并监听端口。
@@ -40,6 +43,7 @@ func Start(cfg LegacyConfig) (*Proxy, error) {
 		CacheDir: cfg.CacheDir,
 		MaxSize:  cfg.MaxSizeMB << 20,
 		Upstream: up,
+		Observer: cfg.Observer,
 	})
 	if err != nil {
 		return nil, err

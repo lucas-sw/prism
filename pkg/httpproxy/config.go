@@ -29,6 +29,9 @@ type Config struct {
 	MaxUploadBytes int64
 	// Upstream 是 worker 的上游驱动，必填。
 	Upstream Upstream
+	// Observer 接收代理运行事件（请求 / 回源 / 状态）；为空时用 Noop。
+	// 传了 Observer 时 Log 不再生效（由调用方自行决定如何记录）。
+	Observer Observer
 }
 
 // Upstream 选择 worker 从哪拉文件。

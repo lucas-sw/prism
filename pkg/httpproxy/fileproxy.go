@@ -69,7 +69,10 @@ func New(cfg Config) (*Proxy, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var obs observe.Observer = observe.Noop{}
-	if cfg.Log {
+	switch {
+	case cfg.Observer != nil:
+		obs = cfg.Observer
+	case cfg.Log:
 		obs = newLogObserver("httpproxy")
 	}
 	ctr := &observe.Counter{}
