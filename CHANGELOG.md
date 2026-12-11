@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+### 生成器：修复 `Modify` 多字段更新的参数错位
+
+- `services/<svc>/db` 模型的 `Modify(map[string]any)` 之前按 map 迭代顺序
+  收集列与参数，却只对列名排序，导致多字段更新时值与列错位
+  （如字符串写进 `is_done` 整型列）。
+- 现在先收集并排序列名，再按同一顺序生成 `sets` / `args`。
+- 已生成的模型文件是 `CreateIfMissing`，升级后需删除旧文件再执行 `prism gen`。
+
 ### httpproxy：重写文件代理（替代 pkg/fileproxy）
 
 - 新引擎：worker 边下边传（`.part`），客户端可实时读取；同 key 单飞

@@ -142,7 +142,7 @@ name interval                                                                   
 进程内嵌服务 | `boot.New` → `svc.Run(ctx)` → `svc.API` → `svc.Stop(ctx)` |
 单发 / 请求应答 | `Egress.Send` / `Egress.Call` |
 定向发送 | `h.Session.Send/SendNoReply(ctx, clientID, ...)` |
-设备清单 | `h.Session.Devices()` / `h.Session.Online(id)`（服务端） |
+设备清单 | `h.Session.OnlineClientIds()` / `h.Session.IsClientOnline(id)`（服务端） |
 登录前置 | 声明 `bind` 的服务端自动开启：登录前只放行登录帧 |
 周期任务 | `Scheduler`（ticker 驱动，`SetInterval` / `SetEnabled` / 暂停恢复） |
 报文观测 | `Runtime.Subscribe(hook)`（返回取消函数）/ `ToObserve()` 的 `/api/events` |

@@ -323,7 +323,7 @@ func (h *Handler) Report(ctx context.Context, req *pb.ReportReq) (*pb.ReportAns,
     _ = h.Session.SendNoReply(ctx, []int32{1, 2, 3}, pb.CmdNotify, &pb.Notify{Text: "hi"})
     // 单台就是单元素切片；群发直接用设备清单（类型同样来自 bind）
     _ = h.Session.Send(ctx, []int32{req.GetTerminalId()}, pb.CmdPush, &pb.PushReq{}, &ack)
-    _ = h.Session.SendNoReply(ctx, h.Session.Devices(), pb.CmdNotify, &pb.Notify{Text: "hi"})
+    _ = h.Session.SendNoReply(ctx, h.Session.OnlineClientIds(), pb.CmdNotify, &pb.Notify{Text: "hi"})
     // 运行期改周期（任务名 = 方法名）
     _ = h.SetTimer(TaskHeartbeat, 10*time.Second)
     return &pb.ReportAns{Ok: true}, nil

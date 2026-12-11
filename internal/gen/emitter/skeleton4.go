@@ -606,6 +606,45 @@ func emitSession(p *ir.Project, svc ir.Service, desc *codec.ProtoDesc) ([]byte, 
 		g.L("")
 	}
 
+	// 取「本次请求的来源客户端」：业务最常用的身份读取入口。
+	//
+	// 身份类型跟随契约 bind 字段：bind = terminal_id（uint32）时返回 uint32，
+	// bind = device_mac（string）时返回 string；未声明 bind 时返回注册表键。
+	if id, ok := identityOf(desc, svc); ok && svc.Role == ir.RoleServer {
+		g.L("// GetCurClientId 返回本次请求来源客户端的身份；没有来源时 ok=false。")
+		g.L("//")
+		g.L("// 类型跟随契约 bind 字段（%s）；定时任务等无上下文场景返回 false。", id.GoType)
+		g.L("func (h *Handler) GetCurClientId(ctx context.Context) (%s, bool) {", id.GoType)
+		g.L("\tvar key string")
+		g.L("\tif c := %s.From(ctx); c != nil {", inter)
+		g.L("\t\tkey = c.ClientID()")
+		g.L("\t} else if conn := h.conn(); conn != nil {")
+		g.L("\t\tkey = conn.ClientID()")
+		g.L("\t}")
+		g.L("\tif key == \"\" {")
+		if id.GoType == "string" {
+			g.L("\t\treturn \"\", false")
+		} else {
+			g.L("\t\treturn 0, false")
+		}
+		g.L("\t}")
+		g.L("\treturn %sParse(key)", id.Single)
+		g.L("}")
+		g.L("")
+	} else {
+		g.L("// GetCurClientId 返回本次请求来源客户端的身份；没有来源时返回空串。")
+		g.L("func (h *Handler) GetCurClientId(ctx context.Context) string {")
+		g.L("\tif c := %s.From(ctx); c != nil {", inter)
+		g.L("\t\treturn c.ClientID()")
+		g.L("\t}")
+		g.L("\tif conn := h.conn(); conn != nil {")
+		g.L("\t\treturn conn.ClientID()")
+		g.L("\t}")
+		g.L("\treturn \"\"")
+		g.L("}")
+		g.L("")
+	}
+
 	// 密钥协商等场景需要更新本连接的线格式状态：这里给出统一入口。
 	{
 		wirePkg := g.Use("github.com/lucas-sw/prism/pkg/wire")

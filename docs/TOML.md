@@ -135,7 +135,7 @@ list, total, _ := model.QueryOtaTask().
 - **`bind`**：标记「哪一帧是登录帧」，同时选定一个**业务上唯一**的字段作为
   连接身份。服务端收到该帧后把身份登记进注册表，从此才具备定向发送能力：
   `h.Session.Send(ctx, "dev-1", ...)` / `h.Session.SendNoReply(ctx, "dev-1", ...)`；
-  遍历在线设备用 `h.Session.Devices()`，判在线用 `h.Session.Online(id)`。
+  遍历在线设备用 `h.Session.OnlineClientIds()`，判在线用 `h.Session.IsClientOnline(id)`。
 
   bind 有两条硬性约定，违反会在 `prism gen` 阶段报错：
 
@@ -157,7 +157,7 @@ list, total, _ := model.QueryOtaTask().
 
   多目标是**逐台串行**发送（`resp` 是同一个消息实例，并发写会互相覆盖）；
   单台离线不影响其余设备，失败项用 `errors.Join` 聚合返回。
-  单台发送就是单元素切片；群发用 `h.Session.Devices()`（已是 bind 类型）。
+  单台发送就是单元素切片；群发用 `h.Session.OnlineClientIds()`（已是 bind 类型）。
 
   身份缺失或非法（空、含不可打印字符、超长、被别的活跃连接占用、不符合 `bind_method`
   规则）一律**登录失败**：服务端回包说明原因（`LoginAns` 里声明了 `ok` / `reason`

@@ -189,7 +189,7 @@ func TestZTypedSendNumericBind(t *testing.T) {
 		"terminalIds []int32",              // 参数名跟随字段，类型跟随字段
 		"strconv.FormatInt(int64(id), 10)", // 身份规范化与绑定侧一致
 		"errors.Join(errs...)",             // 多目标失败聚合
-		"func (s *Session) Devices() []int32",
+		"func (s *Session) OnlineClientIds() []int32",
 	} {
 		if !strings.Contains(src, want) {
 			t.Fatalf("z_session.go 缺少 %q:\n%s", want, src)
