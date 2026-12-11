@@ -46,26 +46,23 @@ func TestServerEmitNeedsClientID(t *testing.T) {
 		}
 		assertParses(t, "push.go", file)
 
-		if !strings.Contains(file, "clientIDs []string") {
-			t.Fatalf("unary=%v: 服务端 emit 必须带 clientIDs 切片参数:\n%s", unary, file)
+		if !strings.Contains(file, "clientID string") {
+			t.Fatalf("unary=%v: 服务端 emit 必须带 clientID 参数:\n%s", unary, file)
 		}
 		if unary {
-			if !strings.Contains(file, "h.Session.Send(ctx, []string{id}, pb.CmdPush") {
-				t.Fatalf("服务端 emit 应逐台调用 Send(ctx, []string{id}, ...):\n%s", file)
-			}
-			if !strings.Contains(file, "errors.Join(errs...)") {
-				t.Fatalf("多目标应答应聚合错误:\n%s", file)
+			if !strings.Contains(file, "h.Session.Send(ctx, clientID, pb.CmdPush") {
+				t.Fatalf("服务端 emit 应调用 Send(ctx, clientID, ...):\n%s", file)
 			}
 		} else {
-			if !strings.Contains(file, "h.Session.SendNoReply(ctx, clientIDs, pb.CmdPush") {
-				t.Fatalf("服务端单向 emit 应调用 SendNoReply(ctx, clientIDs, ...):\n%s", file)
+			if !strings.Contains(file, "h.Session.SendNoReply(ctx, clientID, pb.CmdPush") {
+				t.Fatalf("服务端单向 emit 应调用 SendNoReply(ctx, clientID, ...):\n%s", file)
 			}
 		}
 
-		// 对外门面必须同样透传切片，否则跨服务调用无法指定设备。
+		// 对外门面必须同样透传 clientID，否则跨服务调用无法指定设备。
 		api := files["services/echo_server/api.go"]
-		if !strings.Contains(api, "clientIDs []string") {
-			t.Fatalf("unary=%v: public emit 的 api.go 必须透传 clientIDs:\n%s", unary, api)
+		if !strings.Contains(api, "clientID string") {
+			t.Fatalf("unary=%v: public emit 的 api.go 必须透传 clientID:\n%s", unary, api)
 		}
 	}
 }
@@ -252,14 +249,14 @@ func TestZTypedEmitTarget(t *testing.T) {
 	files := emit(t, emitter.SkeletonEmitter{Descs: map[string]*codec.ProtoDesc{"echo": numericBindDesc()}}, p)
 
 	pushSrc := files["services/echo_server/handler/push.go"]
-	if !strings.Contains(pushSrc, "func (h *Handler) Push(ctx context.Context, terminalIds []int32, req *pb.PushReq) ([]*pb.PushAns, error)") {
-		t.Fatalf("emit 方法目标应为 []int32 且返回每台应答:\n%s", pushSrc)
+	if !strings.Contains(pushSrc, "func (h *Handler) Push(ctx context.Context, terminalId int32, req *pb.PushReq)") {
+		t.Fatalf("emit 方法目标应为 int32:\n%s", pushSrc)
 	}
-	if !strings.Contains(pushSrc, "h.Session.Send(ctx, []int32{id}, pb.CmdPush") {
-		t.Fatalf("emit 方法应逐台调用 Send:\n%s", pushSrc)
+	if !strings.Contains(pushSrc, "h.Session.Send(ctx, []int32{terminalId}, pb.CmdPush") {
+		t.Fatalf("emit 方法应用单元素切片调用 Send:\n%s", pushSrc)
 	}
 	api := files["services/echo_server/api.go"]
-	if !strings.Contains(api, "func (a *API) Push(ctx context.Context, terminalIds []int32, req *pb.PushReq) ([]*pb.PushAns, error)") {
+	if !strings.Contains(api, "func (a *API) Push(ctx context.Context, terminalId int32, req *pb.PushReq)") {
 		t.Fatalf("对外门面目标也应跟随类型:\n%s", api)
 	}
 }

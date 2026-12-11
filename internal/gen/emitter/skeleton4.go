@@ -562,9 +562,6 @@ func (e SkeletonEmitter) emitHandlerPkg(p *ir.Project, svc ir.Service) ([]Artifa
 		if r.Incoming(svc.Role) || r.EffectiveKind(svc.Role) == ir.KindEmit {
 			fg.UseAs(ProtoPkgModule(p, svc.Proto), "pb")
 		}
-		if svc.Role == ir.RoleServer && r.EffectiveKind(svc.Role) == ir.KindEmit && r.Resp != "" {
-			fg.Use("errors")
-		}
 		fg.Raw(handlerMethods(r, r.EffectiveKind(svc.Role), svc.Role, id, hasID))
 		fsrc, err := fg.Bytes()
 		if err != nil {
@@ -765,21 +762,28 @@ func handlerMethods(r ir.Route, kind ir.Kind, role ir.Role, id bindIdentity, has
 	case ir.KindEmit:
 		// 按需推送：框架不调度，只提供一个签名统一的发送入口。
 		fmt.Fprintf(&b, "// %s 由业务按需推送（kind = emit，框架不会主动调用）。\n", r.Name)
+		fmt.Fprintf(&b, "//\n")
+		// 服务端有 N 条连接，「发给谁」必须显式给，不能像客户端那样隐式用本端连接：
+		// 客户端只有一条连接，服务端没有「本端连接」这个概念。
 		server := role == ir.RoleServer
-		// 服务端 + bind：目标参数用 bind 字段的类型与名字，且统一为切片；
-		// 未声明 bind 时沿用字符串 clientID 切片。
-		targetName, targetType := "clientIDs", "[]string"
+		// 服务端 + bind：目标参数用 bind 字段的类型与名字；
+		// 否则沿用字符串 clientID。
+		targetName, targetType := "clientID", "string"
 		if server && hasID {
-			targetName, targetType = id.Param, "[]"+id.GoType
+			targetName, targetType = id.Single, id.GoType
 		}
 		if server {
-			fmt.Fprintf(&b, "//\n// %s 是目标设备（契约 bind = %q）；空切片表示不发送。\n", targetName, id.Field)
+			fmt.Fprintf(&b, "// %s 是目标设备（契约 bind = %q）；跨服务调用（public）时也由调用方指定。\n", targetName, id.Field)
 		}
 		if r.Resp == "" {
-			if server {
+			if server && hasID {
 				fmt.Fprintf(&b, "func (h *Handler) %s(ctx context.Context, %s %s, req *pb.%s) error {\n",
 					r.Name, targetName, targetType, ir.GoIdent(r.Req))
-				fmt.Fprintf(&b, "\treturn h.Session.SendNoReply(ctx, %s, pb.Cmd%s, req)\n}\n\n", targetName, ir.GoIdent(r.Name))
+				fmt.Fprintf(&b, "\treturn h.Session.SendNoReply(ctx, []%s{%s}, pb.Cmd%s, req)\n}\n\n", targetType, targetName, ir.GoIdent(r.Name))
+			} else if server {
+				fmt.Fprintf(&b, "func (h *Handler) %s(ctx context.Context, clientID string, req *pb.%s) error {\n",
+					r.Name, ir.GoIdent(r.Req))
+				fmt.Fprintf(&b, "\treturn h.Session.SendNoReply(ctx, clientID, pb.Cmd%s, req)\n}\n\n", ir.GoIdent(r.Name))
 			} else {
 				fmt.Fprintf(&b, "func (h *Handler) %s(ctx context.Context, req *pb.%s) error {\n",
 					r.Name, ir.GoIdent(r.Req))
@@ -787,29 +791,25 @@ func handlerMethods(r ir.Route, kind ir.Kind, role ir.Role, id bindIdentity, has
 			}
 			return b.String()
 		}
-		if server {
-			// 多目标：逐台请求并收集每台的应答；失败项用 errors.Join 聚合。
-			fmt.Fprintf(&b, "func (h *Handler) %s(ctx context.Context, %s %s, req *pb.%s) ([]*pb.%s, error) {\n",
+		if server && hasID {
+			fmt.Fprintf(&b, "func (h *Handler) %s(ctx context.Context, %s %s, req *pb.%s) (*pb.%s, error) {\n",
 				r.Name, targetName, targetType, ir.GoIdent(r.Req), ir.GoIdent(r.Resp))
-			fmt.Fprintf(&b, "\tout := make([]*pb.%s, 0, len(%s))\n", ir.GoIdent(r.Resp), targetName)
-			fmt.Fprintf(&b, "\tvar errs []error\n")
-			fmt.Fprintf(&b, "\tfor _, id := range %s {\n", targetName)
-			fmt.Fprintf(&b, "\t\tans := &pb.%s{}\n", ir.GoIdent(r.Resp))
-			elem := "string"
-			if hasID {
-				elem = id.GoType
-			}
-			fmt.Fprintf(&b, "\t\tif err := h.Session.Send(ctx, []%s{id}, pb.Cmd%s, req, ans); err != nil {\n", elem, ir.GoIdent(r.Name))
-			fmt.Fprintf(&b, "\t\t\terrs = append(errs, err)\n\t\t\tcontinue\n\t\t}\n")
-			fmt.Fprintf(&b, "\t\tout = append(out, ans)\n\t}\n")
-			fmt.Fprintf(&b, "\treturn out, errors.Join(errs...)\n}\n\n")
+		} else if server {
+			fmt.Fprintf(&b, "func (h *Handler) %s(ctx context.Context, clientID string, req *pb.%s) (*pb.%s, error) {\n",
+				r.Name, ir.GoIdent(r.Req), ir.GoIdent(r.Resp))
 		} else {
 			fmt.Fprintf(&b, "func (h *Handler) %s(ctx context.Context, req *pb.%s) (*pb.%s, error) {\n",
 				r.Name, ir.GoIdent(r.Req), ir.GoIdent(r.Resp))
-			fmt.Fprintf(&b, "\tans := &pb.%s{}\n", ir.GoIdent(r.Resp))
-			fmt.Fprintf(&b, "\tif err := h.Session.Send(ctx, pb.Cmd%s, req, ans); err != nil {\n", ir.GoIdent(r.Name))
-			fmt.Fprintf(&b, "\t\treturn nil, err\n\t}\n\treturn ans, nil\n}\n\n")
 		}
+		fmt.Fprintf(&b, "\tans := &pb.%s{}\n", ir.GoIdent(r.Resp))
+		if server && hasID {
+			fmt.Fprintf(&b, "\tif err := h.Session.Send(ctx, []%s{%s}, pb.Cmd%s, req, ans); err != nil {\n", targetType, targetName, ir.GoIdent(r.Name))
+		} else if server {
+			fmt.Fprintf(&b, "\tif err := h.Session.Send(ctx, clientID, pb.Cmd%s, req, ans); err != nil {\n", ir.GoIdent(r.Name))
+		} else {
+			fmt.Fprintf(&b, "\tif err := h.Session.Send(ctx, pb.Cmd%s, req, ans); err != nil {\n", ir.GoIdent(r.Name))
+		}
+		fmt.Fprintf(&b, "\t\treturn nil, err\n\t}\n\treturn ans, nil\n}\n\n")
 	}
 	return b.String()
 }
@@ -841,7 +841,7 @@ func (e SkeletonEmitter) emitAPI(p *ir.Project, svc ir.Service) ([]byte, error) 
 		g.Use("context")
 	}
 
-	g.L("// API 是服务 %s 对外暴露的能力（其他服务经 app.%s 调用）。", svc.Name, ir.GoIdent(svc.Name))
+	g.L("// API 是服务 %s 对外暴露的能力（其他服务经 p.%s 调用）。", svc.Name, ir.GoIdent(svc.Name))
 	g.L("//")
 	g.L("// 由契约 public = true 的路由自动生成：每个 public 路由对应一个方法，")
 	g.L("// 直接委托给 handler 的同名业务方法。")
@@ -861,19 +861,21 @@ func (e SkeletonEmitter) emitAPI(p *ir.Project, svc ir.Service) ([]byte, error) 
 		} else {
 			g.L("// %s 由 public 路由生成：无入站连接，身份为空。", r.Name)
 		}
+		// 入站单向（notify）：(ctx, req) error
 		if kind == ir.KindNotify {
 			g.L("func (a *API) %s(ctx context.Context, req *%s.%s) error {", r.Name, pb, ir.GoIdent(r.Req))
 			g.L("\treturn %s.%s(ctx, req)", recv, r.Name)
 			g.L("}")
 			continue
 		}
-
-		// 服务端 emit 需要显式目标：对外门面把目标切片透传下去。
+		// 服务端 emit 需要显式目标：对外门面必须把目标透传下去。
+		// 声明了 bind 时目标使用 bind 字段的类型，否则是字符串 clientID。
 		emitServer := kind == ir.KindEmit && svc.Role == ir.RoleServer
-		targetName, targetType := "clientIDs", "[]string"
+		targetName, targetType := "clientID", "string"
 		if emitServer && idOK {
-			targetName, targetType = id.Param, "[]"+id.GoType
+			targetName, targetType = id.Single, id.GoType
 		}
+		// 其余（handle / emit）都返回 (ans, error)；emit 无 resp 时返回 error
 		if kind == ir.KindEmit && r.Resp == "" {
 			if emitServer {
 				g.L("func (a *API) %s(ctx context.Context, %s %s, req *%s.%s) error {", r.Name, targetName, targetType, pb, ir.GoIdent(r.Req))
@@ -886,7 +888,7 @@ func (e SkeletonEmitter) emitAPI(p *ir.Project, svc ir.Service) ([]byte, error) 
 			continue
 		}
 		if emitServer {
-			g.L("func (a *API) %s(ctx context.Context, %s %s, req *%s.%s) ([]*%s.%s, error) {",
+			g.L("func (a *API) %s(ctx context.Context, %s %s, req *%s.%s) (*%s.%s, error) {",
 				r.Name, targetName, targetType, pb, ir.GoIdent(r.Req), pb, ir.GoIdent(r.Resp))
 			g.L("\treturn %s.%s(ctx, %s, req)", recv, r.Name, targetName)
 		} else {
