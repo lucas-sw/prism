@@ -12,6 +12,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/lucas-sw/prism/pkg/log"
+	"github.com/lucas-sw/prism/pkg/observe"
+	"github.com/lucas-sw/prism/pkg/trace"
 	"log/slog"
 	"path/filepath"
 	"runtime"
@@ -281,7 +284,9 @@ func (t *Tx) ExecContext(ctx context.Context, query string, args ...any) (sql.Re
 func (d *DB) query(ctx context.Context, q querier, query string, args ...any) (*sql.Rows, error) {
 	start := time.Now()
 	rows, err := q.QueryContext(ctx, query, args...)
-	d.logSQLf("QUERY", query, args, time.Since(start), err)
+	dur := time.Since(start)
+	d.logSQLf("QUERY", query, args, dur, err)
+	emitObserve(ctx, "query", query, dur, err)
 	return rows, err
 }
 
@@ -290,6 +295,7 @@ func (d *DB) exec(ctx context.Context, q querier, query string, args ...any) (sq
 	start := time.Now()
 	res, err := q.ExecContext(ctx, query, args...)
 	dur := time.Since(start)
+	emitObserve(ctx, "exec", query, dur, err)
 	if err != nil {
 		d.logSQLf("EXEC", query, args, dur, err)
 		return res, err
@@ -299,6 +305,28 @@ func (d *DB) exec(ctx context.Context, q querier, query string, args ...any) (sq
 		d.logSQLf("EXEC", query, args, dur, nil, "rows_affected", n)
 	}
 	return res, nil
+}
+
+// emitObserve 把一次 SQL 交给观测总线。
+//
+// 与 logSQLf 的分工：logSQLf 是 db 自己的可读日志（受 logSQL / 慢阈值控制），
+// emitObserve 是给采集端的事实（每次都发，级别为 debug，慢查询由 Hook 升级）。
+func emitObserve(ctx context.Context, op, sqlText string, dur time.Duration, err error) {
+	if !observe.Active() {
+		return
+	}
+	observe.Emit(observe.Op{
+		Component: "db",
+		Name:      op,
+		TraceID:   trace.From(ctx),
+		Duration:  dur,
+		Err:       err,
+		Level:     log.Debug,
+		Slow:      defaultSlowThreshold,
+		Fields: []log.Field{
+			log.Str("sql", oneLine(sqlText)),
+		},
+	})
 }
 
 type querier interface {

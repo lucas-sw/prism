@@ -178,34 +178,36 @@ func TestDBIsIsolated(t *testing.T) {
 	}
 }
 
-// TestFileProxyIsIsolated 红线：pkg/fileproxy 是纯基础设施，只依赖标准库。
-func TestFileProxyIsIsolated(t *testing.T) {
+// TestHTTPProxyIsIsolated 红线：pkg/httpproxy 是纯基础设施，只依赖标准库。
+func TestHTTPProxyIsIsolated(t *testing.T) {
 	forbidden := []string{
 		mod + "/pkg/net", mod + "/pkg/wire", mod + "/pkg/session",
 		mod + "/pkg/interaction", mod + "/pkg/assembly",
 		mod + "/pkg/cache", mod + "/pkg/db",
 		mod + "/cmd/", mod + "/archtest",
+		mod + "/pkg/assembly",
 		"google.golang.org/protobuf",
 	}
-	deps := depsOf(t, mod+"/pkg/fileproxy")
+	deps := depsOf(t, mod+"/pkg/httpproxy")
+	// 允许依赖 pkg/log（结构化日志）与 pkg/trace；其余框架层一律禁止。
 	for _, bad := range forbidden {
 		for dep := range deps {
 			if dep == bad || strings.HasPrefix(dep, bad) {
-				t.Fatalf("pkg/fileproxy 依赖了 %s", dep)
+				t.Fatalf("pkg/httpproxy 依赖了 %s", dep)
 			}
 		}
 	}
 }
 
-// TestFrameworkDoesNotDependOnFileProxy 红线：文件代理是可选组件，框架层不得反向依赖。
-func TestFrameworkDoesNotDependOnFileProxy(t *testing.T) {
+// TestFrameworkDoesNotDependOnHTTPProxy 红线：HTTP 代理是可选组件，框架层不得反向依赖。
+func TestFrameworkDoesNotDependOnHTTPProxy(t *testing.T) {
 	for _, pkg := range []string{
 		mod + "/pkg/net", mod + "/pkg/wire", mod + "/pkg/session",
 		mod + "/pkg/interaction", mod + "/pkg/assembly", mod + "/cmd/prism",
 	} {
 		deps := depsOf(t, pkg)
-		if deps[mod+"/pkg/fileproxy"] {
-			t.Fatalf("%s 反向依赖了 pkg/fileproxy", pkg)
+		if deps[mod+"/pkg/httpproxy"] {
+			t.Fatalf("%s 反向依赖了 pkg/httpproxy", pkg)
 		}
 	}
 }
@@ -229,7 +231,7 @@ func TestCoreStackDoesNotImportOptionalOrAssembly(t *testing.T) {
 	forbidden := []string{
 		mod + "/pkg/cache",
 		mod + "/pkg/db",
-		mod + "/pkg/fileproxy",
+		mod + "/pkg/httpproxy",
 		mod + "/pkg/assembly",
 		mod + "/cmd/prism",
 	}
@@ -256,7 +258,7 @@ func TestOptionalInfraHasNoReverseCoupling(t *testing.T) {
 		mod + "/pkg/interaction", mod + "/pkg/assembly",
 		mod + "/cmd/prism", mod + "/internal/gen",
 	}
-	for _, infra := range []string{mod + "/pkg/cache", mod + "/pkg/db", mod + "/pkg/fileproxy"} {
+	for _, infra := range []string{mod + "/pkg/cache", mod + "/pkg/db", mod + "/pkg/httpproxy"} {
 		deps := depsOf(t, infra)
 		for _, bad := range core {
 			if deps[bad] {

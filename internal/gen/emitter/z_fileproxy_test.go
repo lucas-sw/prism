@@ -44,9 +44,9 @@ func TestFileProxyStoreAccessor(t *testing.T) {
 	}
 	assertParses(t, "fileproxy.go", fpFile)
 	for _, want := range []string{
-		"github.com/lucas-sw/prism/pkg/fileproxy",
-		"func FileProxy() *fileproxy.Proxy",
-		"func SetFileProxy(fp *fileproxy.Proxy)",
+		"github.com/lucas-sw/prism/pkg/httpproxy",
+		"func FileProxy() *httpproxy.Proxy",
+		"func SetFileProxy(fp *httpproxy.Proxy)",
 	} {
 		if !strings.Contains(fpFile, want) {
 			t.Fatalf("infra/fileproxy.go 缺少 %q\n%s", want, fpFile)
@@ -59,12 +59,12 @@ func TestFileProxyStoreAccessor(t *testing.T) {
 		t.Fatalf("run.go 必须把代理注入 infra：\n%s", run)
 	}
 	// 注入必须发生在 Start 成功之后，否则拿到的是 nil。
-	if strings.Index(run, "fileproxy.Start") > strings.Index(run, "infra.SetFileProxy(fp)") {
-		t.Fatal("SetFileProxy 必须在 fileproxy.Start 之后")
+	if strings.Index(run, "httpproxy.Start") > strings.Index(run, "infra.SetFileProxy(fp)") {
+		t.Fatal("SetFileProxy 必须在 httpproxy.Start 之后")
 	}
 
 	// 契约参数要如实落到装配里。
-	for _, want := range []string{`MaxConcurrent:   8`, `MaxSizeMB:       4096`, `Addr:            "0.0.0.0:8080"`} {
+	for _, want := range []string{`MaxSizeMB: 4096`, `"0.0.0.0:8080"`} {
 		if !strings.Contains(run, want) {
 			t.Fatalf("run.go 缺少契约参数 %q", want)
 		}
@@ -91,7 +91,7 @@ func TestStoreFilesOnlyWhenDeclared(t *testing.T) {
 	// 未启用时 boot 不得启动代理，也不应 import store。
 	boot := emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
 	run := boot["internal/boot/echo_server/z_run.go"]
-	if strings.Contains(run, "fileproxy.Start") {
+	if strings.Contains(run, "httpproxy.Start") {
 		t.Fatalf("未启用 [fileproxy] 时不应启动代理：\n%s", run)
 	}
 	if strings.Contains(run, "/store\"") {

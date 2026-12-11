@@ -208,7 +208,7 @@ func emitDBFile(p *ir.Project, svc ir.Service) ([]byte, error) {
 func emitFileProxyFile(svc ir.Service) ([]byte, error) {
 	g := goFile("infra")
 	g.Use("sync")
-	fpPkg := g.Use("github.com/lucas-sw/prism/pkg/fileproxy")
+	fpPkg := g.Use("github.com/lucas-sw/prism/pkg/httpproxy")
 
 	g.L("// 本文件是服务 %s 的文件代理单例：一个工具一个文件，声明了才生成。", svc.Name)
 	g.L("")

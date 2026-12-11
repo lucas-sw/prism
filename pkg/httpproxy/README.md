@@ -1,0 +1,64 @@
+# pkg/httpproxy
+
+轻量边缘文件代理：worker 从上游拉取文件到本地 `.part`，客户端可**同时在下载**
+（边下边传），同一 key 只回源一次；失败重试 3 次后所有客户端一起失败。
+
+## 配置
+
+最小配置只有三项：
+
+```go
+p, err := httpproxy.New(httpproxy.Config{
+    CacheDir: "/data/fw",   // 必填
+    MaxSize:  50 << 30,     // 0 = 不限
+    Upstream: httpproxy.Upstream{Driver: "oss", OSS: httpproxy.OSS{
+        Endpoint: "oss-cn-hangzhou.aliyuncs.com",
+        Bucket:   "firmware",
+        AccessKey: os.Getenv("OSS_AK"),
+        SecretKey: os.Getenv("OSS_SK"),
+        Prefix:   "ota/",
+    }},
+})
+http.Handle("/f/", p.Handler())
+```
+
+## 上游驱动
+
+| Driver | 云 | 签名 | 关键字段 |
+|---|---|---|---|
+| `""` / `http` | 默认：直接 HTTP 源站 | 无 | `HTTP.Base` |
+| `url` | 任意完整 URL 模板 | 无 | `URL.Template`（含 `{key}` 或固定地址） |
+| `oss` | 阿里云 OSS | V1 查询串签名 | `Endpoint/Bucket/AccessKey/SecretKey/Prefix` |
+| `cos` | 腾讯云 COS | `q-sign-algorithm=sha1` | `Bucket/Region/SecretID/SecretKey/Prefix` |
+| `obs` | 华为云 OBS | S3 V2 查询串签名 | `Endpoint/Bucket/AccessKey/SecretKey/Prefix` |
+| `kodo` | 七牛云 Kodo | 私有下载 URL | `Domain/AccessKey/SecretKey/Prefix` |
+| `s3` | AWS / MinIO 等 | SigV4 预签名 | `Endpoint/Bucket/Region/AccessKey/SecretKey/PathStyle` |
+
+所有云驱动共享默认值：`UseSSL=true`、`Expires=10m`、`DialTimeout=10s`、`ReadTimeout=60s`。
+
+TLS 只用于 **worker → 上游**；客户端侧（`/f/<key>`）是纯 HTTP，无 TLS 配置。
+
+## 端点
+
+| 路径 | 说明 |
+|---|---|
+| `GET /f/<key>` | 下载；支持 `Range`、`HEAD`、`ETag` |
+| `GET /status` | 运行统计（`Requests` / `Fetches` / `Failed` / `BytesSent` / 缓存体积） |
+
+## 失败语义
+
+- 每次回源最多尝试 **3 次**（续传 + 指数退避）
+- 3 次都失败 → 所有等待中的客户端一起失败（未发头 502；已发头断开连接）
+- 失败后冷却 30s，期间新请求返回 `503 + Retry-After`；冷却结束自动续传
+
+## 观测
+
+实现 `httpproxy.Observer` 注入即可接入自己的日志/指标：
+
+```go
+type Observer interface {
+    Request(RequestEvent)
+    Fetch(FetchEvent)
+    State(StateEvent)
+}
+```

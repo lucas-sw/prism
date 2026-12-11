@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/lucas-sw/prism/pkg/log"
+	"github.com/lucas-sw/prism/pkg/observe"
+	"github.com/lucas-sw/prism/pkg/trace"
 	"io"
 	"log/slog"
 	"os"
@@ -40,7 +43,12 @@ type Blueprint struct {
 	Tasks     []interaction.Task
 	Transport pnet.Transport
 	Logger    *slog.Logger
-	Hook      interaction.Hook // nil → 默认 slog Hook
+	// Log 是 prism 的结构化日志器（可选）。
+	//
+	// 不设置时框架按服务名创建默认实例（终端彩色文本）。
+	// 业务要接入自己的采集端时，在这里传 log.New(..., log.WithSink(mySink))。
+	Log  *log.Logger
+	Hook interaction.Hook // nil → 默认 slog Hook
 
 	LoginCmd uint32
 	// ErrorResponder 可选：handler 返回 (nil, err) 时构造协议错误应答。
@@ -114,6 +122,8 @@ type Runtime struct {
 	eg        *interaction.Egress
 	hook      interaction.Hook
 	log       *slog.Logger
+	plog      *log.Logger
+	unobserve func()
 	bp        Blueprint
 
 	reg *session.PeerRegistry
@@ -226,6 +236,14 @@ func Build(cfg Config, bp Blueprint) (*Runtime, error) {
 		reg:       session.NewPeerRegistry(),
 		done:      make(chan struct{}),
 	}
+	// 每个服务一个日志器：service 名进每条记录，分组默认同名。
+	// 用户可通过 Blueprint.Log 注入自己的 Sink（见 log.Logger）。
+	r.plog = bp.Log
+	if r.plog == nil {
+		r.plog = log.New(cfg.Service.Name, log.WithLevel(log.Info))
+	}
+	r.unobserve = observe.Register(observe.LogHook(r.plog, observe.LogOptions{Slow: 200 * time.Millisecond}))
+
 	r.feed = feed
 	r.hook = hook
 	// 程序化构造的 Config 可能绕过 Parse 的校验；没有 addr 就不起端点。
@@ -435,16 +453,41 @@ func (r *Runtime) Start(ctx context.Context) error {
 					r.log.Warn("pre-login frame rejected", "cmd", fmt.Sprintf("0x%02X", f.Cmd), "err", err)
 					return nil, session.Fatal(err)
 				}
+				// 每帧一个 trace id：同一次请求里的 DB / 缓存 / 代理日志共享它。
+				// 上游已带 trace 时沿用；否则以连接级 ctx 为父，保证断线可取消。
+				base := parent
+				if trace.From(base) == "" {
+					base = peerCtx
+				}
+				reqCtx, traceID := trace.Ensure(base)
 				// 关联号在 L3 是字符串（可能为空），观测面用 uint64：
 				// 解析失败按 0 处理，仅影响日志，不参与配对。
 				seqNo, _ := strconv.ParseUint(f.Seq, 10, 64)
-				c := interaction.NewContext(peerCtx, p, f.ClientID, f.Cmd, seqNo, f.Payload)
+				c := interaction.NewContext(reqCtx, p, f.ClientID, f.Cmd, seqNo, f.Payload)
 				// 把调度器挂到上下文：业务可在 handler 内调整周期任务频率。
 				c.Base = interaction.WithScheduler(c.Base, r.sched)
 				// handler 返回错误不代表没有应答：业务可以用
 				// (&pb.Res{Ok:false}, err) 表达「带失败标记的应答」。
 				// 因此只要已经编码出 ReplyRaw，就必须把它交给会话层发送。
 				serveErr := pipe.Serve(c)
+				// 入站请求的观测：trace + 命令 + 耗时 + 结果。
+				// 默认 DEBUG，只有慢请求或出错才由 Hook 升级。
+				if observe.Active() {
+					observe.Emit(observe.Op{
+						Component: "session",
+						Name:      "handle",
+						TraceID:   traceID,
+						Duration:  time.Since(start),
+						Err:       serveErr,
+						Level:     log.Debug,
+						Slow:      200 * time.Millisecond,
+						Fields: []log.Field{
+							log.Str("cmd", fmt.Sprintf("0x%02X", f.Cmd)),
+							log.Str("client_id", p.ClientID()),
+							log.Uint64("seq", seqNo),
+						},
+					})
+				}
 				// 用 nil 判断「没有编码出应答」，不能用 len==0：
 				// bool-only 应答的失败态正好是「编码成功但零字节」。
 				if serveErr != nil && c.ReplyRaw == nil {
@@ -591,6 +634,11 @@ func (r *Runtime) onDisconnect(p *session.Peer) {
 //
 // 关闭钩子排在连接关闭之前：业务可以趁连接还在，把最后一批通知发出去。
 func (r *Runtime) Shutdown(ctx context.Context) error {
+	defer func() {
+		if r.unobserve != nil {
+			r.unobserve()
+		}
+	}()
 	// 先取消全部连接级上下文：业务长任务（OTA 下载、进度上报）在此之前拿到
 	// 通知就能收尾，而不是等连接被硬关。
 	r.doneOnce.Do(func() { close(r.done) })

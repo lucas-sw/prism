@@ -1,0 +1,66 @@
+// Command httpproxy 启动一个边缘文件代理。
+//
+// 两种上游模式：
+//
+//	-origin http://127.0.0.1:9000        默认 http 驱动：GET <origin>/<key>
+//	-url "https://.../app.bin?...&{key}"  模板驱动：适用于完整预签名地址
+//
+// 客户端访问：GET http://<host>:<listen>/f/<key>
+package main
+
+import (
+	"flag"
+	"log"
+	"net/http"
+	"time"
+
+	"github.com/lucas-sw/prism/pkg/httpproxy"
+)
+
+func main() {
+	listen := flag.String("listen", ":18080", "listen address")
+	cache := flag.String("cache", "./edgecache", "cache directory")
+	maxSize := flag.Int64("max-size", 20<<30, "cache limit in bytes (0 = unlimited)")
+	origin := flag.String("origin", "", "http origin base, e.g. https://bucket.example.com/fw")
+	urlTmpl := flag.String("url", "", "full URL template, use {key} as placeholder")
+	verbose := flag.Bool("log", true, "enable structured log")
+	flag.Parse()
+
+	cfg := httpproxy.Config{CacheDir: *cache, MaxSize: *maxSize, Log: *verbose}
+	switch {
+	case *urlTmpl != "":
+		cfg.Upstream = httpproxy.Upstream{
+			Driver: "url",
+			URL: httpproxy.URLOrigin{
+				Template:   *urlTmpl,
+				BaseConfig: httpproxy.BaseConfig{UseSSL: true, Expires: time.Hour},
+			},
+		}
+	case *origin != "":
+		cfg.Upstream = httpproxy.Upstream{
+			Driver: "http",
+			HTTP:   httpproxy.HTTPOrigin{Base: *origin},
+		}
+	default:
+		log.Fatal("need -origin or -url")
+	}
+
+	started := time.Now()
+	p, err := httpproxy.New(cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer p.Close()
+
+	mux := http.NewServeMux()
+	mux.Handle("/f/", p.Handler())
+	mux.Handle("/status", newStatusHandler(func() interface{} { return p.Stats() }, *cache, started))
+
+	hs := &http.Server{
+		Addr:              *listen,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	log.Printf("httpproxy listening on %s", *listen)
+	log.Fatal(hs.ListenAndServe())
+}
