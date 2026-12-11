@@ -23,7 +23,7 @@
 | `listen` | string | 空 | `tcp://host:port` / `udp://host:port`，本端监听 | `internal/boot/<name>/run.go` 的 Listen |
 | `dial` | string | 空 | 同上，本端拨号 | `internal/boot/<name>/run.go` 的 Dial |
 | `reconnect` | duration | `2s` | 客户端断线重拨间隔 | 重拨循环 |
-| `lease` | duration | `0`（关闭） | 空闲租约：超过该时长没有收到任何入站帧就判定离线（`eof` / `lease`） | 断线回调 + 注册表移除 |
+| `lease` | duration | `0`（关闭） | 空闲租约：超过该时长没有收到任何入站帧就判定离线（`eof` / `lease`）。服务端：从注册表剔除并触发 OnOffline；客户端：自动重连并重新登录 | 断线回调 + 注册表移除 / 重连重登 |
 | `timeout` | duration | `5s` | 发起请求的默认超时 | `assembly.Config.Protocol.Timeout` |
 | `order` | int | `0`（未指定） | 启动次序，越小越先 | `internal/boot/z_boot.go` 注册的 `app.Spec.Order` |
 | `proto` | string | 同 stem 的 `.proto` | 协议文件（相对当前 TOML） | `internal/pb/<group>/` |

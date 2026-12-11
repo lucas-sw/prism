@@ -133,6 +133,7 @@ func newPeer(conn stdnet.Conn, fio *pnet.FrameIO, codec wire.Codec, m Matcher) *
 
 func (p *Peer) start(handlers map[uint32]HandlerFunc) {
 	p.handlers = handlers
+	p.Touch() // 连接建立即开始计时，避免「从未发包」的连接永不判定空闲
 	go p.readLoop()
 }
 

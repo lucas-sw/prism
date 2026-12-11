@@ -576,6 +576,12 @@ func (r *Runtime) Start(ctx context.Context) error {
 		if r.bp.OnReconnect != nil {
 			r.sched.Pause()
 		}
+		// 客户端启用租约时必须有重连：租约到期会关闭连接，
+		// 没有重连循环就再也不会重新登录。
+		if r.bp.Lease > 0 && r.cfg.Service.ReconnectEvery <= 0 {
+			r.cfg.Service.ReconnectEvery = r.bp.Lease
+			r.log.Warn("lease enabled without reconnect, auto reconnect", "interval", r.cfg.Service.ReconnectEvery.String())
+		}
 		if r.cfg.Service.ReconnectEvery > 0 {
 			go r.reconnectLoop(ctx, build)
 		}

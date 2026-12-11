@@ -21,6 +21,7 @@ func TestLeaseExpiresIdlePeer(t *testing.T) {
 	protoTbl := newStub(0x80, 0x00)
 
 	reasons := make(chan string, 4)
+	offline := make(chan string, 4)
 	rt, err := Build(cfg, Blueprint{
 		Protocol:  protoTbl,
 		Transport: tr,
@@ -29,7 +30,8 @@ func TestLeaseExpiresIdlePeer(t *testing.T) {
 		Handlers: map[uint32]interaction.Handler{
 			0x00: func(c *interaction.Context) error { c.Resp = wrapperspb.String("ok"); return nil },
 		},
-		Lease: 120 * time.Millisecond,
+		Lease:     120 * time.Millisecond,
+		OnOffline: func(id string) { offline <- id },
 		OnOfflineReason: func(id, reason string) {
 			if id == "dev-lease" {
 				reasons <- reason
@@ -63,5 +65,18 @@ func TestLeaseExpiresIdlePeer(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("租约到期未触发离线")
+	}
+
+	// 必须同时剔除注册表，否则 Devices() 仍会包含它。
+	select {
+	case id := <-offline:
+		if id != "dev-lease" {
+			t.Fatalf("OnOffline id=%q", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("租约到期未触发 OnOffline")
+	}
+	if _, err := rt.Peer("dev-lease"); err == nil {
+		t.Fatal("租约到期后设备仍在线")
 	}
 }
