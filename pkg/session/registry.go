@@ -44,6 +44,13 @@ func (r *PeerRegistry) Bind(p *Peer, clientID string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	// handler 可能在对端断开、Remove 已完成之后才跑完登录校验。
+	// 此时再登记会留下永远不会被摘除的失效指针。
+	select {
+	case <-p.Done():
+		return ErrOffline
+	default:
+	}
 	if old := r.byID[clientID]; old != nil && old != p {
 		select {
 		case <-old.Done():

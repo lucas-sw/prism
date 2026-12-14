@@ -18,6 +18,9 @@ var (
 	ErrOffline = errors.New("prism/session: peer offline")
 	// ErrInFlight 表示同一配对键已有在途请求；本层不排队，立即拒绝。
 	ErrInFlight = errors.New("prism/session: duplicate in-flight request")
+	// ErrReplyPending 表示无关联号的旧应答尚未收到。同一配对键要等它被丢弃，或换连接。
+	// errors.Is(err, ErrInFlight) 对此错误也为真。
+	ErrReplyPending = fmt.Errorf("%w: previous unsequenced reply pending", ErrInFlight)
 	// ErrNoReply 表示该命令没有声明的应答。
 	ErrNoReply = errors.New("prism/session: command has no reply")
 	// ErrCmdOutOfRange 表示命令号超出该线格式的头部宽度（如 cmd16 的 1 字节）。
@@ -81,7 +84,8 @@ type Peer struct {
 	codec wire.Codec
 	m     Matcher
 
-	writeMu sync.Mutex
+	writing          chan struct{} // 同一条连接一次只能写一帧，等待时允许取消
+	writeInterrupted chan struct{} // 截止时间设置完毕后，才允许下一帧开始写
 
 	mu       sync.Mutex
 	observer func(Frame)
@@ -91,13 +95,15 @@ type Peer struct {
 	serveObserver func(ServeResult)
 	// encoder 是应答编码器，由装配层注入。
 	encoder  ReplyEncoder
-	waiting  map[waitKey]chan []byte
+	waiting  map[waitKey]chan []byte // nil 保留已取消但仍可能收到应答的无序号配对键
 	handlers map[uint32]HandlerFunc
 	key      string
 
-	inflight sync.WaitGroup
-	done     chan struct{}
-	closed   sync.Once
+	inboundStopped bool          // 仍处理应答，mu 保护
+	inflight       int           // mu 保护
+	idle           chan struct{} // 当前这批在途工作结束时关闭，mu 保护
+	done           chan struct{}
+	closed         sync.Once
 	// onClose 在连接真正关闭后同步执行一次（服务端用它把 Peer 从注册表摘掉）。
 	onClose func()
 
@@ -121,12 +127,14 @@ func (p *Peer) Codec() wire.Codec { return p.codec }
 
 func newPeer(conn stdnet.Conn, fio *pnet.FrameIO, codec wire.Codec, m Matcher) *Peer {
 	return &Peer{
-		conn:    conn,
-		fio:     fio,
-		codec:   codec,
-		m:       m,
-		waiting: make(map[waitKey]chan []byte),
-		done:    make(chan struct{}),
+		conn:             conn,
+		fio:              fio,
+		codec:            codec,
+		m:                m,
+		writing:          make(chan struct{}, 1),
+		writeInterrupted: make(chan struct{}),
+		waiting:          make(map[waitKey]chan []byte),
+		done:             make(chan struct{}),
 	}
 }
 

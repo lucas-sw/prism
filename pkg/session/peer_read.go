@@ -23,7 +23,6 @@ func (p *Peer) readLoop() {
 				_ = p.Fail("eof", err)
 				return
 			}
-			p.emit(Frame{Cmd: 0, ClientID: p.ClientID()})
 			continue
 		}
 
@@ -42,10 +41,16 @@ func (p *Peer) readLoop() {
 		}
 
 		p.mu.Lock()
+		if p.inboundStopped {
+			p.mu.Unlock()
+			continue
+		}
 		h := p.handlers[f.Cmd]
+		if h != nil {
+			p.beginWorkLocked()
+		}
 		p.mu.Unlock()
 		if h != nil {
-			p.inflight.Add(1)
 			go p.serve(Frame{
 				Cmd: f.Cmd, Seq: f.Seq, IsResp: f.IsResp,
 				ClientID: p.ClientID(), Payload: f.Payload, Meta: f.Meta,
@@ -68,9 +73,7 @@ func (p *Peer) deliver(replyCmd uint32, seq string, payload []byte) {
 	k := keyOf(replyCmd, seq)
 	p.mu.Lock()
 	ch := p.waiting[k]
-	if ch != nil {
-		delete(p.waiting, k)
-	}
+	delete(p.waiting, k) // 无调用方时也释放配对键，丢弃迟到的应答
 	p.mu.Unlock()
 	if ch == nil {
 		return
@@ -99,13 +102,16 @@ type ServeResult struct {
 //
 // 单向通知（无应答路由）始终保持 reply_sent=false。
 func (p *Peer) serve(f Frame, h HandlerFunc) {
-	defer p.inflight.Done()
+	defer p.finishWork()
 
 	replyCmd, hasReply := p.m.ReplyOf(f.Cmd)
 	if !hasReply {
 		// 单向通知：执行 handler 但永不回包。
 		_, err := h(context.Background(), f)
 		p.logServe(f, "unary", false, err)
+		if errors.Is(err, ErrFatal) {
+			_ = p.Close()
+		}
 		return
 	}
 

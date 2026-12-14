@@ -22,6 +22,8 @@ type Server struct {
 
 	peerCh   chan *Peer
 	closeOne sync.Once
+	mu       sync.Mutex
+	stopping bool
 }
 
 // Listen 启动监听。
@@ -61,7 +63,14 @@ func (s *Server) acceptLoop() {
 		p := newPeer(conn, pnet.NewFrameIO(conn, s.mode, 0), s.factory(), s.m)
 		// 关闭即摘表：不再为每条连接单独起一个等 Done 的 goroutine。
 		p.onClose = func() { s.reg.Remove(p) }
+		s.mu.Lock()
+		if s.stopping {
+			s.mu.Unlock()
+			_ = p.Close()
+			return
+		}
 		s.reg.Add(p)
+		s.mu.Unlock()
 		p.start(s.build(p))
 		select {
 		case s.peerCh <- p:
@@ -95,13 +104,23 @@ func (s *Server) To(clientID string) (*Peer, bool) { return s.reg.To(clientID) }
 // StopAccept 停止接收新连接（有序关闭第 1 步）。
 func (s *Server) StopAccept() error {
 	var err error
-	s.closeOne.Do(func() { err = s.ln.Close() })
+	s.closeOne.Do(func() {
+		s.mu.Lock()
+		s.stopping = true
+		s.mu.Unlock()
+		err = s.ln.Close()
+	})
 	return err
 }
 
-// Drain 等待在途请求与处理结束（有序关闭第 2 步）。
+// Drain 停止已有连接的新入站处理，再等待全部在途工作结束（有序关闭第 2 步）。
+// 应答仍可被读取，关闭钩子也可以继续发消息。
 func (s *Server) Drain(ctx context.Context) error {
-	for _, p := range s.reg.All() {
+	peers := s.reg.All()
+	for _, p := range peers {
+		p.StopInbound()
+	}
+	for _, p := range peers {
 		if err := p.Drain(ctx); err != nil {
 			return err
 		}

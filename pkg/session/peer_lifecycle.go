@@ -104,7 +104,10 @@ func (p *Peer) nextSeq() uint64 { return p.seqNo.Add(1) }
 func (p *Peer) Close() error {
 	var err error
 	p.closed.Do(func() {
+		p.mu.Lock()
+		p.inboundStopped = true
 		close(p.done)
+		p.mu.Unlock()
 		err = p.conn.Close()
 		if p.onClose != nil {
 			p.onClose()
@@ -113,15 +116,41 @@ func (p *Peer) Close() error {
 	return err
 }
 
-// Drain 等待在途处理与在途请求结束（带超时）。
+// StopInbound 拒绝新的入站请求，仍处理应答并允许主动发送，供有序关闭使用。
+func (p *Peer) StopInbound() {
+	p.mu.Lock()
+	p.inboundStopped = true
+	p.mu.Unlock()
+}
+
+// beginWorkLocked 在持有 mu 时登记一项新工作。
+func (p *Peer) beginWorkLocked() {
+	if p.inflight == 0 {
+		p.idle = make(chan struct{})
+	}
+	p.inflight++
+}
+
+func (p *Peer) finishWork() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.inflight--
+	if p.inflight == 0 {
+		close(p.idle)
+	}
+}
+
+// Drain 等待当前工作全部结束。不禁止后续请求，关闭钩子仍可使用连接。
 func (p *Peer) Drain(ctx context.Context) error {
-	ch := make(chan struct{})
-	go func() {
-		p.inflight.Wait()
-		close(ch)
-	}()
+	p.mu.Lock()
+	if p.inflight == 0 {
+		p.mu.Unlock()
+		return nil
+	}
+	idle := p.idle
+	p.mu.Unlock()
 	select {
-	case <-ch:
+	case <-idle:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()

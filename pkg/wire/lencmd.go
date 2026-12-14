@@ -41,6 +41,10 @@ func (c LenCmdCodec) lenBytes() int {
 	return c.LenBytes
 }
 
+// CarriesSeq 表示该线格式是否有可复用的关联号槽位。
+// session 用它决定 Call 是否分配 seq；Cmd32 有 4 字节槽位，Cmd16 没有。
+func (c LenCmdCodec) CarriesSeq() bool { return c.SeqBytes > 0 }
+
 func (c LenCmdCodec) cmdBytes() int {
 	if c.CmdBytes <= 0 {
 		return 1
