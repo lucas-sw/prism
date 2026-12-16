@@ -30,14 +30,21 @@ func New(cfg Config) (*Fetcher, error) {
 	cfg.SetDefaults()
 	tlsCfg := &tls.Config{
 		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: cfg.InsecureSkipVerify, //nolint:gosec // 自签证书场景显式开启
+		InsecureSkipVerify: cfg.CADir == "" && cfg.InsecureSkipVerify, //nolint:gosec // 仅兼容未配置证书目录的旧调用
 	}
 	if cfg.CAFile != "" {
 		pem, err := os.ReadFile(cfg.CAFile)
 		if err != nil {
 			return nil, fmt.Errorf("httpproxy: read CA file: %w", err)
 		}
+		// 单独使用 CAFile 保留原信任范围，配合证书目录时也要包含系统根。
 		pool := x509.NewCertPool()
+		if cfg.CADir != "" {
+			pool, err = x509.SystemCertPool()
+			if err != nil {
+				return nil, fmt.Errorf("httpproxy: load system roots: %w", err)
+			}
+		}
 		if !pool.AppendCertsFromPEM(pem) {
 			return nil, fmt.Errorf("httpproxy: no valid certificate in CA file")
 		}
@@ -56,7 +63,7 @@ func (f *Fetcher) Open(ctx context.Context, key string, offset int64) (*contract
 	if offset > 0 {
 		req.Header.Set("Range", "bytes="+strconv.FormatInt(offset, 10)+"-")
 	}
-	resp, err := f.client.Do(req)
+	resp, err := httputil.DoWithCA(f.client, req, f.cfg.CADir)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", contract.ErrTransient, err)
 	}

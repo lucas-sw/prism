@@ -73,7 +73,7 @@ func (w *Worker) finish(err error) {
 func (w *Worker) attempt(ctx context.Context) error {
 	w.transition(w.Entry.Begin)
 
-	// 已有完整 .bin：直接复用（进程重启后也能命中缓存）。
+	// 完整缓存由存储层定位，重启后直接复用。
 	if f, size, etag, ok := w.reuse(); ok {
 		w.transition(func() { w.Entry.SetSize(size, etag) })
 		w.Entry.SetFile(f, size)
@@ -147,7 +147,7 @@ func (w *Worker) attempt(ctx context.Context) error {
 	return nil
 }
 
-// reuse 检查是否已有完整 .bin，返回只读句柄（进程重启后也能命中缓存）。
+// reuse 打开已提交的缓存，升级包和旧版 .bin 都由存储层解析。
 func (w *Worker) reuse() (*os.File, int64, string, bool) {
 	bin := w.Store.ObjectPath(w.Key, ".bin")
 	st, err := os.Stat(bin)

@@ -1,6 +1,7 @@
 package httpproxy
 
 import (
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -22,17 +23,29 @@ func Start(cfg Config, addr string) (*Proxy, error) {
 		Handler:           p.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	go func() { _ = srv.ListenAndServe() }()
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		_ = p.Close()
+		return nil, err
+	}
 	p.srv = srv
 	p.addr = addr
+	if host, port, err := net.SplitHostPort(addr); err == nil && port == "0" {
+		_, actual, _ := net.SplitHostPort(ln.Addr().String())
+		p.addr = net.JoinHostPort(host, actual)
+	}
+	go func() { _ = srv.Serve(ln) }()
 	return p, nil
 }
 
 // Addr 返回监听地址。
 func (p *Proxy) Addr() string { return p.addr }
 
-// BaseURL 返回本机访问自己的基础地址。
+// BaseURL 返回显式下载地址，未配置时返回本机访问地址。
 func (p *Proxy) BaseURL() string {
+	if p.cfg.DownloadBaseURL != "" {
+		return strings.TrimRight(p.cfg.DownloadBaseURL, "/")
+	}
 	host := strings.TrimSpace(p.addr)
 	if strings.HasPrefix(host, ":") {
 		host = "127.0.0.1" + host

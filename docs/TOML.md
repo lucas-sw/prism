@@ -257,40 +257,38 @@ h.SetTimer(TaskPing, 10*time.Second)       // 运行期改周期，≤0 恢复 T
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `enabled` | `false` | 是否随服务启动 |
-| `addr` | `:8080` | 监听地址；`0.0.0.0:8080` 允许其他设备访问 |
-| `self_addr` | 空 | 对外访问基础地址；空则由 `addr` 推导 |
-| `cache_dir` | `/tools/repos` | 本地缓存目录 |
-| `max_size_mb` | `4096` | 缓存上限 |
-| `oss` | 空 | OSS 基础地址，如 `https://bucket.oss-cn-hangzhou.aliyuncs.com` |
+| `listen_addr` | `:8080` | 本机监听的 IP 和端口 |
+| `download_base_url` | 空 | 设备可访问的代理基础 URL，例如 `http://192.168.1.10:7001` |
+| `oss_origins` | 空 | OSS 源站列表，单个源站也可以写成数组 |
+| `ca_dir` | 空 | HTTPS 回源时追加信任的 PEM 证书目录 |
+| `cache_dir` | `/tools/repos` | 代理启动时自动创建的本地缓存目录 |
+| `max_size_mb` | `4096` | 关闭代理时清理已完成缓存的目标上限，单位 MiB。非正值使用默认值 |
 | `oss_ak` / `oss_sk` | 空 | 阿里云 OSS V1 签名；必须成对 |
 | `usb_dir` | 空 | 本地目录 / U 盘挂载点 |
 
-驱动选择：
-
-```text
-usb_dir 非空                     → file 驱动
-oss + oss_ak/oss_sk              → oss 驱动（V1 签名）
-oss 但无 AK/SK                   → url 驱动（<oss>/{key}）
-```
+配置 `usb_dir` 时优先读取本地文件。使用 `oss_origins` 时，配置成对的 `oss_ak` 和 `oss_sk` 会启用 OSS 签名，否则直接通过 HTTP 或 HTTPS 回源。
 
 ```toml
 [httpproxy]
-enabled     = true
-addr        = "0.0.0.0:8080"
-self_addr   = "http://192.168.1.10:8080"
-cache_dir   = "/tools/repos"
-max_size_mb = 4096
-
-# OSS 签名模式
-oss         = "https://bucket.oss-cn-hangzhou.aliyuncs.com"
-oss_ak      = "LTAI..."
-oss_sk      = "..."
+enabled           = true
+listen_addr       = "0.0.0.0:8080"
+download_base_url = "http://192.168.1.10:8080"
+oss_origins       = ["https://bucket.oss-cn-hangzhou.aliyuncs.com"]
+cache_dir         = "/appops/dcps/pkg"
+max_size_mb       = 2048
+ca_dir            = "/appops/dcps/ssl"   # 可选，读取目录下的 *.pem
 
 # 或者本地目录 / U 盘
-# usb_dir   = "/mnt/usb/ota"
+# usb_dir         = "/mnt/usb/ota"
 ```
 
-对外路由：
+`oss_origins = ["https://a.example.com", "https://b.example.com"]` 会按域名首段区分源站。例如 `/f/a/ota.bin` 从 `https://a.example.com/ota.bin` 下载。也可以用 `"a=https://bucket.example.com"` 明确指定前缀。单个未指定前缀的源站保留完整对象路径。详见[多源站示例](../pkg/httpproxy/README.md)。
+
+旧键 `addr`、`self_addr`、`oss` 分别对应 `listen_addr`、`download_base_url`、`oss_origins`。旧版字符串和数组都能读取。同一项同时写新旧键会报错。修改 TOML 后要用支持新键的 Prism 重新生成并编译。
+
+使用 `ca_dir` 时，`url` 和 `oss` 驱动每次 HTTPS 回源都会重新读取该目录下的普通 `.pem` 文件，将证书追加到系统信任根。目录不存在或没有 PEM 时沿用系统信任根。目录不可读、文件不可读或某个 PEM 不含有效证书会导致本次回源失败。替换同一目录里的证书无需重新生成或重启。
+
+### 设备下载路由
 
 ```text
 GET /f/<key>        下载；支持 Range / HEAD / ETag
@@ -306,37 +304,33 @@ POST /api/upload    上传（UploadDir + UploadToken）
 GET /status         运行统计
 ```
 
-### 怎么用
+### 在业务下发前选择下载地址
 
-**① 契约开启**，`prism gen` 后会随服务启动，无需业务代码。
+`prism gen` 会生成 `services/<svc>/httpproxy` 包并装配代理。运行时若监听端口占用或缓存目录创建失败，生成的启动代码会记录错误，主服务仍可启动。
 
-**② 业务里拼下载地址**：
+收到完整的源站 URL 时，使用目标设备的连接 `peer`。以下示例使用上面的单源配置。
 
 ```go
-fp := httpproxy.Proxy()
-if fp == nil {
-    return nil, errors.New("契约未启用 [httpproxy]")
-}
-// http://<self_addr>/f/fw/app_v2.bin
-return &pb.CheckOTAAns{Url: httpproxy.URL("fw/app_v2.bin")}, nil
+rawURL := "https://bucket.oss-cn-hangzhou.aliyuncs.com/fw/app.tar.zst"
+downloadURL := httpproxy.Proxy().ProxyURL(rawURL, peer.LocalAddr())
+// http://192.168.1.10:8080/f/fw/app.tar.zst
 ```
 
-`httpproxy.URL` 由生成器按 `self_addr` 生成；未配置 `self_addr` 时用监听地址推导。
+- `ProxyURL` 优先采用 `download_base_url`。省略时使用监听主机和端口。监听 `0.0.0.0:8080` 等通配地址时，使用设备连接的本机 IP 和代理端口。部署在 NAT 或反向代理后面时，建议显式配置设备可访问的地址。
+- 代理未启动、源站不匹配、URL 带查询参数或无法确定代理地址时，`ProxyURL` 原样返回输入。下发原始 OSS URL 时设备会直接请求 OSS，代理缓存和 `ca_dir` 均不参与。
+- 已有对象路径时可调用 `httpproxy.URL("fw/app.tar.zst")`。它使用代理启动时的基础地址。未设置 `download_base_url` 且监听 `0.0.0.0:8080` 时，这个方法会使用 `http://127.0.0.1:8080`。
 
-**③ 设备侧下载**：
+设备请求代理地址后才会触发下载。可使用以下命令下载、续传或查询响应头。
 
 ```bash
-curl -O http://192.168.1.10:8080/f/fw/app_v2.bin
-curl -C - -O http://192.168.1.10:8080/f/fw/app_v2.bin
-curl -I http://192.168.1.10:8080/f/fw/app_v2.bin
+curl -O http://192.168.1.10:8080/f/fw/app.tar.zst
+curl -C - -O http://192.168.1.10:8080/f/fw/app.tar.zst
+curl -I http://192.168.1.10:8080/f/fw/app.tar.zst
 ```
 
-说明：
+完整的 `.tar.zst` 文件发布到 `cache_dir/<哈希>.tar.zst`，普通对象、断点及元数据在 `cache_dir/objects/`。根目录和 `objects/` 需位于同一个支持硬链接的文件系统。详见[缓存布局及清理](../pkg/httpproxy/README.md#缓存布局及清理)。
 
-- 新引擎是 worker 边下边写 `.part`，客户端可以同时读；
-- 同一 key 只回源一次；
-- 失败重试 3 次后所有等待客户端一起失败；
-- 不再有 `oss_sign` / `oss_region` / `max_concurrent` / `download_timeout` / `oss_tls_*` 这些旧字段。
+旧字段 `oss_sign`、`oss_region`、`max_concurrent`、`download_timeout`、`oss_tls_*` 已移除。
 
 ## 6c. `[codec] type = "custom"`：自定义帧格式
 

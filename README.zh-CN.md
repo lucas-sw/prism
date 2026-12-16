@@ -105,13 +105,12 @@ shards  = 8
 ttl     = "10m"
 
 [httpproxy]                        # 可选：随服务启动的边缘文件代理
-enabled     = true
-addr        = "0.0.0.0:8080"       # 别的板子也能来拉包
-cache_dir   = "/tools/repos"
-max_size_mb = 4096
-oss         = "https://bucket.oss-cn-hangzhou.aliyuncs.com"
-oss_ak      = "LTAI..."            # 配 AK/SK 走 OSS 驱动；不配则按 URL 模板回源
-oss_sk      = "..."
+enabled           = true
+listen_addr       = "0.0.0.0:8080"
+download_base_url = "http://192.168.1.10:8080"
+oss_origins       = ["https://bucket.oss-cn-hangzhou.aliyuncs.com"]
+cache_dir         = "/tools/repos"
+max_size_mb       = 4096
 
 [[route]]
 from     = "client"
@@ -368,48 +367,42 @@ _ = got.Remove()
 
 ## `[httpproxy]`：边缘文件代理
 
-随服务启动一个 HTTP 文件代理：
-
-```text
-GET /f/<key>        下载；支持 Range / HEAD / ETag
-GET /proxy?url=     网页/文件下载代理
-GET /files          只读文件列表
-GET /api/files      文件列表 JSON
-POST /api/upload    上传到指定目录
-```
+服务启动后提供 `GET /f/<key>`，支持 `HEAD`、`Range` 和 `ETag`。设备访问这个地址时，代理从缓存读取或从对应源站下载。
 
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `enabled` | `false` | 是否随服务启动 |
-| `addr` | `:8080` | 监听地址 |
-| `self_addr` | 空 | 对外访问基础地址 |
-| `cache_dir` | `/tools/repos` | 缓存目录 |
-| `max_size_mb` | `4096` | 缓存上限 |
-| `oss` | 空 | OSS 基础地址；配 AK/SK 走 OSS 驱动 |
+| `listen_addr` | `:8080` | 本机监听的 IP 和端口 |
+| `download_base_url` | 空 | 设备可访问的代理基础 URL，省略时 `ProxyURL` 可从监听地址及设备连接推导 |
+| `oss_origins` | 空 | OSS 源站列表，单个源站也可以写成数组 |
+| `ca_dir` | 空 | HTTPS 回源时追加信任的 PEM 证书目录 |
+| `cache_dir` | `/tools/repos` | 代理启动时创建的缓存目录 |
+| `max_size_mb` | `4096` | 关闭代理时清理完整缓存的目标上限，单位 MiB |
 | `oss_ak` / `oss_sk` | 空 | OSS 签名；必须成对 |
 | `usb_dir` | 空 | 本地目录 / U 盘挂载点 |
 
 ```toml
 [httpproxy]
-enabled     = true
-addr        = "0.0.0.0:8080"
-self_addr   = "http://192.168.1.10:8080"
-cache_dir   = "/tools/repos"
-max_size_mb = 4096
-oss         = "https://bucket.oss-cn-hangzhou.aliyuncs.com"
-oss_ak      = "LTAI..."
-oss_sk      = "..."
+enabled           = true
+listen_addr       = "0.0.0.0:8080"
+download_base_url = "http://192.168.1.10:8080"
+oss_origins       = ["a=https://bucket-2.example.com", "c=https://bucket-3.example.com"]
+ca_dir            = "/appops/dcps/ssl"
+cache_dir         = "/appops/dcps/pkg"
+max_size_mb       = 2048
 ```
 
-业务里拼下载地址：
+在业务下发前转换完整地址。这里的 `httpproxy` 是生成的 `services/<svc>/httpproxy` 包，`peer` 是接收本次下发的在线连接。
 
 ```go
-fp := httpproxy.Proxy()
-if fp == nil {
-    return nil, errors.New("契约未启用 [httpproxy]")
-}
-return &pb.CheckOTAAns{Url: httpproxy.URL("fw/app_v2.bin")}, nil
+rawURL := "https://bucket-2.example.com/fw/app.tar.zst"
+downloadURL := httpproxy.Proxy().ProxyURL(rawURL, peer.LocalAddr())
+// http://192.168.1.10:8080/f/a/fw/app.tar.zst
 ```
+
+已有对象路径时可直接调用 `httpproxy.URL("a/fw/app.tar.zst")`。完整地址未匹配源站、带查询参数或代理未启动时，`ProxyURL` 保留原地址。若业务继续下发原地址，设备会直接下载。
+
+完整升级包保存在 `cache_dir/<哈希>.tar.zst`，断点及元数据保存在 `cache_dir/objects/`。源站别名、旧键兼容及证书配置见 [TOML 说明](docs/TOML.md)，缓存清理和文件系统要求见[文件代理说明](pkg/httpproxy/README.md)。
 
 ## 边界
 

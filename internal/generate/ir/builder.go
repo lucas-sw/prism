@@ -3,7 +3,6 @@ package ir
 import (
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	"github.com/lucas-sw/prism/internal/generate/sqlmodel"
+	"github.com/lucas-sw/prism/pkg/httpproxy/origin"
 )
 
 // Build 把原始契约归一化成不可变的 Project。
@@ -204,19 +204,20 @@ func normalize(raw *RawService) (Service, error) {
 		return Service{}, err
 	}
 	svc.HTTPProxy = HTTPProxySpec{
-		Enabled:   raw.HTTPProxy.Enabled,
-		Addr:      raw.HTTPProxy.Addr,
-		SelfAddr:  raw.HTTPProxy.SelfAddr,
-		OSS:       raw.HTTPProxy.OSS,
-		USBDir:    raw.HTTPProxy.USBDir,
-		CacheDir:  raw.HTTPProxy.CacheDir,
-		MaxSizeMB: raw.HTTPProxy.MaxSizeMB,
-		OSSAK:     raw.HTTPProxy.OSSAK,
-		OSSSK:     raw.HTTPProxy.OSSSK,
+		Enabled:         raw.HTTPProxy.Enabled,
+		ListenAddr:      raw.HTTPProxy.ListenAddr,
+		DownloadBaseURL: raw.HTTPProxy.DownloadBaseURL,
+		OSSOrigins:      raw.HTTPProxy.OSSOrigins,
+		USBDir:          raw.HTTPProxy.USBDir,
+		CacheDir:        raw.HTTPProxy.CacheDir,
+		CADir:           raw.HTTPProxy.CADir,
+		MaxSizeMB:       raw.HTTPProxy.MaxSizeMB,
+		OSSAK:           raw.HTTPProxy.OSSAK,
+		OSSSK:           raw.HTTPProxy.OSSSK,
 	}
 	if svc.HTTPProxy.Enabled {
-		if svc.HTTPProxy.Addr == "" {
-			svc.HTTPProxy.Addr = ":8080"
+		if svc.HTTPProxy.ListenAddr == "" {
+			svc.HTTPProxy.ListenAddr = ":8080"
 		}
 		if svc.HTTPProxy.CacheDir == "" {
 			svc.HTTPProxy.CacheDir = "/tools/repos"
@@ -227,18 +228,10 @@ func normalize(raw *RawService) (Service, error) {
 		if (svc.HTTPProxy.OSSAK == "") != (svc.HTTPProxy.OSSSK == "") {
 			return Service{}, fmt.Errorf("[ir:httpproxy] %s: oss_ak 与 oss_sk 必须成对配置 -> Hint: 不需要签名就去掉两者", rel(raw.Source))
 		}
-		if svc.HTTPProxy.OSS != "" && svc.HTTPProxy.OSSAK != "" {
-			u, err := url.Parse(svc.HTTPProxy.OSS)
-			if err != nil || u.Host == "" {
-				return Service{}, fmt.Errorf("[ir:httpproxy] %s: oss 必须是 https://<bucket>.<endpoint> 形式", rel(raw.Source))
+		if len(svc.HTTPProxy.OSSOrigins) > 0 {
+			if _, err := origin.ParseAddresses(svc.HTTPProxy.OSSOrigins, svc.HTTPProxy.OSSAK != ""); err != nil {
+				return Service{}, fmt.Errorf("[ir:httpproxy] %s: %w", rel(raw.Source), err)
 			}
-			host := u.Hostname()
-			parts := strings.SplitN(host, ".", 2)
-			if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-				return Service{}, fmt.Errorf("[ir:httpproxy] %s: 无法从 oss=%q 解析 bucket/endpoint", rel(raw.Source), svc.HTTPProxy.OSS)
-			}
-			svc.HTTPProxy.OSSBucket = parts[0]
-			svc.HTTPProxy.OSSEndpoint = parts[1]
 		}
 	}
 

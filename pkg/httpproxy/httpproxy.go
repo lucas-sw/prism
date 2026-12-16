@@ -23,6 +23,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/lucas-sw/prism/pkg/httpproxy/contract"
@@ -92,6 +93,13 @@ func New(cfg Config) (*Proxy, error) {
 
 // newFetcher 按配置选择上游驱动。
 func newFetcher(u Upstream) (contract.Fetcher, error) {
+	if u.Addresses != nil {
+		f := &sources{cfg: u}
+		if err := f.set(u.Addresses); err != nil {
+			return nil, err
+		}
+		return f, nil
+	}
 	switch u.Driver {
 	case "oss":
 		return oss.New(u.OSS)
@@ -114,9 +122,21 @@ func newFetcher(u Upstream) (contract.Fetcher, error) {
 	}
 }
 
+// SetOrigins 原子替换地址切片，保留原驱动和签名配置，不重启监听器。
+func (p *Proxy) SetOrigins(addresses []string) error {
+	f, ok := p.f.(*sources)
+	if !ok {
+		return fmt.Errorf("httpproxy: upstream does not use addresses")
+	}
+	return f.set(addresses)
+}
+
 // Handler 返回 http.Handler（路由 /f/<key>）。
 func (p *Proxy) Handler() http.Handler {
 	h := &server.Handler{Bus: p.mgr, Obs: p.obs, Ctr: p.ctr}
+	if f, ok := p.f.(*sources); ok {
+		h.CacheKey = f.CacheKey
+	}
 	if p.cfg.WebProxy {
 		h.Web = &server.WebProxy{AllowPrivate: p.cfg.AllowPrivateTargets}
 	}
@@ -132,7 +152,14 @@ func (p *Proxy) Handler() http.Handler {
 			}
 			out := make([]server.FileEntry, 0, len(metas))
 			for _, m := range metas {
-				out = append(out, server.FileEntry{Key: m.Key, Size: m.Size, MTime: m.MTime})
+				key := m.Key
+				if h.CacheKey != nil {
+					_, key, _ = strings.Cut(m.Key, "\x00")
+					if current, ok := h.CacheKey(key); !ok || current != m.Key {
+						continue
+					}
+				}
+				out = append(out, server.FileEntry{Key: key, Size: m.Size, MTime: m.MTime})
 			}
 			return out, nil
 		}

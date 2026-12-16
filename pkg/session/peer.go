@@ -119,6 +119,14 @@ func (p *Peer) SetCodec(c wire.Codec) {
 	p.codec = c
 }
 
+// LocalAddr 返回这条连接的本机地址，供对端通过同一网卡访问其他服务。
+func (p *Peer) LocalAddr() stdnet.Addr {
+	if p == nil || p.conn == nil {
+		return nil
+	}
+	return p.conn.LocalAddr()
+}
+
 // Codec 返回本连接的线格式编解码器。
 //
 // 业务在密钥协商完成后可通过类型断言取回自己的实现并设置新密钥——

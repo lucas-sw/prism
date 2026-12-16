@@ -24,8 +24,10 @@ type Bus interface {
 // Handler 处理 /f/<key>。
 type Handler struct {
 	Bus Bus
-	Obs contract.Observer
-	Ctr contract.Metrics
+	// CacheKey 在访问缓存之前校验路由并区分不同源站。
+	CacheKey func(string) (string, bool)
+	Obs      contract.Observer
+	Ctr      contract.Metrics
 	// Web 非空时提供 /proxy?url= 的网页/文件下载代理。
 	Web *WebProxy
 	// Files 非空时提供 /files 与 /api/files 文件列表。
@@ -60,11 +62,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	key := strings.TrimPrefix(r.URL.Path, "/f/")
-	if key == "" || strings.Contains(key, "..") {
+	if key == "" || strings.Contains(key, "..") || strings.ContainsRune(key, 0) {
 		http.Error(w, "bad key", http.StatusBadRequest)
 		return
 	}
 
+	cacheKey := key
+	if h.CacheKey != nil {
+		var ok bool
+		cacheKey, ok = h.CacheKey(key)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+	}
 	start := time.Now()
 	if h.Ctr != nil {
 		h.Ctr.AddRequest()
@@ -73,7 +84,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.Obs != nil {
 		h.Obs.Request(contract.RequestEvent{Key: key, Range: r.Header.Get("Range"), Status: 0})
 	}
-	e, cooling := h.Bus.Get(key)
+	e, cooling := h.Bus.Get(cacheKey)
 	if cooling {
 		w.Header().Set("Retry-After", "30")
 		http.Error(w, "upstream failed recently", http.StatusServiceUnavailable)

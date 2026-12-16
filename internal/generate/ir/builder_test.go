@@ -412,3 +412,106 @@ group = "order"
 		t.Fatal("group 关键字应已删除，写了应报未知路由键")
 	}
 }
+
+// TestOSSAddresses 验证旧字符串、单元素数组及多地址都走同一个切片契约。
+func TestOSSAddresses(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		count int
+	}{
+		{`"https://one.example"`, 1},
+		{`["https://one.example"]`, 1},
+		{`["a=https://one.example","c=https://two.example"]`, 2},
+		{`["https://one.example","https://two.example"]`, 2},
+		{`["a=https://one.example","a=https://two.example"]`, 0},
+		{`["file:///tmp"]`, 0},
+		{`["https://one.example",3]`, 0},
+		{`[]`, 0},
+	} {
+		root := project(t, map[string]string{
+			"proto/echo/echo.proto": basicProto,
+			"proto/echo/echo.server.toml": `listen = "tcp://127.0.0.1:19700"
+[httpproxy]
+enabled = true
+oss_origins = ` + tc.value + `
+[[route]]
+from="client"
+req="PingReq"
+resp="PingAns"
+req_cmd=1
+resp_cmd=129
+`,
+		})
+		p, err := ir.Build(root)
+		if tc.count == 0 {
+			if err == nil {
+				t.Errorf("accepted %s", tc.value)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", tc.value, err)
+			continue
+		}
+		if list := p.Services[0].HTTPProxy.OSSOrigins; len(list) != tc.count {
+			t.Errorf("%s got %v", tc.value, list)
+		}
+	}
+}
+
+// TestHTTPProxyKeys 验证新旧配置得到相同的监听地址、下载入口与源站。
+func TestHTTPProxyKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		config   string
+		conflict string
+	}{
+		{"current", `listen_addr = "0.0.0.0:7001"
+download_base_url = "http://172.168.18.1:7001"
+oss_origins = ["https://a.example"]`, ""},
+		{"legacy", `addr = "0.0.0.0:7001"
+self_addr = "http://172.168.18.1:7001"
+oss = "https://a.example"`, ""},
+		{"mixed", `listen_addr = "0.0.0.0:7001"
+self_addr = "http://172.168.18.1:7001"
+oss = ["https://a.example"]`, ""},
+		{"listen conflict", `addr = ":7001"
+listen_addr = ""`, "listen_addr"},
+		{"download conflict", `self_addr = ""
+download_base_url = "http://172.168.18.1:7001"`, "download_base_url"},
+		{"origin conflict", `oss = "https://a.example"
+oss_origins = ["https://b.example"]`, "oss_origins"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := project(t, map[string]string{
+				"proto/echo/echo.proto": basicProto,
+				"proto/echo/echo.server.toml": `listen = "tcp://127.0.0.1:19700"
+[httpproxy]
+enabled = true
+ca_dir = "/appops/dcps/ssl"
+` + tc.config + `
+[[route]]
+from = "client"
+req = "PingReq"
+resp = "PingAns"
+req_cmd = 1
+resp_cmd = 129
+`,
+			})
+			p, err := ir.Build(root)
+			if tc.conflict != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.conflict) || !strings.Contains(err.Error(), "不能同时配置") {
+					t.Fatalf("expected %s conflict, got %v", tc.conflict, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			fp := p.Services[0].HTTPProxy
+			if fp.CADir != "/appops/dcps/ssl" || fp.ListenAddr != "0.0.0.0:7001" || fp.DownloadBaseURL != "http://172.168.18.1:7001" || len(fp.OSSOrigins) != 1 || fp.OSSOrigins[0] != "https://a.example" {
+				t.Fatalf("unexpected proxy config: %+v", fp)
+			}
+		})
+	}
+}

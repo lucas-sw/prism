@@ -14,6 +14,7 @@ type Config struct {
 	UseSSL             bool
 	InsecureSkipVerify bool
 	CAFile             string
+	CADir              string // HTTPS 回源时追加信任此目录内的 PEM 证书
 	Expires            time.Duration
 	DialTimeout        time.Duration
 	ReadTimeout        time.Duration

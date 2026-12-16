@@ -31,7 +31,7 @@ func fullFeatureProject(t *testing.T) *ir.Project {
 	s.Cache = ir.CacheSpec{Enabled: true, Shards: 4, TTL: 0, MaxEntries: 100}
 	s.DB = ir.DBRef{Enabled: true}
 	s.HTTPProxy = ir.HTTPProxySpec{
-		Enabled: true, Addr: "127.0.0.1:18080", CacheDir: "/tmp/x",
+		Enabled: true, ListenAddr: "127.0.0.1:18080", CacheDir: "/tmp/x",
 		MaxSizeMB: 64,
 	}
 

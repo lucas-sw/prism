@@ -22,11 +22,11 @@ func httpproxyProject(t *testing.T) (*ir.Project, ir.Service) {
 	s := svc(ir.RoleServer, "cmd16")
 	s.Routes = []ir.Route{route("Ping", ir.RoleClient, false, 0x01, 0x81)}
 	s.HTTPProxy = ir.HTTPProxySpec{
-		Enabled:   true,
-		Addr:      "0.0.0.0:8080",
-		OSS:       "https://bucket.oss-cn-hangzhou.aliyuncs.com",
-		CacheDir:  "/tools/repos",
-		MaxSizeMB: 4096,
+		Enabled:    true,
+		ListenAddr: "0.0.0.0:8080",
+		OSSOrigins: []string{"https://bucket.oss-cn-hangzhou.aliyuncs.com"},
+		CacheDir:   "/tools/repos",
+		MaxSizeMB:  4096,
 	}
 	p := &ir.Project{Module: "example.com/demo", Services: []ir.Service{s}, Protos: []string{"/p/echo.proto"}}
 	return p, s
@@ -46,6 +46,8 @@ func TestHTTPProxyStoreAccessor(t *testing.T) {
 		"github.com/lucas-sw/prism/pkg/httpproxy",
 		"func Proxy() *httpproxy.Proxy",
 		"func Init(",
+		"func SetObserver(",
+		"func Observer()",
 	} {
 		if !strings.Contains(fpFile, want) {
 			t.Fatalf("httpproxy/httpproxy.go 缺少 %q\n%s", want, fpFile)
@@ -63,7 +65,7 @@ func TestHTTPProxyStoreAccessor(t *testing.T) {
 	}
 
 	// 契约参数要如实落到装配里。
-	for _, want := range []string{`MaxSize:  4294967296`, `"0.0.0.0:8080"`} {
+	for _, want := range []string{`MaxSize:  4294967296`, `"0.0.0.0:8080"`, `httpproxy.Observer()`, `rt.OnClose(httpproxy.Close)`} {
 		if !strings.Contains(run, want) {
 			t.Fatalf("run.go 缺少契约参数 %q", want)
 		}
@@ -95,5 +97,30 @@ func TestStoreFilesOnlyWhenDeclared(t *testing.T) {
 	}
 	if strings.Contains(run, "/store\"") {
 		t.Fatalf("未声明工具时不应 import store：\n%s", run)
+	}
+}
+
+// TestOSSAddressEmission 验证两个地址按声明顺序生成，签名与普通模式使用同一切片。
+func TestOSSAddressEmission(t *testing.T) {
+	p, _ := httpproxyProject(t)
+	fp := &p.Services[0].HTTPProxy
+	fp.ListenAddr = "0.0.0.0:7001"
+	fp.CADir = "/appops/dcps/ssl"
+	fp.DownloadBaseURL = "http://172.168.18.1:7001"
+	fp.OSSOrigins = []string{"c=https://three.example", "a=https://two.example"}
+	for _, driver := range []string{"url", "oss"} {
+		if driver == "oss" {
+			fp.OSSAK, fp.OSSSK = "test", "test"
+		}
+		boot := emit(t, emitter.BootEmitter{Descs: map[string]*codec.ProtoDesc{"echo": desc()}}, p)
+		code := boot["internal/boot/echo_server/z_run.go"]
+		assertParses(t, "z_run.go", code)
+		if !strings.Contains(code, `CADir: "/appops/dcps/ssl"`) || !strings.Contains(code, `Start(fpCfg, "0.0.0.0:7001")`) || !strings.Contains(code, `DownloadBaseURL: "http://172.168.18.1:7001"`) {
+			t.Fatalf("listen and download addresses must remain distinct:\n%s", code)
+		}
+		first, second := strings.Index(code, fp.OSSOrigins[0]), strings.Index(code, fp.OSSOrigins[1])
+		if first < 0 || second <= first || !strings.Contains(code, "Addresses: []string{") || !strings.Contains(code, `"`+driver+`"`) {
+			t.Fatalf("missing %s addresses in %s", driver, code)
+		}
 	}
 }

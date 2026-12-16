@@ -27,7 +27,7 @@ func TestZHeaderOnlyForOverwrite(t *testing.T) {
 	s.Routes = []ir.Route{login, pub}
 	s.Cache = ir.CacheSpec{Enabled: true, Shards: 4}
 	s.DB = ir.DBRef{Enabled: true}
-	s.HTTPProxy = ir.HTTPProxySpec{Enabled: true, Addr: "127.0.0.1:18080", CacheDir: "/tmp/x", MaxSizeMB: 64}
+	s.HTTPProxy = ir.HTTPProxySpec{Enabled: true, ListenAddr: "127.0.0.1:18080", CacheDir: "/tmp/x", MaxSizeMB: 64}
 
 	p := &ir.Project{
 		Root:     t.TempDir(),

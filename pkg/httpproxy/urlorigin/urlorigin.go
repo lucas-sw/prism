@@ -24,6 +24,7 @@ import (
 type Config struct {
 	origin.BaseConfig
 	Template string
+	CADir    string // HTTPS 回源时追加信任此目录内的 PEM 证书
 }
 
 // Fetcher 直接按模板下载，不做任何签名。
@@ -48,14 +49,19 @@ func New(cfg Config) (*Fetcher, error) {
 
 // Open 实现 Fetcher。
 func (f *Fetcher) Open(ctx context.Context, key string, offset int64) (*contract.Object, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.resolve(key), nil)
+	return f.OpenURL(ctx, f.resolve(key), offset)
+}
+
+// OpenURL 使用已匹配的完整地址下载，保留对象路径的分隔符。
+func (f *Fetcher) OpenURL(ctx context.Context, target string, offset int64) (*contract.Object, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", contract.ErrTransient, err)
 	}
 	if offset > 0 {
 		req.Header.Set("Range", "bytes="+strconv.FormatInt(offset, 10)+"-")
 	}
-	resp, err := f.client.Do(req)
+	resp, err := httputil.DoWithCA(f.client, req, f.cfg.CADir)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", contract.ErrTransient, err)
 	}

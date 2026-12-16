@@ -50,15 +50,50 @@ type RawSpec struct {
 
 // httpProxyRaw 是 [httpproxy] 的 TOML 形态：随服务启动的边缘文件代理。
 type httpProxyRaw struct {
-	Enabled   bool   `toml:"enabled"`
-	Addr      string `toml:"addr"`
-	SelfAddr  string `toml:"self_addr"`
-	OSS       string `toml:"oss"`
-	USBDir    string `toml:"usb_dir"`
-	CacheDir  string `toml:"cache_dir"`
-	MaxSizeMB int64  `toml:"max_size_mb"`
-	OSSAK     string `toml:"oss_ak"`
-	OSSSK     string `toml:"oss_sk"`
+	Enabled         bool         `toml:"enabled"`
+	ListenAddr      string       `toml:"listen_addr"`
+	DownloadBaseURL string       `toml:"download_base_url"`
+	OSSOrigins      ossAddresses `toml:"oss_origins"`
+	USBDir          string       `toml:"usb_dir"`
+	CacheDir        string       `toml:"cache_dir"`
+	CADir           string       `toml:"ca_dir"`
+	MaxSizeMB       int64        `toml:"max_size_mb"`
+	OSSAK           string       `toml:"oss_ak"`
+	OSSSK           string       `toml:"oss_sk"`
+
+	// 旧键仅在解码时兼容，后续装配统一使用上面的字段。
+	LegacyAddr     string       `toml:"addr"`
+	LegacySelfAddr string       `toml:"self_addr"`
+	LegacyOSS      ossAddresses `toml:"oss"`
+}
+
+// ossAddresses 把旧的单地址和 TOML 数组统一解析为切片。
+type ossAddresses []string
+
+// UnmarshalTOML 保留声明顺序，不允许空数组或混入非字符串。
+func (a *ossAddresses) UnmarshalTOML(value any) error {
+	switch v := value.(type) {
+	case string:
+		if v != "" {
+			*a = []string{v}
+		}
+	case []any:
+		if len(v) == 0 {
+			return fmt.Errorf("httpproxy.oss_origins must not be empty")
+		}
+		list := make([]string, len(v))
+		for i, raw := range v {
+			s, ok := raw.(string)
+			if !ok {
+				return fmt.Errorf("httpproxy.oss_origins[%d] must be a string", i)
+			}
+			list[i] = s
+		}
+		*a = list
+	default:
+		return fmt.Errorf("httpproxy.oss_origins must be a string or string array")
+	}
+	return nil
 }
 
 // RawRoute 是一条原始路由（命令号可为 int 或 string）。
@@ -285,6 +320,22 @@ func decodeFile(path string) (*fileRaw, error) {
 		sort.Strings(keys)
 		return nil, fmt.Errorf("[contract:parse] %s: 未知顶层键 %v -> Hint: 可用键为 name/use/listen/dial/reconnect/timeout/lease/order/proto/codec/cache/db/httpproxy/route/task",
 			rel(path), keys)
+	}
+	// 同一项新旧键不能同时声明，即使其中一个显式设为空值。
+	for _, pair := range [][2]string{{"addr", "listen_addr"}, {"self_addr", "download_base_url"}, {"oss", "oss_origins"}} {
+		if md.IsDefined("httpproxy", pair[0]) && md.IsDefined("httpproxy", pair[1]) {
+			return nil, fmt.Errorf("[contract:httpproxy] %s: %s 与 %s 不能同时配置，请保留 %s", rel(path), pair[0], pair[1], pair[1])
+		}
+	}
+	fp := &raw.HTTPProxy
+	if fp.LegacyAddr != "" {
+		fp.ListenAddr = fp.LegacyAddr
+	}
+	if fp.LegacySelfAddr != "" {
+		fp.DownloadBaseURL = fp.LegacySelfAddr
+	}
+	if fp.LegacyOSS != nil {
+		fp.OSSOrigins = fp.LegacyOSS
 	}
 	return &raw, nil
 }

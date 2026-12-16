@@ -333,9 +333,12 @@ ttl     = "10m"
 enabled = true
 
 [httpproxy]
-enabled = true
-addr    = "0.0.0.0:8080"
-cache_dir = "/tools/repos"
+enabled           = true
+listen_addr       = "0.0.0.0:8080"
+download_base_url = "http://192.168.1.10:8080"
+oss_origins       = ["https://bucket.oss-cn-hangzhou.aliyuncs.com"]
+cache_dir         = "/tools/repos"
+max_size_mb       = 4096
 ```
 
 | 关键字 | 生成 |
@@ -343,6 +346,8 @@ cache_dir = "/tools/repos"
 | `[cache]` | `services/<svc>/cache` 单例 |
 | `[db]` | `services/<svc>/db` 单例 + migrations |
 | `[httpproxy]` | 随服务启动的边缘文件代理 |
+
+收到完整 OSS 地址时，在下发前调用 `httpproxy.Proxy().ProxyURL(rawURL, peer.LocalAddr())`。设备请求转换后的地址时，代理才会回源或读取缓存。多源站别名、`ca_dir` 和缓存布局见[文件代理说明](pkg/httpproxy/README.md)。
 
 ## 3.6 错误会尽早暴露
 

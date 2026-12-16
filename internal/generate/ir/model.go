@@ -219,17 +219,16 @@ func (s Service) OutgoingRoutes() []Route {
 
 // HTTPProxySpec 是边缘文件代理的装配参数。
 type HTTPProxySpec struct {
-	Enabled     bool
-	Addr        string
-	SelfAddr    string
-	OSS         string // OSS 基础地址，如 https://bucket.oss-cn-hangzhou.aliyuncs.com
-	OSSEndpoint string // 解析后的 endpoint
-	OSSBucket   string // 解析后的 bucket
-	USBDir      string
-	CacheDir    string
-	MaxSizeMB   int64
-	OSSAK       string
-	OSSSK       string
+	Enabled         bool
+	ListenAddr      string   // 本机 HTTP 监听地址
+	DownloadBaseURL string   // 设备访问代理的基础 URL
+	OSSOrigins      []string // 按配置顺序保存的 OSS 源站
+	USBDir          string
+	CacheDir        string
+	CADir           string // HTTPS 回源信任的 PEM 目录
+	MaxSizeMB       int64
+	OSSAK           string
+	OSSSK           string
 }
 
 // CodecSpec 是编解码规格。

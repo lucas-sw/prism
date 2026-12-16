@@ -1,8 +1,6 @@
 package emitter
 
 import (
-	"strings"
-
 	"github.com/lucas-sw/prism/internal/generate/codegen"
 	"github.com/lucas-sw/prism/internal/generate/ir"
 )
@@ -165,10 +163,20 @@ func (r *runGen) constructors() {
 	g.L("// 网络动作全部发生在 Run；例外：契约启用 [httpproxy] 时，")
 	g.L("// 其 HTTP 监听仍在装配阶段启动（历史行为）。")
 	g.L("func New(logger *slog.Logger) (*Service, error) {")
+	addr := quote(svc.Addr)
+	if svc.Role == ir.RoleClient {
+		g.L("\treturn NewWithAddr(logger, %s)", addr)
+		g.L("}")
+		g.L("")
+		g.L("// NewWithAddr 使用调用方解析的目标地址装配客户端，重连沿用同一地址。")
+		g.L("func NewWithAddr(logger *slog.Logger, addr string) (*Service, error) {")
+		addr = "addr"
+	}
+
 	g.L("\tcfg := %s.Config{", r.asm)
 	g.L("\t\tService: %s.ServiceConfig{", r.asm)
 	g.L("\t\t\tName: %s, Role: %s, Addr: %s, ClientID: %s,",
-		quote(svc.Name), quote(string(svc.Role)), quote(svc.Addr), quote(clientID(svc)))
+		quote(svc.Name), quote(string(svc.Role)), addr, quote(clientID(svc)))
 	g.L("\t\t\tReconnectEvery: %d,", svc.Reconnect)
 	g.L("\t\t},")
 	g.L("\t\tProtocol: %s.ProtocolConfig{Framing: %s, Timeout: %d},",
@@ -311,6 +319,10 @@ func (r *runGen) httpProxy() {
 	ext := r.fpExtPkg
 	g.L("\t\t// 边缘文件代理：随服务启动；/f/<key> 由 httpproxy 提供。")
 	g.L("\t\tfpCfg := %s.Config{", ext)
+	if fp.DownloadBaseURL != "" {
+		g.L("\t\t\tDownloadBaseURL: %s,", quote(fp.DownloadBaseURL))
+	}
+	g.L("\t\t\tObserver: %s.Observer(),", r.fpPkg)
 	g.L("\t\t\tCacheDir: %s,", quote(fp.CacheDir))
 	g.L("\t\t\tMaxSize:  %d,", fp.MaxSizeMB<<20)
 	g.L("\t\t\tLog:      true,")
@@ -320,34 +332,34 @@ func (r *runGen) httpProxy() {
 		g.L("\t\t\t\tDriver: \"file\",")
 		g.L("\t\t\t\tFile:   %s.FileOrigin{Root: %s},", ext, quote(fp.USBDir))
 		g.L("\t\t\t},")
-	case fp.OSS != "" && fp.OSSAK != "":
+	case len(fp.OSSOrigins) > 0:
 		g.L("\t\t\tUpstream: %s.Upstream{", ext)
-		g.L("\t\t\t\tDriver: \"oss\",")
-		g.L("\t\t\t\tOSS: %s.OSS{", ext)
-		g.L("\t\t\t\t\tEndpoint:  %s,", quote(fp.OSSEndpoint))
-		g.L("\t\t\t\t\tBucket:    %s,", quote(fp.OSSBucket))
-		g.L("\t\t\t\t\tAccessKey: %s,", quote(fp.OSSAK))
-		g.L("\t\t\t\t\tSecretKey: %s,", quote(fp.OSSSK))
+		if fp.OSSAK == "" {
+			g.L("\t\t\t\tDriver: \"url\",")
+			if fp.CADir != "" {
+				g.L("\t\t\t\tURL: %s.URLOrigin{CADir: %s},", ext, quote(fp.CADir))
+			}
+		} else {
+			g.L("\t\t\t\tDriver: \"oss\",")
+			g.L("\t\t\t\tOSS: %s.OSS{AccessKey: %s, SecretKey: %s, CADir: %s},", ext, quote(fp.OSSAK), quote(fp.OSSSK), quote(fp.CADir))
+		}
+		g.L("\t\t\t\tAddresses: []string{")
+		for _, addr := range fp.OSSOrigins {
+			g.L("\t\t\t\t\t%s,", quote(addr))
+		}
 		g.L("\t\t\t\t},")
 		g.L("\t\t\t},")
-	case fp.OSS != "":
-		g.L("\t\t\tUpstream: %s.Upstream{", ext)
-		g.L("\t\t\t\tDriver: \"url\",")
-		g.L("\t\t\t\tURL:    %s.URLOrigin{Template: %s},", ext, quote(strings.TrimRight(fp.OSS, "/")+"/{key}"))
-		g.L("\t\t\t},")
 	}
 	g.L("\t\t}")
-	g.L("\t\tfp, err := %s.Start(fpCfg, %s)", ext, quote(fp.Addr))
+	g.L("\t\tfp, err := %s.Start(fpCfg, %s)", ext, quote(fp.ListenAddr))
 	g.L("\t\tif err != nil {")
-	g.L("\t\t\treturn nil, fmt.Errorf(%s, err)", quote("start httpproxy "+r.svc.Name+": %w"))
+	g.L("\t\t\tlogger.Error(\"start httpproxy failed\", \"err\", err)")
+	g.L("\t\t} else {")
+	g.L("\t\t\trt.OnClose(fp.Close)")
+	g.L("\t\t\t%s.Init(fp, fp.BaseURL())", r.fpPkg)
+	g.L("\t\t\trt.OnClose(%s.Close)", r.fpPkg)
+	g.L("\t\t\tlogger.Info(\"httpproxy\", \"addr\", fp.Addr(), \"base\", fp.BaseURL())")
 	g.L("\t\t}")
-	g.L("\t\trt.OnClose(fp.Close)")
-	if fp.SelfAddr != "" {
-		g.L("\t\t%s.Init(fp, %s)", r.fpPkg, quote(fp.SelfAddr))
-	} else {
-		g.L("\t\t%s.Init(fp, fp.BaseURL())", r.fpPkg)
-	}
-	g.L("\t\tlogger.Info(\"httpproxy\", \"addr\", fp.Addr(), \"base\", fp.BaseURL())")
 	g.L("")
 }
 

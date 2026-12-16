@@ -16,6 +16,8 @@ import (
 
 // Config 是对外的全部配置。
 type Config struct {
+	// DownloadBaseURL 指定设备访问代理的基础地址，留空时按连接的本机地址选择。
+	DownloadBaseURL string
 	// CacheDir 是缓存根目录，必填。
 	CacheDir string
 	// MaxSize 是缓存上限（字节），0 表示不限。
@@ -45,6 +47,8 @@ type Config struct {
 //
 // Driver 为空时走默认方式（http，直接访问 Base）。
 type Upstream struct {
+	// Addresses 保存 URL 或 OSS 地址，多个源站按路径首段选择。
+	Addresses []string
 	// Driver 是驱动名：oss / cos / obs / kodo / s3 / http。
 	Driver string
 	OSS    OSS
