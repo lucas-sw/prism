@@ -396,8 +396,10 @@ Prism 不是一条 L1–L7，而是三个平面：
 
 ```text
 横切：trace → log → observe
-可选：cache / db / jobs / httpproxy
+可选：cache / db / jobs / httpproxy / fsync
 ```
+
+[fsync 使用说明](pkg/fsync/README.md) · zstd 压缩上传与下载解压、目录和 SQLite 增量同步。[运行示例](examples/fsync/main.go)
 
 ## 4.2 运行时分层
 
