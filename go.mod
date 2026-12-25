@@ -9,6 +9,7 @@ require (
 	github.com/aws/aws-sdk-go-v2 v1.16.7
 	github.com/fsnotify/fsnotify v1.9.0
 	github.com/klauspost/compress v1.17.11
+	golang.org/x/sys v0.30.0
 	modernc.org/sqlite v1.23.1
 )
 
@@ -20,7 +21,6 @@ require (
 	github.com/mattn/go-isatty v0.0.16 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	golang.org/x/mod v0.3.0 // indirect
-	golang.org/x/sys v0.30.0 // indirect
 	golang.org/x/tools v0.0.0-20201124115921-2c860bdd6e78 // indirect
 	golang.org/x/xerrors v0.0.0-20200804184101-5ec99f83aff1 // indirect
 	lukechampine.com/uint128 v1.2.0 // indirect

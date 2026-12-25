@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -52,9 +53,11 @@ type entry struct {
 }
 
 type Syncer struct {
-	cursor  string // last attempted path, protected by reportMu
-	replica *replica
-	cfg     Config
+	replacing atomic.Int32 // queued or running replacements
+	rewatch   chan struct{}
+	cursor    string // last attempted path, protected by reportMu
+	replica   *replica
+	cfg       Config
 	*remote
 	scanMu, reportMu, mu sync.Mutex
 	index                map[string]string
@@ -158,7 +161,7 @@ func New(cfg Config) (*Syncer, error) {
 	if err = os.MkdirAll(cfg.CacheDir, 0700); err != nil {
 		return nil, err
 	}
-	s := &Syncer{remote: r, cfg: cfg, index: map[string]string{}, pending: map[string]bool{}}
+	s := &Syncer{rewatch: make(chan struct{}, 1), remote: r, cfg: cfg, index: map[string]string{}, pending: map[string]bool{}}
 	files, err := os.ReadDir(cfg.CacheDir)
 	if err != nil {
 		return nil, err
@@ -297,6 +300,10 @@ func (s *Syncer) Scan(ctx context.Context) error { return s.scan(ctx, nil) }
 func (s *Syncer) scan(ctx context.Context, watch func(string) error) error {
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
+	return s.scanLocked(ctx, watch)
+}
+
+func (s *Syncer) scanLocked(ctx context.Context, watch func(string) error) error {
 	var errs []error
 	err := filepath.WalkDir(s.cfg.Dir, func(name string, d os.DirEntry, err error) error {
 		if ctx.Err() != nil {

@@ -24,6 +24,10 @@ func (s *Syncer) Report(ctx context.Context) error {
 		start = sort.Search(len(keys), func(i int) bool { return keys[i] > s.cursor })
 	}
 	for i := 0; i < limit; i++ {
+		// Finish only the in-flight PUT when a restore is requested.
+		if s.replacing.Load() > 0 {
+			break
+		}
 		k := keys[(start+i)%len(keys)]
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(errs, err)...)

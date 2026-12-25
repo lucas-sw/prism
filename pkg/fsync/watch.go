@@ -33,6 +33,15 @@ func (s *Syncer) Watch(ctx context.Context) error {
 }
 
 func (s *Syncer) watchFiles(ctx context.Context) error {
+	for {
+		if err := s.watchOnce(ctx); err != nil {
+			return err
+		}
+	}
+}
+
+// A directory exchange leaves OS watches attached to the previous directory.
+func (s *Syncer) watchOnce(ctx context.Context) error {
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
 		return err
@@ -59,6 +68,8 @@ func (s *Syncer) watchFiles(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-s.rewatch:
+			return nil
 		case event, ok := <-w.Events:
 			if !ok {
 				return errors.New("fsync: watcher closed")

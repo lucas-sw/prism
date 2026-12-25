@@ -14,7 +14,7 @@ return fsync.DownloadExtract(target, id, "/data/config-v2")
 ```
 
 - CompressUpload 将稳定目录内的所有普通文件打包为 tar.zst，上传到 `releases/<SHA-256>.tar.zst`，返回小写十六进制摘要。每次上传完整快照。请使用独立前缀和专用导出目录，避免打包密钥、运行中的 SQLite 或其他运行数据。遇到链接或特殊文件会失败，空目录不会保留。
-- DownloadExtract 用 GET 下载并核对可信摘要，解压到临时目录，再重命名为目标目录。目标父目录必须存在，目标目录必须不存在，同一路径由调用方串行操作。拒绝越界路径、链接和重复文件。文件权限为 0600，原文件属主可执行时为 0700。切换、服务重启和回滚由上层管理。
+- DownloadExtract 用 GET 下载并核对可信摘要，解压到临时目录，再重命名为目标目录。目标父目录必须存在，目标目录必须不存在，同一路径由调用方串行操作。拒绝越界路径、链接和重复文件。文件权限为 0600，原文件属主可执行时为 0700。使用 DownloadExtract 时，切换、服务重启和回滚由上层管理。
 - 默认最多 4096 个文件，压缩包大小和原文件总大小各自不得超过 Target.MaxBytes（默认 8 MiB）。压缩包在内存中处理。zstd 使用单并发和 1 MiB 窗口。摘要校验依赖可信的版本 ID，不能代替发布方身份认证。
 - 两个函数会读写磁盘和网络，未启动订阅，也不持有跨调用状态。
 
@@ -74,6 +74,27 @@ return s.Run(ctx)
 ```
 
 Dir 是受信任的已有目录，业务建议通过写临时文件再原子重命名发布。跳过符号链接。自定义 Include 替换默认规则，默认跳过常见 SQLite 后缀、WAL、SHM、journal、.tmp。不可将实时数据库交给普通文件模式。源目录使用专用导出区，避免包含密钥。请勿允许不可信进程修改源及缓存目录。
+
+## 换板恢复
+
+用 S2 的常驻 Syncer 接收恢复命令。平台提供受信任的 S1 读取目标、相对路径和原始文件 SHA-256。S2 的上传目标始终为创建时的 Target。不要让外部命令任意指定凭据或读取地址。
+
+```go
+s1 := fsync.Target{Endpoint: "https://backup.example.org/S1"}
+s2, err := fsync.New(fsync.Config{
+    Target: fsync.Target{Endpoint: "https://backup.example.org/S2"},
+    Dir: "/data/export", CacheDir: "/data/cache", BatchSize: 16,
+})
+if err != nil { return err }
+// 在已运行 s2.Run(ctx) 的进程中，命令处理函数只需调用这一行。
+return s2.ReplaceFile(s1, "network/config.json", expectedSHA256)
+```
+
+- ReplaceFile 读取 S1/network/config.json，经校验后用同目录的临时文件原子替换本地 network/config.json，其他本地文件不变。只允许符合 Include 的普通文件。S1 和 S2 也可以是同一桶内不同的 Store.Prefix。
+- 驱动等待在途 PUT 结束，暂停后续上报和入队，清空本任务的待传缓存及已确认索引，再下载替换。随后重扫整个同步目录，所有符合规则的文件按 BatchSize 分批重新上传至 S2。下载或校验失败时保留原文件，返回错误并从原目录重建队列。清缓存会丢弃仅存于缓存的待传文件。
+- 已运行的 Run 会继续按周期工作。手动模式由调用方继续调 Report。请勿从 Include、HTTP 回调中重入替换操作。同步期间的业务写入、进程重载由调用方管理。
+- 整目录换版用 `backup, err := s2.ReplaceSnapshot(s1, id)`。id 来自 CompressUpload。必须使用独立配置目录，提前暂停业务写入，排除设备身份和密钥。整个目录被替换，包括未被 Include 选中的本地文件。仅支持提供原子目录交换的 Linux、macOS 文件系统。backup 非空表示已交换，原目录保留在此路径，由调用方确认后清理。重扫报错也要检查 backup。不会删除远端旧对象。
+- 两种接口都拒绝操作 Litestream 同步任务。在线 SQLite 库请走下方独立恢复流程。
 
 ## SQLite
 

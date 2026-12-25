@@ -2,6 +2,8 @@
 package main
 
 import (
+	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"log"
@@ -44,6 +46,9 @@ func run() error {
 		server := localServer()
 		defer server.Close()
 		target.Endpoint = server.URL
+		if err = replaceExample(root, src, server.URL); err != nil {
+			return err
+		}
 	}
 
 	id, err := fsync.CompressUpload(src, target)
@@ -86,4 +91,51 @@ func localServer() *httptest.Server {
 			w.WriteHeader(405)
 		}
 	}))
+}
+
+// replaceExample simulates an S1 upload and an S2 restore command.
+// A running Syncer handles Scan and Report on its own.
+func replaceExample(root, src, endpoint string) error {
+	ctx := context.Background()
+	source := fsync.Target{Endpoint: endpoint + "/S1"}
+	cache := filepath.Join(root, "cache")
+	s1, err := fsync.New(fsync.Config{Dir: src, CacheDir: cache, Target: source})
+	if err != nil {
+		return err
+	}
+	if err = s1.Scan(ctx); err != nil {
+		return err
+	}
+	if err = s1.Report(ctx); err != nil {
+		return err
+	}
+	const key = "config.json"
+	original, err := os.ReadFile(filepath.Join(src, key))
+	if err != nil {
+		return err
+	}
+	// In production the control plane supplies this trusted digest.
+	digest := fmt.Sprintf("%x", sha256.Sum256(original))
+	dir := filepath.Join(root, "S2")
+	if err = os.Mkdir(dir, 0700); err != nil {
+		return err
+	}
+	if err = os.WriteFile(filepath.Join(dir, key), []byte(`{"enabled":false}`), 0600); err != nil {
+		return err
+	}
+	s2, err := fsync.New(fsync.Config{Dir: dir, CacheDir: cache, Target: fsync.Target{Endpoint: endpoint + "/S2"}, BatchSize: 1})
+	if err != nil {
+		return err
+	}
+	if err = s2.Scan(ctx); err != nil {
+		return err
+	}
+	if err = s2.ReplaceFile(source, key, digest); err != nil {
+		return err
+	}
+	if err = s2.Report(ctx); err != nil {
+		return err
+	}
+	fmt.Println("Replaced S2/config.json from S1 and uploaded to S2")
+	return nil
 }
